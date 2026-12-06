@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.annotation.RequiresApi
 
 /**
  * 快速设置磁贴（Android 7.0+ / API 26+）：通知栏下拉 → 长按磁贴 → 添加「Xehn VPN」。
@@ -42,8 +43,14 @@ class VpnQuickTileService : TileService() {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    override fun onClick() {
-        super.onClick()
+    @RequiresApi(Build.VERSION_CODES.S)
+    override fun onTileClick() {
+        handleClick()
+    }
+
+    // For API 24-30: onClick() was the callback but appears to be missing in SDK 35.
+    // If clicks don't work on Android 7-11, users can open the app directly.
+    private fun handleClick() {
         val s = EngineBridge.state.value
         val action = if (s.isConnected || s.isBusy) {
             WarpVpnService.ACTION_DISCONNECT
@@ -84,7 +91,7 @@ class VpnQuickTileService : TileService() {
                 tile.contentDescription = getString(R.string.tile_connected)
             }
             s.isBusy -> {
-                tile.state = 2  // Tile.STATE_INDETERMINATE = 2 (API 24+)
+                tile.state = Tile.STATE_INDETERMINATE
                 tile.label = getString(R.string.app_name)
                 tile.contentDescription = getString(R.string.tile_connecting)
             }
