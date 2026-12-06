@@ -53,7 +53,7 @@ class VpnQuickTileService : TileService() {
         val intent = Intent(this, WarpVpnService::class.java).apply {
             this.action = action
             if (action == WarpVpnService.ACTION_CONNECT) {
-                val settings = SettingsStore.load(this)
+                val settings = SettingsStore.load(this@VpnQuickTileService)
                 putExtra(WarpVpnService.EXTRA_PROTO, settings.proto)
                 putExtra(WarpVpnService.EXTRA_PSIPHON, settings.psiphon)
                 putExtra(WarpVpnService.EXTRA_OPENVPN, settings.openvpn)
@@ -84,7 +84,7 @@ class VpnQuickTileService : TileService() {
                 tile.contentDescription = getString(R.string.tile_connected)
             }
             s.isBusy -> {
-                tile.state = Tile.STATE_INDeterminate
+                tile.state = Tile.STATE_INDETERMINATE
                 tile.label = getString(R.string.app_name)
                 tile.contentDescription = getString(R.string.tile_connecting)
             }
