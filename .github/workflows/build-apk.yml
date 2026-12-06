@@ -9,6 +9,7 @@ on:
 
 env:
   GO_VERSION: "1.27.1"
+  GOTOOLCHAIN: "go1.26.10"
   ANDROID_API: "35"
   ANDROID_BUILD_TOOLS: "35.0.0"
   NDK_VERSION: "30.0.16248370"
@@ -31,8 +32,7 @@ jobs:
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Set up Android NDK
         uses: android-actions/setup-android-ndk@v2
@@ -40,19 +40,39 @@ jobs:
           ndk-version: ${{ env.NDK_VERSION }}
 
       - name: Build engine.aar
+        env:
+          GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
+          JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8"
         run: |
-          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/${NDK_VERSION}}"
+          cd engine
+          # 确保 go.mod 里有 golang.org/x/mobile（gomobile 1.24+ 要求）
+          if ! grep -q 'golang.org/x/mobile' go.mod; then
+            go get -tool golang.org/x/mobile/cmd/gobind
+          fi
+          # 参数对齐 tools/build-engine.ps1：
+          #   -javapkg=com.xiaohe（gomobile 追加 Go 包名 engine → com.xiaohe.engine）
+          #   -tags=cmfa,with_gvisor（mihomo Android tun + gVisor 栈）
+          #   -ldflags=-w -s（strip 调试信息，省 70MB）
+          #   GOTOOLCHAIN=go1.26.10（Psiphon 在 1.27 会 struct panic）
           gomobile bind \
+            -javapkg=com.xiaohe \
             -target=android/arm64 \
             -androidapi 24 \
-            -javapkg=com.xiaohe.engine \
-            -o engine.aar \
-            -ldflags="-s -w" \
-            -tags="purego" \
-            ./engine/
-          mkdir -p app/libs
-          cp engine.aar app/libs/engine.aar
-          echo "Built: $(ls -lh app/libs/engine.aar | awk '{print $5}')"
+            -ldflags="-w -s" \
+            -tags="cmfa,with_gvisor" \
+            -o ../app/libs/engine.aar \
+            .
+          echo "Built: $(ls -lh ../app/libs/engine.aar | awk '{print $5}')"
+
+      - name: Verify .aar contents
+        run: |
+          cd /tmp
+          mkdir aar-check && cd aar-check
+          unzip -q ../app/libs/engine.aar
+          # 确认 classes.jar 里 Engine_ 有 connect 方法
+          unzip -q classes.jar -d classes
+          javap -classpath classes com.xiaohe.engine.Engine_ 2>&1 | grep -c "connect\|disconnect\|statusJSON\|setTunFD" || \
+            (echo "MISSING methods in Engine_" && exit 1)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -87,7 +107,7 @@ jobs:
 
       - name: Create local.properties
         run: |
-          echo "sdk.dir=${{ env.ANDROID_HOME }}" > local.properties
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
 
       - name: Build debug APK
         run: |
@@ -116,11 +136,15 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: go vet + build
+        env:
+          GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
         run: |
           cd engine
           go build ./...
           go vet ./...
       - name: go test (short)
+        env:
+          GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
         run: |
           cd engine
           go test ./... -short -timeout 5m
