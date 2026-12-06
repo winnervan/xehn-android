@@ -42,8 +42,8 @@ class VpnQuickTileService : TileService() {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    override fun onClick(tile: Tile?) {
-        super.onClick(tile)
+    override fun onClick() {
+        super.onClick()
         val s = EngineBridge.state.value
         val action = if (s.isConnected || s.isBusy) {
             WarpVpnService.ACTION_DISCONNECT
@@ -84,7 +84,7 @@ class VpnQuickTileService : TileService() {
                 tile.contentDescription = getString(R.string.tile_connected)
             }
             s.isBusy -> {
-                tile.state = Tile.STATE_INDETERMINATE
+                tile.state = 2  // Tile.STATE_INDETERMINATE = 2 (API 24+)
                 tile.label = getString(R.string.app_name)
                 tile.contentDescription = getString(R.string.tile_connecting)
             }
