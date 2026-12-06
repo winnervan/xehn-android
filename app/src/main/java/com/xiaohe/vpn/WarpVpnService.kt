@@ -888,7 +888,7 @@ class WarpVpnService : VpnService() {
                                 // 不是 Context —— 必须写 this@WarpVpnService，否则编译不过。
                                 // 节点列表只读一次盘：vpnGateNodes 要解析本地 JSON，重复调用纯浪费。
                                 val ovNodes = EngineBridge.vpnGateNodes(this@WarpVpnService)
-                                val ovIds = OpenVpnNodePicker.pick(this, s, ovNodes)
+                                val ovIds = OpenVpnNodePicker.pick(this@WarpVpnService, s, ovNodes)
                                 if (ovIds.isEmpty()) {
                                     return@withContext "订阅模式失败：没有可用的 OpenVPN 节点" +
                                         "（节点列表为空、地区无节点或选中节点已失效），" +
