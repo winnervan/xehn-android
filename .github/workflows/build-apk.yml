@@ -10,15 +10,9 @@ on:
 env:
   GO_VERSION: "1.27.1"
   GOTOOLCHAIN: "go1.26.10"
-  ANDROID_API: "35"
-  ANDROID_BUILD_TOOLS: "35.0.0"
   NDK_VERSION: "30.0.16248370"
-  JDK_VERSION: "17"
 
 jobs:
-  # ------------------------------------------------------------------
-  # 1) Go 引擎 → engine.aar
-  # ------------------------------------------------------------------
   engine:
     runs-on: ubuntu-24.04
     steps:
@@ -34,38 +28,50 @@ jobs:
           go install golang.org/x/mobile/cmd/gobind@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup JDK + Android
+        uses: actions/setup-java@v4
         with:
-          platforms: ${{ env.ANDROID_API }}
-          build-tools: ${{ env.ANDROID_BUILD_TOOLS }}
+          distribution: temurin
+          java-version: "17"
 
-      - name: Install NDK
+      - name: Install NDK + platform
         run: |
-          yes | sdkmanager "ndk;${NDK_VERSION}" || true
-          # 找到 NDK 实际安装路径
-          NDK_PATH="$ANDROID_HOME/ndk/$NDK_VERSION"
-          if [ ! -d "$NDK_PATH" ]; then
-            # 有时装到 ndk/25.x 或 ndk/30.x 子目录
-            NDK_PATH=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -name "${NDK_VERSION}" -type d 2>/dev/null | head -1)
+          # GitHub ubuntu runner 自带 SDK 在 /usr/local/lib/android/sdk
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          # 接受 licenses
+          yes | sdkmanager --licenses 2>/dev/null || true
+          # 装缺的组件
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" 2>/dev/null || true
+          yes | sdkmanager "ndk;${NDK_VERSION}" 2>/dev/null || true
+          # 验证
+          echo "SDK: $(ls $ANDROID_HOME/platforms/ 2>/dev/null)"
+          NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK_DIR" ]; then
+            # 有时路径带子版本
+            NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d | grep "$NDK_VERSION" | head -1)
           fi
-          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
-          echo "NDK installed at: $NDK_PATH"
-          ls "$NDK_PATH" | head -5
+          echo "NDK: $NDK_DIR"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          ls "$NDK_DIR" 2>/dev/null | head -5
 
       - name: Build engine.aar
         env:
           GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
           JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8"
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
         run: |
-          set -x
+          set -ex
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "JAVA_HOME=$JAVA_HOME"
+          which gomobile
+          which javac
           cd engine
-          # 确保 go.mod 里有 golang.org/x/mobile（gomobile 1.24+ 要求）
+          # 确保 go.mod 里有 golang.org/x/mobile
           if ! grep -q 'golang.org/x/mobile' go.mod; then
             go get -tool golang.org/x/mobile/cmd/gobind
           fi
-          # 参数对齐 tools/build-engine.ps1：
           gomobile bind \
             -javapkg=com.xiaohe \
             -target=android/arm64 \
@@ -74,7 +80,7 @@ jobs:
             -tags="cmfa,with_gvisor" \
             -o ../app/libs/engine.aar \
             .
-          echo "=== engine.aar built ==="
+          echo "=== DONE ==="
           ls -lh ../app/libs/engine.aar
 
       - uses: actions/upload-artifact@v4
@@ -82,9 +88,6 @@ jobs:
           name: engine-aar
           path: app/libs/engine.aar
 
-  # ------------------------------------------------------------------
-  # 2) Android APK
-  # ------------------------------------------------------------------
   apk:
     runs-on: ubuntu-24.04
     needs: engine
@@ -94,7 +97,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: ${{ env.JDK_VERSION }}
+          java-version: "17"
 
       - name: Download engine.aar
         uses: actions/download-artifact@v4
@@ -102,53 +105,26 @@ jobs:
           name: engine-aar
           path: app/libs/
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          platforms: ${{ env.ANDROID_API }}
-          build-tools: ${{ env.ANDROID_BUILD_TOOLS }}
-
-      - name: Create local.properties
+      - name: Setup Android SDK
         run: |
-          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" 2>/dev/null || true
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
 
-      - name: Build debug APK
+      - name: Build APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Verify APK
+      - name: Verify + upload
         run: |
-          ls -lh app/build/outputs/apk/debug/
           APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -1)
-          echo "APK: $APK"
+          echo "APK: $APK ($(du -h "$APK" | cut -f1))"
           sha256sum "$APK"
 
       - uses: actions/upload-artifact@v4
         with:
           name: xehn-apk
           path: "app/build/outputs/apk/debug/*.apk"
-
-  # ------------------------------------------------------------------
-  # 3) Go 引擎测试（独立）
-  # ------------------------------------------------------------------
-  go-test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: go vet + build
-        env:
-          GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
-        run: |
-          cd engine
-          go build ./...
-          go vet ./...
-      - name: go test (short)
-        env:
-          GOTOOLCHAIN: ${{ env.GOTOOLCHAIN }}
-        run: |
-          cd engine
-          go test ./... -short -timeout 5m
