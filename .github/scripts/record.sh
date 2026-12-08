@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# 把 CI 结果写回仓库的 ci-status 分支。
+#
+# 为什么不用 Actions API / artifact：这台机器上只有手机，没有 token、没有 gh 登录，
+# 但 `git fetch` 一直可用。所以「构建发生了什么」必须落在 git 对象里，
+# 手机侧 `git ls-remote` 就能判断这次跑没跑、成没成、错在哪一行。
+#
+#   record.sh <state> <logfile...>
+#     state: started | ok | fail | <job名>
+set -eu
+
+: "${GITHUB_RUN_ID:?缺少 GITHUB_RUN_ID}"
+: "${GITHUB_REPOSITORY:?缺少 GITHUB_REPOSITORY}"
+: "${GH_TOKEN:?缺少 GH_TOKEN}"
+
+state="$1"; shift || true
+
+url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+tmp="$(mktemp -d)"
+
+if git clone -q --depth 1 --branch ci-status "$url" "$tmp" 2>/dev/null; then
+  :
+else
+  git init -q "$tmp"
+  git -C "$tmp" checkout -q -B ci-status
+  git -C "$tmp" remote add origin "$url"
+fi
+
+mkdir -p "$tmp/runs"
+
+# 每个 job 一份日志；tail 限制体积，手机流量伤不起。
+for f in "$@"; do
+  [ -f "$f" ] || continue
+  out="$tmp/runs/${GITHUB_RUN_ID}-$(basename "$f" .log).log"
+  {
+    echo "### $(basename "$f")"
+    tail -n 400 "$f"
+    echo
+  } > "$out"
+done
+
+# 一行状态，给手机侧快速判定用。
+printf '{"run":"%s","state":"%s","ref":"%s","sha":"%s","at":"%s"}\n' \
+  "$GITHUB_RUN_ID" "$state" "${GITHUB_REF_NAME:-?}" "$GITHUB_SHA" "$(date -u +%FT%TZ)" \
+  > "$tmp/runs/${GITHUB_RUN_ID}.json"
+
+git -C "$tmp" add -A
+if git -C "$tmp" -c user.name=ci-bot -c user.email=ci-bot@users.noreply.github.com \
+     commit -q -m "ci ${GITHUB_RUN_ID} ${state}"; then
+  git -C "$tmp" push -q origin HEAD:ci-status
+else
+  echo "没有变化，跳过推送"
+fi

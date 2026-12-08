@@ -7,6 +7,9 @@ local.properties
 *.aab
 *.keystore
 *.jks
+# 例外：CI 固定调试签名证书。它不是凭据，是「让所有机器打出的包同指纹」的锚点，
+# 必须入库，否则手机会因签名不一致拒绝覆盖安装（见 app/build.gradle.kts 注释）。
+!keystore/xehn-ci.jks
 keystore.properties
 
 # gomobile 产物：由 tools/build-engine.ps1 生成，不入库

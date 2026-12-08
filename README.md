@@ -34,8 +34,20 @@
 首次启动会在本机注册一个 WARP 设备身份并缓存到 `filesDir/engine/account.json`
 （14 天过期，或确认账号失效时才重新注册）。
 
-**不用数据线装到手机**：`powershell -ExecutionPolicy Bypass -File .\tools\serve-apk.ps1`，
-按提示用手机浏览器打开局域网地址即可。
+**三种拿到 APK 的方式**（按推荐度）：
+
+1. **CI 出品（无需 PC）**：往 `main` / `xehn-android` / `ci/**` 推一次，成功后
+   APK 与 sha256 自动挂到 Releases（`v<versionName>`）。手机浏览器打开
+   `https://github.com/winnervan/xehn-android/releases` 直接点装。
+2. **看构建现场**：CI 把结果写进 `ci-status` 分支，`git fetch origin ci-status` 后看
+   `runs/<run-id>.json`（一行状态）和 `runs/<run-id>-*.log`（失败末尾 400 行）。
+   连着 GitHub 的手机/服务器都能读，不需要 token。
+3. **本机 Windows**：`powershell -ExecutionPolicy Bypass -File .\tools\serve-apk.ps1`。
+
+> 签名：仓库内 `keystore/xehn-ci.jks` 是固定的 **debug 级**证书，`debug` 变体使用它。
+> 这样 CI 与本地打出的包指纹一致，可以互相覆盖安装；它不能用于正式分发。
+> 从更早的、由 AGP 默认 `~/.android/debug.keystore` 签名的版本升级过来时，需要先卸载一次
+> （签名不同，`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。
 
 ---
 
