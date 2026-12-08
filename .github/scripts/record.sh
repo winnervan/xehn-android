@@ -44,6 +44,14 @@ printf '{"run":"%s","state":"%s","ref":"%s","sha":"%s","at":"%s"}\n' \
   "$GITHUB_RUN_ID" "$state" "${GITHUB_REF_NAME:-?}" "$GITHUB_SHA" "$(date -u +%FT%TZ)" \
   > "$tmp/runs/${GITHUB_RUN_ID}.json"
 
+# 只留最近 40 次运行：一个 run 会写 1 个 json + 2-4 个 log，
+# 不修剪的话这个分支会随推送次数线性膨胀，手机 fetch 也变慢。
+if [ -d "$tmp/runs" ]; then
+  ls "$tmp/runs" | sed 's/-.*//' | sort -u | head -n -40 | while read -r old; do
+    rm -f "$tmp/runs/${old}"*
+  done
+fi
+
 git -C "$tmp" add -A
 if git -C "$tmp" -c user.name=ci-bot -c user.email=ci-bot@users.noreply.github.com \
      commit -q -m "ci ${GITHUB_RUN_ID} ${state}"; then

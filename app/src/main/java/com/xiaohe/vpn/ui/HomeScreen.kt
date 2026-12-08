@@ -646,6 +646,51 @@ private fun StatusCard(
                         )
                     }
                 }
+                // 链路自检（0.2.119）：连上约 8 秒后引擎给出「慢在哪一层」的结论。
+                //
+                // 以前这个判断只存在于日志里，用户要分享日志、我读完才知道是端点慢
+                // 还是本机转发慢。判据本来就是确定的（docs/kb-index.md），直接摆到界面上。
+                if (state.selfcheck.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val scheme = MaterialTheme.colorScheme
+                        val (label, bg, fg) = when (state.selfcheck) {
+                            "ok" -> Triple(
+                                tr(lang, "链路正常", "Link OK"),
+                                scheme.tertiaryContainer, scheme.onTertiaryContainer,
+                            )
+                            "forward_slow" -> Triple(
+                                tr(lang, "本机转发慢", "Local forwarding slow"),
+                                scheme.errorContainer, scheme.onErrorContainer,
+                            )
+                            "upstream_low" -> Triple(
+                                tr(lang, "上游慢·可换节点", "Upstream slow"),
+                                scheme.secondaryContainer, scheme.onSecondaryContainer,
+                            )
+                            "tunnel_unreachable" -> Triple(
+                                tr(lang, "隧道测不出数据", "Tunnel silent"),
+                                scheme.errorContainer, scheme.onErrorContainer,
+                            )
+                            else -> Triple(
+                                tr(lang, "链路待判定", "Link unknown"),
+                                scheme.surfaceVariant, scheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill(text = label, containerColor = bg, contentColor = fg)
+                        Text(
+                            text = buildString {
+                                if (state.selfUpKBps > 0) append(tr(lang, "上游 ", "up ") + formatBps(state.selfUpKBps * 1024))
+                                if (state.selfUpKBps > 0 && state.selfTunKBps > 0) append(" · ")
+                                if (state.selfTunKBps > 0) append(tr(lang, "隧道 ", "tunnel ") + formatBps(state.selfTunKBps * 1024))
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

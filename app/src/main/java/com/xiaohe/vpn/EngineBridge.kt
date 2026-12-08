@@ -1001,6 +1001,11 @@ private fun VpnState.merge(raw: String): VpnState {
         exitType = o.optString("exitType", exitType),
         exitColo = o.optString("exitColo", exitColo),
         exitInfoState = o.optString("exitInfoState", exitInfoState),
+        // 自检结论跟着会话走：断开就清空，否则首页会一直挂着上一次的判断。
+        selfcheck = if (st == "connected") o.optString("selfcheck", selfcheck) else "",
+        selfcheckDetail = if (st == "connected") o.optString("selfcheckDetail", selfcheckDetail) else "",
+        selfUpKBps = if (st == "connected") o.optLong("selfUpKBps", selfUpKBps) else 0L,
+        selfTunKBps = if (st == "connected") o.optLong("selfTunKBps", selfTunKBps) else 0L,
     )
 }
 
@@ -1182,6 +1187,18 @@ data class VpnState(
      * 的入口。空串 = 没开或没起来。
      */
     val socks: String = "",
+    /**
+     * 连上约 8 秒后引擎给的链路结论（[selfcheck]）：
+     * ok / forward_slow / upstream_low / tunnel_slow_no_baseline / tunnel_unreachable。
+     * "" = 还没跑完（或尚未连接）。判据见 docs/kb-index.md 那三条。
+     */
+    val selfcheck: String = "",
+    /** 结论的一句话说明（引擎给的 hint，直接用，不在界面里重写判据）。 */
+    val selfcheckDetail: String = "",
+    /** 自检时量到的上游吞吐（KB/s，0 = 没测到）。 */
+    val selfUpKBps: Long = 0L,
+    /** 自检时量到的系统隧道吞吐（KB/s，0 = 没测到）。 */
+    val selfTunKBps: Long = 0L,
     val logs: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"

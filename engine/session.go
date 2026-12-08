@@ -73,6 +73,17 @@ type Snapshot struct {
 	ExitType      string `json:"exitType"`
 	ExitColo      string `json:"exitColo"`
 	ExitInfoState string `json:"exitInfoState"` // "" | pending | ok | failed
+
+	// Selfcheck 是连上约 8 秒后那条 [selfcheck] 的结论（"" = 还没跑完）：
+	// ok / forward_slow / upstream_low / tunnel_slow_no_baseline / tunnel_unreachable。
+	//
+	// 为什么塞进快照而不是只写日志：判据（docs/kb-index.md 那三条）是确定的，
+	// 用户不该为了看一个结论去分享日志。首页读它显示一颗小胶囊就够；
+	// 两个数字一起带出去，界面上能写「上游 15.3 MB/s · 隧道 0.6 MB/s」。
+	Selfcheck       string `json:"selfcheck,omitempty"`
+	SelfcheckDetail string `json:"selfcheckDetail,omitempty"`
+	SelfUpKBps      int64  `json:"selfUpKBps,omitempty"`
+	SelfTunKBps     int64  `json:"selfTunKBps,omitempty"`
 }
 
 // session is the one piece of state the engine owns. It replaces the Windows
@@ -150,6 +161,10 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 	s.snap.Proto, s.snap.Endpoint, s.snap.ExitIP, s.snap.Country = proto, endpoint, exitIP, country
 	s.snap.SinceMS = time.Now().UnixMilli()
 	s.snap.Message = "已连接"
+	// 新会话开始：上一轮的 [selfcheck] 结论必须清掉，否则首页把「上一条链路的判断」
+	// 贴到新连接上 —— 换了节点，第一眼看到的就是错的结论。
+	s.snap.Selfcheck, s.snap.SelfcheckDetail = "", ""
+	s.snap.SelfUpKBps, s.snap.SelfTunKBps = 0, 0
 	s.mu.Unlock()
 }
 
@@ -157,6 +172,16 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 func (s *session) setEgress(kind string) {
 	s.mu.Lock()
 	s.snap.Egress = kind
+	s.mu.Unlock()
+}
+
+// setSelfcheck 写入 [selfcheck] 的结论与两个数字（KB/s）。
+func (s *session) setSelfcheck(verdict, detail string, upKBps, tunKBps int64) {
+	s.mu.Lock()
+	s.snap.Selfcheck = verdict
+	s.snap.SelfcheckDetail = detail
+	s.snap.SelfUpKBps = upKBps
+	s.snap.SelfTunKBps = tunKBps
 	s.mu.Unlock()
 }
 

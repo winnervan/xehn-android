@@ -94,6 +94,8 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 		upstreamBps = wb.verifiedBpsFor(proto, endpoint)
 	}
 	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps)
+	// 同一份结论写两处：日志给人看过程，快照给界面看结果（首页那颗胶囊）。
+	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024)
 	e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
 		endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
 }
