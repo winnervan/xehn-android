@@ -418,7 +418,9 @@ object CrashGuard {
         VpnLog.append(ctx, "[app] $tag 启动 ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         // 外部镜像的路径写进日志本身：排查时先确认「这个文件到底有没有在长」，
         // 否则会误以为日志丢了（机型禁止写外部目录时就是这种情况）。
-        externalFile(ctx)?.let { VpnLog.append(ctx, "[log] 外部日志镜像 ${it.absolutePath}（${it.length()} 字节）") }
+        VpnLog.externalFile(ctx)?.let {
+            VpnLog.append(ctx, "[log] 外部日志镜像 ${it.absolutePath}（${it.length()} 字节）")
+        }
         logLastExit(ctx)
         if (last != null && !last.contains(SHUTDOWN_MARK)) {
             VpnLog.append(
