@@ -110,8 +110,9 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          state=fail; [ -s app/libs/engine.aar ] && state=engine-ok
+          case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
           bash .github/scripts/record.sh "$state" engine.log vet.log
 
   apk:
@@ -150,9 +151,11 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee apk.log
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
-          echo "APK=$APK"
-          ls -lh "$APK"
-          sha256sum "$APK" | tee apk.sha256
+          {
+            echo "APK=$APK"
+            ls -lh "$APK"
+            sha256sum "$APK"
+          } | tee -a apk.log | tee apk.sha256
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -174,18 +177,29 @@ jobs:
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
           NOTES=$(git log -1 --pretty=%B | head -20)
           if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" "$APK" apk.sha256 --clobber
+            gh release upload "v$VER" "$APK" apk.sha256 --clobber 2>&1 | tee -a release.log
           else
             gh release create "v$VER" "$APK" apk.sha256 \
               --title "xehn $VER" \
               --notes "$NOTES" \
-              --target "$GITHUB_SHA"
+              --target "$GITHUB_SHA" 2>&1 | tee -a release.log
           fi
+          # 自证：Release 页面 404 与「上传成功」是两件事（仓库是私有的），
+          # 所以必须问 gh 要一次资产列表，再把它写进 ci-status 供手机端读。
+          gh release view "v$VER" --json tagName,url,assets 2>&1 | tee release.json | tee -a release.log
+          python3 - <<'PYEOF' | tee -a release.log
+          import json
+          d = json.load(open("release.json"))
+          names = [a["name"] for a in d.get("assets", [])]
+          print("tag:", d.get("tagName"), "assets:", names)
+          assert any(n.endswith(".apk") for n in names), "Release 里没有 APK 资产"
+          PYEOF
 
       - name: 回写日志
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          state=fail; [ -f apk.sha256 ] && state=ok
-          bash .github/scripts/record.sh "$state" apk.log
+          case "${JOB_STATUS:-failure}" in success) state=ok;; *) state=fail;; esac
+          bash .github/scripts/record.sh "$state" apk.log release.log
