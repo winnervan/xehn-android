@@ -16,8 +16,8 @@ android {
         // 缓存图标，版本号不变时覆盖安装会继续显示旧图标。
         // 规矩（见 docs/pitfalls.md 第 5 节）：每轮改动都要 +1，并在版本说明里写清这一版
         // 相对上一版变/没变什么。启动器按「包名 + versionCode」缓存图标，不递增会显示旧图标。
-        versionCode = 117
-        versionName = "0.2.114"
+        versionCode = 118
+        versionName = "0.2.115"
 
         // 只出 arm64 + arm。x86_64 仅在模拟器上有意义，需要额外跑一次
         // gomobile bind -target=android/amd64 并放入 libs/。
@@ -51,6 +51,24 @@ android {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/DEPENDENCIES")
     }
 
+    /**
+     * 固定签名（CI 与本地一致）。
+     *
+     * 为什么仓库里放一份 keystore：debug 变体默认用 ~/.android/debug.keystore，
+     * 每台机器生成一份不同的证书 —— CI 打的包与手机上已装的包签名不一致，
+     * 覆盖安装会直接失败（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。固定一份
+     * debug 级证书后，任何机器 / 任何一次 CI 产出的 APK 都能互相覆盖。
+     * 只用于 debug 变体；release 仍要外部注入，不要拿它签正式包。
+     */
+    signingConfigs {
+        create("ci") {
+            storeFile = rootProject.file("keystore/xehn-ci.jks")
+            storePassword = "xehnci123"
+            keyAlias = "xehn"
+            keyPassword = "xehnci123"
+        }
+    }
+
     buildTypes {
         debug {
             // 0.2.68 起给 debug 也开 R8：dex 从 42.6 MB 压到 ~12 MB。
@@ -61,6 +79,8 @@ android {
             // 有 WARNING），所以这里必须显式关掉 debuggable —— 我们从不
             // attach 调试器，关掉没有副作用。
             isDebuggable = false
+            // 有固定证书就用它（CI 与本地同一个指纹），没有就退回 AGP 的 debug.keystore
+            signingConfig = signingConfigs.getByName("ci")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
