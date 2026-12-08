@@ -132,6 +132,29 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # 真凭据不在主干（见 docs/credentials/README.md），但 CI 从主干构建 ——
+      # 不注入就等于「包里没有」，用户看到「缺少官方 Psiphon client.config」。
+      # 凭据放在独立分支 ci-secrets，只读、只在这一步 clone。
+      - name: 注入真凭据（ci-secrets 分支）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          ASSET=app/src/main/assets/psiphon/client.config
+          mkdir -p "$(dirname "$ASSET")"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git clone -q --depth 1 --branch ci-secrets "$url" /tmp/cisec 2>/dev/null; then
+            if [ -f /tmp/cisec/psiphon/client.config ]; then
+              cp /tmp/cisec/psiphon/client.config "$ASSET"
+              echo "已注入 psiphon/client.config（$(wc -c < "$ASSET") 字节）"
+            else
+              echo "::error::ci-secrets 分支存在但没有 psiphon/client.config"
+              exit 1
+            fi
+          else
+            echo "::warning::没有 ci-secrets 分支：本包缺 Psiphon 配置（WARP / OpenVPN 不受影响）"
+          fi
+
       - name: 取 engine.aar
         uses: actions/download-artifact@v4
         with:
@@ -164,6 +187,12 @@ jobs:
             # 签名与版本自证：这两行是「能装、能覆盖装」的唯一证据。
             "${TOOLS}apksigner" verify --print-certs "$APK" | head -6 || echo "apksigner 校验失败"
             "${TOOLS}aapt2" dump badging "$APK" | head -2 || echo "aapt2 读取失败"
+            # 自证：Psiphon 出口依赖这个资源，缺了就是用户看到的那条红字。
+            if unzip -l "$APK" | grep -q 'assets/psiphon/client.config'; then
+              echo "APK 内含 psiphon/client.config ✓"
+            else
+              echo "APK 缺 psiphon/client.config ✗（Psiphon 出口会报「缺少官方 client.config」）"
+            fi
           } | tee -a apk.log
           sha256sum "$APK" | tee apk.sha256
 

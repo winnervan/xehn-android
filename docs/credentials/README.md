@@ -37,3 +37,24 @@ git ls-files | Select-String 'client.config|assets/account.json'   # 应当没�
 ```
 
 （`docs/credentials/account.json.example` 是脱敏模板，可以入库；它里面没有任何真值。）
+
+## CI 怎么办（0.2.117 起）
+
+「不入库」在 Windows 本机构建下没问题：文件就在本机磁盘上。构建搬到 GitHub Actions
+之后，「不在库里」= 「不在包里」，于是 0.2.115 / 0.2.116 的 APK 打开「出口地区」会写
+**缺少官方 Psiphon client.config**。
+
+现在凭据走独立分支 `ci-secrets`（同仓库、独立历史、只被 CI 读）：
+
+```
+ci-secrets/
+├── README.md
+└── psiphon/client.config     # 9,231 字节，SponsorId 1BC527D3D09985CF
+```
+
+`.github/workflows/ci.yml` 的 `apk` job 在 `checkout` 之后 clone 这个分支，把
+`psiphon/client.config` 拷进 `app/src/main/assets/psiphon/`，然后才编译；构建末尾用
+`unzip -l` 自证 APK 里确实有这条资源，结果写进 `ci-status` 分支的 `apk.log`。
+主干的提交树里仍然看不到这个文件，`git ls-files | grep client.config` 依旧是空输出。
+
+换配置 = 直接改 `ci-secrets` 分支里的文件，下一次构建生效，不需要改代码。
