@@ -1,0 +1,91 @@
+### apk.log
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+Downloading https://services.gradle.org/distributions/gradle-8.9-bin.zip
+............10%.............20%.............30%.............40%.............50%.............60%.............70%.............80%.............90%.............100%
+
+Welcome to Gradle 8.9!
+
+Here are the highlights of this release:
+ - Enhanced Error and Warning Messages
+ - IDE Integration Improvements
+ - Daemon JVM Information
+
+For more details see https://docs.gradle.org/8.9/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig
+> Task :app:generateDebugResValues
+> Task :app:checkDebugAarMetadata
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebug
+> Task :app:extractProguardFiles
+> Task :app:mergeDebugJniLibFolders
+> Task :app:mergeDebugResources
+> Task :app:packageDebugResources
+> Task :app:mergeDebugNativeLibs
+> Task :app:parseDebugLocalResources
+
+> Task :app:stripDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libgojni.so.
+
+> Task :app:extractDebugNativeSymbolTables
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:processDebugResources
+> Task :app:checkDebugDuplicateClasses
+> Task :app:mergeDebugArtProfile
+> Task :app:mergeDebugStartupProfile
+> Task :app:mergeDebugShaders
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets
+> Task :app:compressDebugAssets
+> Task :app:extractDebugVersionControlInfo
+> Task :app:convertLinkedResourcesToProtoDebug
+> Task :app:collectDebugDependencies
+> Task :app:sdkDebugDependencyData
+> Task :app:validateSigningDebug
+> Task :app:writeDebugAppMetadata
+> Task :app:writeDebugSigningConfigVersions
+> Task :app:compileDebugKotlin
+w: file:///home/runner/work/xehn-android/xehn-android/app/src/main/java/com/xiaohe/vpn/EngineBridge.kt:623:27 'val allNetworks: (Array<Network!>..Array<out Network!>)' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/xehn-android/xehn-android/app/src/main/java/com/xiaohe/vpn/WarpVpnService.kt:1837:27 'val allNetworks: (Array<Network!>..Array<out Network!>)' is deprecated. Deprecated in Java.
+
+> Task :app:compileDebugJavaWithJavac
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+
+Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+
+
+> Task :app:generateDebugLintVitalReportModel
+> Task :app:lintVitalAnalyzeDebug
+> Task :app:expandDebugArtProfileWildcards
+> Task :app:mergeDebugGeneratedProguardFiles
+> Task :app:processDebugJavaRes
+> Task :app:mergeDebugJavaResource
+> Task :app:minifyDebugWithR8
+> Task :app:lintVitalReportDebug
+> Task :app:lintVitalDebug
+> Task :app:compileDebugArtProfile
+> Task :app:shrinkDebugRes
+> Task :app:convertShrunkResourcesToBinaryDebug
+> Task :app:optimizeDebugResources
+> Task :app:packageDebug
+> Task :app:createDebugApkListingFileRedirect
+> Task :app:assembleDebug
+
+BUILD SUCCESSFUL in 7m 43s
+51 actionable tasks: 51 executed
+
