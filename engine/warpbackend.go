@@ -835,8 +835,12 @@ type OpenVPNProbe struct {
 	// 两者的处理完全不同：节点拒绝（AUTH_FAILED / 握手被拒）说明它真的不可用，
 	// 进 10 分钟黑名单；外层超时说明我们自己的前置没通，节点的真实状态未知，
 	// 绝不能记账 —— 否则 WARP 上游抖一下就把整批节点拉黑了。
-	Upstream bool   `json:"upstream,omitempty"`
-	OK       bool   `json:"ok"`
+	Upstream bool `json:"upstream,omitempty"`
+	OK       bool `json:"ok"`
+	// Kind 是失败的**性质**（见 probe_kind.go）：no-reply / auth / retransmit /
+	// underlay / other，成功为空。界面靠它把「测过、没应声」与「从没测过」
+	// 分开显示 —— 这两种对用户的意义完全不同，以前都显示成「未测」。
+	Kind string `json:"kind,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -1069,6 +1073,9 @@ dispatch:
 						"若随后出现 EOF 应与这次重复登录有关", perr, bps))
 			}
 			p := OpenVPNProbe{ID: id, MS: d.Milliseconds(), Bps: bps, OK: perr == nil}
+			if perr != nil {
+				p.Kind = classifyProbeError(perr.Error()).String()
+			}
 			if perr == nil && bps <= 0 {
 				// 「握手成功但没测到速度」必须说清是哪一步失败：DNS/TCP/TLS 还是
 				// 真的没数据。只写「速度未测」的话，下次还是没法判断。

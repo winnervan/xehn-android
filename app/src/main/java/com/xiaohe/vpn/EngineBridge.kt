@@ -446,6 +446,7 @@ object EngineBridge {
                         handshakeOk = probes[n.optString("id")]?.ok ?: false,
                         probeBps = probes[n.optString("id")]?.bps ?: 0L,
                         hasProbe = probes.containsKey(n.optString("id")),
+                        probeKind = probes[n.optString("id")]?.kind ?: "",
                     )
                 )
             }
@@ -729,6 +730,8 @@ object EngineBridge {
         val error: String,
         val bps: Long = 0,
         val upstream: Boolean = false,
+        /** 失败性质（引擎 probe_kind.go）：no-reply / auth / retransmit / underlay / other。 */
+        val kind: String = "",
     )
 
     /**
@@ -771,6 +774,7 @@ object EngineBridge {
                         error = r.optString("error"),
                         bps = r.optLong("bps", 0),
                         upstream = r.optBoolean("upstream", false),
+                        kind = r.optString("kind"),
                     )
                 )
             }
@@ -784,7 +788,7 @@ object EngineBridge {
         NodeProbeStore.rememberAll(
             context,
             subMode,
-            toPersist.map { it.id to NodeProbeStore.Probe(it.ms, it.ok, it.bps, now) },
+            toPersist.map { it.id to NodeProbeStore.Probe(it.ms, it.ok, it.bps, now, it.kind) },
         )
         val ok = out.count { it.ok }
         // 「能握手」和「测到速度」分开报：用户要的是「速度 · 延迟」，
@@ -1058,6 +1062,12 @@ data class VpnGateNode(
     val probeBps: Long = 0L,
     /** 是否有过真实握手记录（成功或失败都算）。 */
     val hasProbe: Boolean = false,
+    /**
+     * 上次探测失败的性质（`no-reply` / `auth` / `retransmit` / `underlay` / 空）。
+     * 只在 [hasProbe] 且 [handshakeOk] 为 false 时有意义 —— 界面用它把
+     * 「测过、没应声」和「从没测过」分开（以前两种都显示「未测」）。
+     */
+    val probeKind: String = "",
 ) {
     /** 实测优先；没有实测时退回自报 ping（界面会用不同颜色标注）。 */
     val displayLatencyMs: Int get() = if (latencyMs > 0) latencyMs else pingMs

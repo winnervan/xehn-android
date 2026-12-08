@@ -67,7 +67,17 @@ object NodeProbeStore {
      * 那份是「上一次连上它时」的出口速度（可能已经 6 小时了）。两者混用会出现
      * 「这次测速失败，却拿旧速度配新延迟」这种自相矛盾的行。
      */
-    data class Probe(val ms: Int, val ok: Boolean, val bps: Long = 0, val at: Long = 0)
+    data class Probe(
+        val ms: Int,
+        val ok: Boolean,
+        val bps: Long = 0,
+        val at: Long = 0,
+        /**
+         * 失败性质（0.2.120）：`no-reply` = 节点没应声，`auth` = 明确拒绝，
+         * 空串 = 没失败或老记录。界面靠它区分「无响应」与「握手失败」。
+         */
+        val kind: String = "",
+    )
 
     /**
      * 读**当前链路**的探测结果。
@@ -137,7 +147,9 @@ object NodeProbeStore {
         }
         for ((id, p) in results) {
             if (id.isEmpty()) continue
-            ed.putString(keyOf(subMode, id), "${p.ms}|${if (p.ok) 1 else 0}|${p.bps}|${p.at}")
+            // 空格子也要占位：格式是位置敏感的，少一段会把 kind 读成 at。
+            val kind = p.kind.replace("|", "")
+            ed.putString(keyOf(subMode, id), "${p.ms}|${if (p.ok) 1 else 0}|${p.bps}|${p.at}|$kind")
         }
         ed.apply()
     }
@@ -165,6 +177,12 @@ object NodeProbeStore {
                 val at = parts[2].toLongOrNull() ?: return null
                 if (at <= 0) return null
                 Probe(ms, ok, 0, at)
+            }
+            5 -> {
+                val bps = parts[2].toLongOrNull() ?: 0
+                val at = parts[3].toLongOrNull() ?: return null
+                if (at <= 0) return null
+                Probe(ms, ok, if (bps > 0) bps else 0, at, parts[4])
             }
             else -> {
                 if (parts.size != 4) return null

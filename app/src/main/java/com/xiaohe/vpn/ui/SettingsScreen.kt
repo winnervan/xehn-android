@@ -1230,6 +1230,19 @@ private fun OpenVpnNodeRow(
     val tail: String
     val tailColor: Color
     when {
+        // 「测过、没应声」与「从没测过」必须分开（0.2.120）。
+        //
+        // 真机截图里 KR家宽17-25 那一片都是「未测」，其实它们大多测过：TCP 连上了、
+        // 硬复位包一次都没回（引擎判 no-reply）。用户看到「未测」会以为没轮到它，
+        // 看到「无响应」才知道这条线是死的 —— 这是两种完全不同的决策依据。
+        n.hasProbe && !n.handshakeOk && n.probeKind == "no-reply" -> {
+            tail = tr(lang, "无响应", "No response")
+            tailColor = MaterialTheme.colorScheme.error
+        }
+        n.hasProbe && !n.handshakeOk && n.probeKind == "auth" -> {
+            tail = tr(lang, "节点拒绝", "Rejected")
+            tailColor = MaterialTheme.colorScheme.error
+        }
         n.hasProbe && !n.handshakeOk -> {
             tail = tr(lang, "握手失败", "Handshake fail")
             tailColor = MaterialTheme.colorScheme.error
