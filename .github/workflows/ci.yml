@@ -1,0 +1,215 @@
+name: ci
+
+on:
+  push:
+    branches: [main, xehn-android, 'ci/**']
+  pull_request:
+    branches: [main, xehn-android]
+  workflow_dispatch:
+
+# 同一分支的新推送直接取消旧跑，不排队等 40 分钟。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.27.1"
+  GOTOOLCHAIN: "go1.26.10"
+  NDK_VERSION: "30.0.16248370"
+  SDK_ROOT: /usr/local/lib/android/sdk
+  # gomobile 把 Go 注释抄进 Java 源码；中文注释在非 UTF-8 默认字符集下会让 javac 整次失败。
+  JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8"
+
+jobs:
+  # 第一个 job 的唯一职责：在 10 秒内让手机端看到「这次真的开始跑了」。
+  # 没有它，workflow 语法错误会表现为「什么都没发生」，而手机上没有别的手段观察。
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 标记开始
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/record.sh started
+
+  engine:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: 缓存 NDK（1.2 GB，命中一次省 2–3 分钟）
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}
+
+      - name: 安装 NDK
+        run: |
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
+            yes | sdkmanager "ndk;$NDK_VERSION" >/dev/null
+          fi
+          ls "$SDK_ROOT/ndk"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装 gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 自检单测（硬门禁）
+        run: |
+          set -o pipefail
+          cd engine && go test -run 'TestSelfcheck' -count=1 -v . 2>&1 | tee ../selftest.log
+
+      - name: go vet（当前只记录，不拦截）
+        run: |
+          set -o pipefail
+          cd engine && go vet ./... 2>&1 | tee ../vet.log || true
+
+      - name: 构建 engine.aar
+        env:
+          ANDROID_HOME: ${{ env.SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -o pipefail
+          mkdir -p app/libs
+          cd engine
+          gomobile bind \
+            -javapkg=com.xiaohe \
+            -target=android/arm64 \
+            -androidapi=24 \
+            -ldflags="-w -s" \
+            -tags="cmfa,with_gvisor" \
+            -o ../app/libs/engine.aar \
+            . 2>&1 | tee ../engine.log
+          ls -lh ../app/libs/engine.aar
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-aar
+          path: app/libs/engine.aar
+          if-no-files-found: warn
+
+      - name: 回写日志
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
+          bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log
+
+  apk:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 取 engine.aar
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-aar
+          path: app/libs/
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', 'app/build.gradle.kts', 'build.gradle.kts', 'settings.gradle.kts') }}
+          restore-keys: gradle-
+
+      - name: 准备 SDK 与镜像源
+        run: bash .github/scripts/prepare-ci.sh
+
+      - name: 构建 APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee apk.log
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          TOOLS=$(ls -d "$SDK_ROOT"/build-tools/*/ 2>/dev/null | sort -V | tail -1)
+          {
+            echo "APK=$APK"
+            ls -lh "$APK"
+            sha256sum "$APK"
+            # 签名与版本自证：这两行是「能装、能覆盖装」的唯一证据。
+            "${TOOLS}apksigner" verify --print-certs "$APK" | head -6 || echo "apksigner 校验失败"
+            "${TOOLS}aapt2" dump badging "$APK" | head -2 || echo "aapt2 读取失败"
+          } | tee -a apk.log
+          sha256sum "$APK" | tee apk.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xehn-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            apk.sha256
+            apk.log
+          if-no-files-found: warn
+
+      - name: 发 Release（成功路径）
+        if: success() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          NOTES=$(git log -1 --pretty=%B | head -20)
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "$APK" apk.sha256 --clobber 2>&1 | tee -a release.log
+          else
+            gh release create "v$VER" "$APK" apk.sha256 \
+              --title "xehn $VER" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" 2>&1 | tee -a release.log
+          fi
+          # 自证：Release 页面 404 与「上传成功」是两件事（仓库是私有的），
+          # 所以必须问 gh 要一次资产列表，再把它写进 ci-status 供手机端读。
+          gh release view "v$VER" --json tagName,url,assets 2>&1 | tee release.json | tee -a release.log
+          python3 - <<'PYEOF' | tee -a release.log
+          import json
+          d = json.load(open("release.json"))
+          names = [a["name"] for a in d.get("assets", [])]
+          print("tag:", d.get("tagName"), "assets:", names)
+          assert any(n.endswith(".apk") for n in names), "Release 里没有 APK 资产"
+          PYEOF
+
+      - name: 回写日志
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          case "${JOB_STATUS:-failure}" in success) state=ok;; *) state=fail;; esac
+          bash .github/scripts/record.sh "$state" apk.log release.log
