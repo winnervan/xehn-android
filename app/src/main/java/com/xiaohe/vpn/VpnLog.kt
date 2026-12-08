@@ -67,6 +67,9 @@ object VpnLog {
 
     private val lock = Any()
     private var writer: BufferedWriter? = null
+    // 外部镜像（见 externalFile 的注释）：ADB shell 能读，内部目录不能。
+    private var extWriter: BufferedWriter? = null
+    private var extCached: File? = null
     private var cachedFile: File? = null
     private var cachedDir: File? = null
     private var writesSinceCheck = 0
@@ -82,6 +85,30 @@ object VpnLog {
         val app = ctx.applicationContext
         val d = cachedDir ?: File(app.filesDir, DIR).apply { mkdirs() }.also { cachedDir = it }
         return cachedFile ?: File(d, NAME).also { cachedFile = it }
+    }
+
+    /**
+     * 外部镜像文件：`/sdcard/Android/data/com.xiaohe.vpn/files/logs/xehn.log`。
+     *
+     * 为什么要多写一份（0.2.121）：
+     *
+     *  - 内部 `filesDir` 在这台真机上**任何外部工具都读不到**：无 root、包也不是
+     *    debuggable（R8 需要关掉 debuggable），`run-as` 直接拒绝；
+     *  - logcat 能读，但是环形缓冲 —— 一晚上就滚没了（实测 400 行、几分钟就轮完）；
+     *  - 而 `/sdcard/Android/data/<包名>/` 是 ADB shell（uid 2000）**可以**读的。
+     *
+     * 于是排查不再需要「用户点分享日志 → 复制给我」这一轮：`adb shell cat` 或
+     * Shizuku 直接取。写失败（无存储权限、目录不可写）时静默降级，不影响主日志。
+     */
+    fun externalFile(ctx: Context): File? {
+        val app = ctx.applicationContext
+        val dir = try {
+            app.getExternalFilesDir("logs") ?: return null
+        } catch (_: Throwable) {
+            return null
+        }
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        return extCached ?: File(dir, NAME).also { extCached = it }
     }
 
     /** 崩溃堆栈单独一份，方便只看崩溃。 */
@@ -147,6 +174,33 @@ object VpnLog {
             // 写日志失败不能影响连接本身；关掉句柄等下次重开。
             closeLocked()
         }
+        // 外部镜像单独 try：它失败（机型禁止、盘满）绝不能连带关掉主日志。
+        try {
+            val ew = extWriter ?: openExternalLocked(ctx) ?: return
+            ew.write(line)
+            ew.newLine()
+            ew.flush()
+        } catch (_: Throwable) {
+            closeExternalLocked()
+        }
+    }
+
+    private fun openExternalLocked(ctx: Context): BufferedWriter? {
+        val f = externalFile(ctx) ?: return null
+        if (f.isFile && f.length() > MAX_LOG_BYTES) {
+            runCatching { f.writeText("") } // 外部这份只做「最近一段」，超限就从头开始
+        }
+        val w = BufferedWriter(OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8))
+        extWriter = w
+        return w
+    }
+
+    private fun closeExternalLocked() {
+        try {
+            extWriter?.close()
+        } catch (_: Throwable) {
+        }
+        extWriter = null
     }
 
     /**
@@ -362,6 +416,9 @@ object CrashGuard {
     fun markStart(ctx: Context, tag: String) {
         val last = VpnLog.lastLine(ctx)
         VpnLog.append(ctx, "[app] $tag 启动 ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
+        // 外部镜像的路径写进日志本身：排查时先确认「这个文件到底有没有在长」，
+        // 否则会误以为日志丢了（机型禁止写外部目录时就是这种情况）。
+        externalFile(ctx)?.let { VpnLog.append(ctx, "[log] 外部日志镜像 ${it.absolutePath}（${it.length()} 字节）") }
         logLastExit(ctx)
         if (last != null && !last.contains(SHUTDOWN_MARK)) {
             VpnLog.append(
