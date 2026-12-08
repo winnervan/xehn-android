@@ -1242,6 +1242,31 @@ const defaultHandshakeTimeout = 3 * time.Second
 //
 // 所以把「通过出口验证」这件事落盘：不管速度达不达标，能过数据就是能过数据。
 // 下一轮直接把这一批排到候选最前面，省掉整池扫描；它们真失效了，后面的池子照试。
+
+// verifiedBpsFor 返回端点最近一次实测吞吐（0 = 没测过 / 不在池里）。
+//
+// [selfcheck] 用它给「上游有多快」一个基线。注意这是**历史最大值**（rememberVerified
+// 取 max，因为探针方差极大），所以它偏乐观：报 upstream_low 时可信，
+// 报 upstream 很高而隧道慢时，结论落在「本机转发段」仍然成立。
+func (b *warpBackend) verifiedBpsFor(proto, addr string) int64 {
+	if b == nil || proto == "" || addr == "" {
+		return 0
+	}
+	b.mu.Lock()
+	if b.verified == nil {
+		b.verified = loadVerifiedPool(b.verifiedPoolPath())
+	}
+	var bps int64
+	for i := range b.verified {
+		if b.verified[i].Addr == addr && b.verified[i].Proto == proto {
+			bps = b.verified[i].Bps
+			break
+		}
+	}
+	b.mu.Unlock()
+	return bps
+}
+
 // ---------------------------------------------------------------------------
 
 // verifiedEndpoint 是端点池里的一条记录。

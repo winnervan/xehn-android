@@ -1,0 +1,105 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/xhwarp/android-engine/warp"
+)
+
+// [selfcheck] —— 连上之后打**一行**结论，替代「用户贴 400 行日志」。
+//
+// 判据直接搬 docs/kb-index.md 的三条（那三条是 0.2.104–0.2.110 每一轮真机日志
+// 反推出来的，之前只存在于文档里，靠人读日志套用）：
+//
+//	上游低 + 隧道低  → 端点抽奖 / 运营商限速：换节点才有用        verdict=upstream_low
+//	上游高 + 隧道低  → 瓶颈在本机转发段（tun → 用户态 → netstack）：换节点永远白试
+//	                                                            verdict=forward_slow
+//	隧道高          → 这条链没问题：慢在服务端 / 单线程应用        verdict=ok
+//
+// 为什么值得单独做一个组件：0.2.107–0.2.110 的每次「慢」，流程都是
+// 「让用户分享日志 → 我在 400 行里找 [diag] 两档 → 给出结论」，一轮一天。
+// 压成一行之后，用户贴一行就够定位。
+const (
+	// selfcheckDelay 等隧道进入稳态：首包、DNS、TLS 慢启动都在这段时间里。
+	// 太早量会量到慢启动（0.2.110 已经把「512 KB 短测 ≠ 稳态」写进坑表）。
+	selfcheckDelay = 8 * time.Second
+
+	// selfcheckGoodBps 是「够快」的地板：1 MB/s ≈ 8 Mbps。
+	// 低于它的链路，浏览器体感已经是转圈；高于它就不再是「慢」的问题。
+	selfcheckGoodBps = 1024 * 1024
+)
+
+// selfcheckVerdict 把两个数字压成一个结论 + 一句人话。
+// 纯函数，方便单测（selfcheck_test.go）。
+func selfcheckVerdict(upstreamBps, tunnelBps int64) (verdict, hint string) {
+	if tunnelBps <= 0 {
+		// 隧道测不出数据只有两种可能：隧道没在转发，或测速端点本身被墙。
+		// 两种都不是「速度」问题，所以不套上面那三条判据。
+		return "tunnel_unreachable",
+			"系统隧道测不出数据：先看连通性（测速端点被墙 / 隧道没转发），不是速度问题"
+	}
+	slow := tunnelBps < selfcheckGoodBps
+	switch {
+	case !slow:
+		return "ok", "这条链够快；若应用仍慢，看服务端或单线程应用"
+	case upstreamBps >= selfcheckGoodBps:
+		return "forward_slow",
+			"上游够快而隧道慢：瓶颈在本机转发段，换节点无效"
+	case upstreamBps > 0:
+		return "upstream_low",
+			"上游本身慢：端点抽奖或运营商限速，换节点 / 等下一轮择优"
+	default:
+		return "tunnel_slow_no_baseline",
+			"隧道慢且没有上游基线（订阅或直连节点）：先补一次上游测速再判断"
+	}
+}
+
+// kbPerSec 把 B/s 写成 KB/s，0 与负值统一写 n/a —— 日志里「0KB/s」会被误读成
+// 「测了，是 0」，而事实是「没测出来」。
+func kbPerSec(bps int64) string {
+	if bps <= 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%dKB/s", bps/1024)
+}
+
+// runSelfcheck 在独立 goroutine 里量一次「用户真正在用的那条路」（系统 tun），
+// 结合端点池里的上游实测，打一行带结论的日志。
+//
+// 不能用 Connect 里那个 ctx：那个 goroutine 一返回就 cancel（见 engine.go 的
+// `defer cancel()`），自检还没睡醒就被取消。这里用 Background + 状态复核。
+func (e *Engine) runSelfcheck(endpoint, proto string) {
+	defer func() {
+		if r := recover(); r != nil {
+			e.sess.logf("[selfcheck] 内部错误（已拦住，没让它穿过 JNI）: %v", r)
+		}
+	}()
+	if endpoint == "" {
+		return
+	}
+	time.Sleep(selfcheckDelay)
+	if !e.selfcheckStillOn(endpoint) {
+		return
+	}
+	tunnelBps := warp.ProbeSystemTunnelBps(context.Background(), 4)
+	// 探测本身要十几秒，期间用户可能已经断开或换了节点：结论必须挂在**当前**会话上，
+	// 否则会把上一轮的慢摊到新连接头上。
+	if !e.selfcheckStillOn(endpoint) {
+		return
+	}
+	var upstreamBps int64
+	if wb := e.warpBackendOf(); wb != nil {
+		upstreamBps = wb.verifiedBpsFor(proto, endpoint)
+	}
+	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps)
+	e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
+		endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
+}
+
+// selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着，且端点没换。
+func (e *Engine) selfcheckStillOn(endpoint string) bool {
+	s := e.sess.snapshot()
+	return s.State == StateConnected && s.Endpoint == endpoint
+}

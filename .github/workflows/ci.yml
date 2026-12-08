@@ -76,6 +76,11 @@ jobs:
           go install golang.org/x/mobile/cmd/gobind@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      - name: 自检单测（硬门禁）
+        run: |
+          set -o pipefail
+          cd engine && go test -run 'TestSelfcheck' -count=1 -v . 2>&1 | tee ../selftest.log
+
       - name: go vet（当前只记录，不拦截）
         run: |
           set -o pipefail
@@ -113,7 +118,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
-          bash .github/scripts/record.sh "$state" engine.log vet.log
+          bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log
 
   apk:
     needs: engine

@@ -54,6 +54,15 @@ func DiagSystemTunnelSpeed(ctx context.Context, report func(string)) {
 	report(fmt.Sprintf("诊断：系统隧道 1 流 ≈ %d KB/s，4 流 ≈ %d KB/s", one/1024, four/1024))
 }
 
+// ProbeSystemTunnelBps 是 measureSystemTunnelBps 的导出壳。
+//
+// [selfcheck]（engine/selfcheck.go）要在**每次连接**之后各量一次，不能共用
+// DiagSystemTunnelSpeed 的「每进程一次」开关 —— 那个开关是给一次性诊断用的。
+// 两个函数走同一条路径（宿主栈经系统 tun，故意不 protect 的 net.Dialer）。
+func ProbeSystemTunnelBps(ctx context.Context, streams int) int64 {
+	return measureSystemTunnelBps(ctx, streams)
+}
+
 // measureSystemTunnelBps 量一次「宿主栈经系统 tun」的下载吞吐，单位 B/s。
 //
 // 与 DiagSystemTunnelSpeed 走同一条路（故意不 protect 的 net.Dialer），但**不**

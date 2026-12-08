@@ -6,6 +6,17 @@
 > **当前基线（0.2.110）**：[`baseline-0.2.109.md`](baseline-0.2.109.md)（问题台账
 > 仍有效，第 11 条已在 0.2.110 定论并修复）+ [`release-0.2.110.md`](release-0.2.110.md)。
 > 先看它，再往下查细节。
+>
+> **0.2.116 起先看一行**：每次连上 8 秒后引擎会打
+>
+> ```
+> [selfcheck] ep=8.6.112.80:2408 proto=awg upstream=610KB/s tunnel=568KB/s verdict=upstream_low hint=…
+> ```
+>
+> `verdict` 就是下面这张表的三条判据，已经由代码算好了：
+> `ok` / `forward_slow`（本机转发慢，换节点无用）/ `upstream_low`（端点或运营商，
+> 换节点才有用）/ `tunnel_slow_no_baseline`（订阅/直连节点，没有上游基线）/
+> `tunnel_unreachable`（测不出数据，先查连通性）。见 [`release-0.2.116.md`](release-0.2.116.md)。
 
 ## 一、先看这三条判据
 

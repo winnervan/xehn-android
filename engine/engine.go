@@ -2149,15 +2149,11 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		e.sess.setExitInfo(res.ExitIP, res.Country, "", "", "", "ok")
 		e.sess.logf("[engine] 已连接，出口 %s (%s)", res.ExitIP, res.Country)
 		go e.fetchExitMeta(0)
-		// 一次性诊断：量「用户真正在用的那条路」（系统 tun）能跑多快，每进程一次。
+		// [selfcheck]：连上之后量两条路（上游 / 系统隧道）并给出结论，见 selfcheck.go。
 		//
-		// 0.2.107 真机的数字对不上：App 内 4 流上游 ≈4194 KB/s，用户 Speedtest
-		// 只有 4 Mbps（≈500 KB/s）；同一次纯 WARP 会话里用户只有 100 KB/s，
-		// 日志里连一条速度数字都没有（fd 模式不做测速）。差 8 倍的两种可能
-		// ——端点慢、还是我们这段转发慢——只有这一行能分开，见 diag_system.go。
-		go warp.DiagSystemTunnelSpeed(context.Background(), func(s string) {
-			e.sess.logf("[engine] %s", s)
-		})
+		// 取代了原来的「每进程一次」诊断：那个只报数字，判断还得我人去读日志做。
+		// 现在直接落一行 verdict，用户贴一行就能定位「端点慢、还是本机转发慢」。
+		go e.runSelfcheck(res.Endpoint, req.Proto)
 		// 大陆路由表只给「绕过大陆」用，且缓存过期才拉。必须放在**连上之后**：
 		// fd 模式下这个请求会被系统路由进 tun，也就是「用当前隧道拉」——
 		// 被墙的网络里这是唯一能拿到数据源的路径（见 cnroutes.go）。
