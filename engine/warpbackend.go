@@ -77,6 +77,13 @@ type warpBackend struct {
 	// ovpnFailed 记录最近失败过的节点（id → 失败时间）。Kotlin 侧给的候选顺序是稳定的，
 	// 靠这里把它们跳过去，下一轮才会落到「同国同类的下一个」。
 	ovpnFailed map[string]time.Time
+	// ovpnSilent 记「TCP 连上但 0 次重传都没回硬复位」的节点（id → 连续轮数 + 时间）。
+	//
+	// 与 ovpnFailed 分开的理由：那张表是「连接时跳过」的 10 分钟黑名单，
+	// 而这一张只影响**测速时的顺序与预算** —— 它不排除任何节点，只是把这些
+	// 大概率不会应声的节点排到最后、给 4s 而不是 12s。用户要求过「不允许误杀」，
+	// 所以这里只降级、不删除。判据见 probe_kind.go。
+	ovpnSilent map[string]silentRecord
 	// 注：曾经有过「直连节点 / 经 WARP」两种上游（openvpnUpstream + directBlockedAt），
 	// 0.2.3 起只剩经 WARP 一条 —— 见 warp/openvpn.go 里 dialOpenVPNUpstream 的注释。
 	// 建系统 VPN 的回调。OpenVPN 必须先握手拿到服务器下发的 ifconfig，
@@ -657,6 +664,92 @@ func (b *warpBackend) connectOpenVPNWithUnderlay(
 	return Result{}, fmt.Errorf("试了 %d 个 OpenVPN 节点都失败（最后一个错误：%w）", tried, lastErr)
 }
 
+// silentRecord 是「这个节点上一轮没应声」的记录。
+type silentRecord struct {
+	// At 是最后一次观测到「0 次重传」的时间（Unix 秒）。
+	At int64 `json:"at"`
+	// Rounds 是连续观测到的轮数。1 轮只降级，≥2 轮才排到队尾。
+	Rounds int `json:"rounds"`
+}
+
+// ovpnSilentTTL 是「没应声」记忆的有效期。
+//
+// 6 小时：VPN Gate 的节点大多是家宽/机房的热心人机器，白天关机、晚上开机很常见。
+// 太短（10 分钟）等于每轮都要重新花 12s 等它们；太长（一天）又会把「刚重启好的」
+// 节点漏掉一整轮。
+const ovpnSilentTTL = 6 * time.Hour
+
+// ovpnSilentPath 是「没应声」记忆的落盘路径（App 私有目录，随卸载消失）。
+func (b *warpBackend) ovpnSilentPath() string {
+	return filepath.Join(b.workDir, "nodes-silent.json")
+}
+
+// loadSilentLocked 懒加载记忆。调用方必须持有 b.mu。
+func (b *warpBackend) loadSilentLocked() {
+	if b.ovpnSilent != nil {
+		return
+	}
+	b.ovpnSilent = make(map[string]silentRecord, 8)
+	raw, err := os.ReadFile(b.ovpnSilentPath())
+	if err != nil {
+		return
+	}
+	var stored map[string]silentRecord
+	if json.Unmarshal(raw, &stored) != nil {
+		return
+	}
+	now := time.Now().Unix()
+	for id, rec := range stored {
+		if now-rec.At < int64(ovpnSilentTTL/time.Second) {
+			b.ovpnSilent[id] = rec
+		}
+	}
+}
+
+// noteSilent 记一次「节点没应声」。resolved=true 表示这次拿到了节点的结论
+// （握手成功或明确拒绝），那就把记录清掉。
+func (b *warpBackend) noteSilent(id string, resolved bool) {
+	b.mu.Lock()
+	b.loadSilentLocked()
+	if resolved {
+		delete(b.ovpnSilent, id)
+	} else {
+		rec := b.ovpnSilent[id]
+		rec.At = time.Now().Unix()
+		rec.Rounds++
+		b.ovpnSilent[id] = rec
+	}
+	b.mu.Unlock()
+}
+
+// saveSilent 把记忆落盘。一轮测速结束调一次：124 个节点逐个写文件没有意义。
+func (b *warpBackend) saveSilent() {
+	b.mu.Lock()
+	b.loadSilentLocked()
+	snapshot := make(map[string]silentRecord, len(b.ovpnSilent))
+	for k, v := range b.ovpnSilent {
+		snapshot[k] = v
+	}
+	b.mu.Unlock()
+	if len(snapshot) == 0 {
+		return
+	}
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(b.ovpnSilentPath()), 0o755)
+	_ = os.WriteFile(b.ovpnSilentPath(), data, 0o600)
+}
+
+// silentRounds 返回该节点连续没应声的轮数（0 = 没记录）。
+func (b *warpBackend) silentRounds(id string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.loadSilentLocked()
+	return b.ovpnSilent[id].Rounds
+}
+
 // openvpnFailTTL 是节点失败记忆的有效期。
 //
 // 太短（比如 1 分钟）等于没有：用户手动重连会立刻又撞上同一个死节点；
@@ -763,6 +856,22 @@ type OpenVPNProbe struct {
 //
 // 所以判据是「有没有拿到明确的拒绝」：没有 → 未判定，不进黑名单。
 func isUnderlayFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	// 分类口径统一在 probe_kind.go：只有「拿到节点结论」的两类（AUTH_FAILED、
+	// 0 次重传）算失败；重传过 / 没有重传计数的超时都还是「未判定」。
+	switch classifyProbeError(err.Error()) {
+	case probeKindUnderlay, probeKindRetransmit, probeKindOther:
+		return true
+	}
+	return false
+}
+
+// isUnderlayFailureLegacy 是 0.2.118 之前的字符串匹配版本，保留作对照：
+// 它把 `read hard reset response after 0 retransmits` 也算成未判定，
+// 于是那批节点每轮都白等 12s（2026-12-09 真机 48 个）。
+func isUnderlayFailureLegacy(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -875,6 +984,24 @@ func (b *warpBackend) TestOpenVPNNodes(
 	const probeTimeout = 12 * time.Second
 	// 并发 8：每个节点是「握手 + 2s 测速」，98 个最坏约 98×(10+2)/8 ≈ 2.5 分钟。
 	const workers = 8
+	// 上一轮「TCP 通了但 0 次重传没回音」的节点：排到队尾、只给 4s。
+	// **不排除**（用户明确要求不许误杀）：它们仍然会被打一次，只是不再
+	// 让 48 个安静节点吃掉整轮预算。
+	const silentProbeTimeout = 4 * time.Second
+	ordinary := make([]string, 0, len(order))
+	tail := make([]string, 0)
+	for _, id := range order {
+		if b.silentRounds(id) >= 1 {
+			tail = append(tail, id)
+		} else {
+			ordinary = append(ordinary, id)
+		}
+	}
+	if len(tail) > 0 {
+		report(fmt.Sprintf("上一轮没应声的节点 %d 个：排到队尾、只等 %v（仍会各试一次）",
+			len(tail), silentProbeTimeout))
+		order = append(ordinary, tail...)
+	}
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -927,10 +1054,14 @@ dispatch:
 					"[测速] 注意：正在测的节点「%s」就是当前 OpenVPN 出口 —— "+
 						"这一步会用同一份证书再握手一次，可能踢掉正在用的会话", id))
 			}
+			nodeTimeout := probeTimeout
+			if b.silentRounds(id) >= 1 {
+				nodeTimeout = silentProbeTimeout
+			}
 			if frontSocks != "" {
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(ctx, frontSocks, cfg, probeTimeout, 12*time.Second)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(ctx, frontSocks, cfg, nodeTimeout, 12*time.Second)
 			} else {
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(ctx, under, cfg, probeTimeout, 12*time.Second)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(ctx, under, cfg, nodeTimeout, 12*time.Second)
 			}
 			if b.isCurrentEgress(id) {
 				report(fmt.Sprintf(
@@ -945,6 +1076,12 @@ dispatch:
 			}
 			if perr != nil {
 				p.Error = perr.Error()
+				switch classifyProbeError(p.Error) {
+				case probeKindNoReply:
+					b.noteSilent(id, false)
+				case probeKindAuth:
+					b.noteSilent(id, true)
+				}
 				p.Upstream = isUnderlayFailure(perr)
 				// **上游没接通不等于节点坏了**（0.2.96）。
 				//
@@ -962,6 +1099,7 @@ dispatch:
 				}
 			} else {
 				b.clearOpenVPNFailure(id)
+				b.noteSilent(id, true)
 			}
 			mu.Lock()
 			results[id] = p
@@ -983,10 +1121,26 @@ dispatch:
 		}
 	}
 	okCount := 0
+	var noReply, underCount, retrans int
 	for _, p := range out {
 		if p.OK {
 			okCount++
+			continue
 		}
+		switch classifyProbeError(p.Error) {
+		case probeKindNoReply:
+			noReply++
+		case probeKindUnderlay:
+			underCount++
+		case probeKindRetransmit, probeKindOther:
+			retrans++
+		}
+	}
+	// 一轮结束落一次盘：下一轮才知道哪些节点该排到队尾、该给 4s。
+	b.saveSilent()
+	if noReply > 0 || underCount > 0 || retrans > 0 {
+		report(fmt.Sprintf("失败分桶：节点无响应 %d（0 次重传）· 未判定-超时 %d · 前置未接通 %d",
+			noReply, retrans, underCount))
 	}
 	if ctx.Err() != nil {
 		report(fmt.Sprintf("测速已停止：完成 %d/%d 个，%d 个能握手（已测结果保留）",
@@ -1098,10 +1252,15 @@ func probeSummary(p OpenVPNProbe) string {
 		}
 		return fmt.Sprintf("握手成功 %dms · 速度未测", p.MS)
 	}
+	if classifyProbeError(p.Error) == probeKindNoReply {
+		// 这是节点自己的结论：TCP 通了、硬复位包一次都没回。之前这里写的是
+		// 「未判定（前置未接通）」，可同一条前置在同一轮里让 76 个节点握手成功 ——
+		// 那句话把排查方向引错了，也害得这些节点每轮白等 12s。
+		return "节点无响应（0 次重传）"
+	}
 	if p.Upstream {
-		// 明确写「未判定」：这条不是节点的结论，是我们前置没通。
-		// 用户看到的「有些能用的节点被判超时」大半是这一类。
-		return "未判定（前置未接通：" + p.Error + "）"
+		// 明确写「未判定」：这条不是节点的结论，是我们前置没通 / 时间掐早了。
+		return "未判定（前置或超时：" + p.Error + "）"
 	}
 	return "失败：" + p.Error
 }

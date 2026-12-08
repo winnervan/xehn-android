@@ -79,7 +79,7 @@ jobs:
       - name: 自检单测（硬门禁）
         run: |
           set -o pipefail
-          cd engine && go test -run 'TestSelfcheck' -count=1 -v . 2>&1 | tee ../selftest.log
+          cd engine && go test -run 'TestSelfcheck|TestClassifyProbeError' -count=1 -v . 2>&1 | tee ../selftest.log
 
       - name: go vet（当前只记录，不拦截）
         run: |
