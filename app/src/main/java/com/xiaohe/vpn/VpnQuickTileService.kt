@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.annotation.RequiresApi
 
 /**
  * 快速设置磁贴（Android 7.0+ / API 26+）：通知栏下拉 → 长按磁贴 → 添加「Xehn VPN」。
@@ -19,7 +18,7 @@ import androidx.annotation.RequiresApi
  *
  * 磁贴状态映射：
  *  - STATE_ACTIVE: 已连接（高亮）
- *  - STATE_INDeterminate: 连接中（动画）
+ *  - 连接中：没有对应常量，用 STATE_INACTIVE + 文案
  *  - STATE_INACTIVE: 未连接（灰色）
  *
  * 设计约束：
@@ -43,13 +42,17 @@ class VpnQuickTileService : TileService() {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    @RequiresApi(Build.VERSION_CODES.S)
-    override fun onTileClick() {
+    /**
+     * 点击回调。
+     *
+     * 只有 `onClick()`：`TileService` 从 API 24 起就是这个方法名，SDK 35 里也没有
+     * `onTileClick` 这个成员 —— 之前按名字猜的那次直接编译失败
+     * （`'onTileClick' overrides nothing`），这一版以编译器为准改回来。
+     */
+    override fun onClick() {
         handleClick()
     }
 
-    // For API 24-30: onClick() was the callback but appears to be missing in SDK 35.
-    // If clicks don't work on Android 7-11, users can open the app directly.
     private fun handleClick() {
         val s = EngineBridge.state.value
         val action = if (s.isConnected || s.isBusy) {
@@ -91,7 +94,9 @@ class VpnQuickTileService : TileService() {
                 tile.contentDescription = getString(R.string.tile_connected)
             }
             s.isBusy -> {
-                tile.state = Tile.STATE_INDETERMINATE
+                // Tile 只有 UNAVAILABLE / INACTIVE / ACTIVE 三个状态，没有「连接中」；
+                // 用 INACTIVE + 文案表达，避免再引用不存在的常量。
+                tile.state = Tile.STATE_INACTIVE
                 tile.label = getString(R.string.app_name)
                 tile.contentDescription = getString(R.string.tile_connecting)
             }
