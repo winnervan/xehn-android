@@ -670,6 +670,10 @@ private fun StatusCard(
                                 tr(lang, "上游慢·可换节点", "Upstream slow"),
                                 scheme.secondaryContainer, scheme.onSecondaryContainer,
                             )
+                            "egress_limited" -> Triple(
+                                tr(lang, "出口节点慢·换节点", "Exit node slow"),
+                                scheme.secondaryContainer, scheme.onSecondaryContainer,
+                            )
                             "tunnel_unreachable" -> Triple(
                                 tr(lang, "隧道测不出数据", "Tunnel silent"),
                                 scheme.errorContainer, scheme.onErrorContainer,

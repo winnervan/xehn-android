@@ -1239,6 +1239,9 @@ class WarpVpnService : VpnService() {
                 return
             }
             NodeSpeedStore.remember(this, node.id, bps)
+            // 回传引擎：自检要用「出口节点自己的速度」当基线，而不是 WARP 前置的
+            // （0.2.122 真机教训：前置 10 MB/s、JP 节点 263 KB/s，误判成本机转发慢）。
+            EngineBridge.setEgressSpeed(this, bps)
             EngineBridge.note(
                 "[vpn] 出口实测速度 ${NodeSpeedStore.text(bps)}（${OpenVpnNodePicker.slotLabel(nodes, node)}）"
             )

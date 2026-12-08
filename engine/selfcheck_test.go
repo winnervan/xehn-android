@@ -12,21 +12,27 @@ func TestSelfcheckVerdict(t *testing.T) {
 		name     string
 		upstream int64
 		tunnel   int64
+		egress   int64
 		verdict  string
 	}{
 		// 两档都低：端点抽奖 / 运营商。0.2.110 的 5 Mbps 端点就是这一格。
-		{"both slow", good / 8, good / 4, "upstream_low"},
+		{"both slow", good / 8, good / 4, 0, "upstream_low"},
 		// 上游高、隧道低：本机转发段。0.2.107 的 9615 vs 500 KB/s 就是这一格。
-		{"upstream fast tunnel slow", good * 8, good / 2, "forward_slow"},
+		{"upstream fast tunnel slow", good * 8, good / 2, 0, "forward_slow"},
 		// 隧道够快：链没问题。
-		{"ok", good * 4, good * 2, "ok"},
+		{"ok", good * 4, good * 2, 0, "ok"},
 		// 没有上游基线（订阅/直连节点）时不能下「换节点」的结论。
-		{"no baseline", 0, good / 4, "tunnel_slow_no_baseline"},
+		{"no baseline", 0, good / 4, 0, "tunnel_slow_no_baseline"},
 		// 测不出来 ≠ 慢。
-		{"unreachable", good, 0, "tunnel_unreachable"},
+		{"unreachable", good, 0, 0, "tunnel_unreachable"},
+		// 真机原样：WARP 前置 10 MB/s，JP 出口节点自测 263 KB/s，隧道 249 KB/s。
+		// 结论必须是「出口节点是瓶颈」，而不是「本机转发慢」。
+		{"egress is the cap", 10361 * 1024, 249 * 1024, 263 * 1024, "egress_limited"},
+		// 同上但出口自测 5 MB/s 而隧道只有 200 KB/s：这才是我们转发段的问题。
+		{"egress fast tunnel slow", 10361 * 1024, 200 * 1024, 5 * 1024 * 1024, "forward_slow"},
 	}
 	for _, c := range cases {
-		got, hint := selfcheckVerdict(c.upstream, c.tunnel)
+		got, hint := selfcheckVerdict(c.upstream, c.tunnel, c.egress)
 		if got != c.verdict {
 			t.Fatalf("%s: verdict=%q，期望 %q（hint=%q）", c.name, got, c.verdict, hint)
 		}

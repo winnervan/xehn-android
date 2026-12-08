@@ -31,9 +31,18 @@ const (
 	selfcheckGoodBps = 1024 * 1024
 )
 
-// selfcheckVerdict 把两个数字压成一个结论 + 一句人话。
+// selfcheckVerdict 把数字压成一个结论 + 一句人话。
 // 纯函数，方便单测（selfcheck_test.go）。
-func selfcheckVerdict(upstreamBps, tunnelBps int64) (verdict, hint string) {
+//
+// egressBps > 0 表示这条会话叠了第二跳出口，并且出口自己量到过速度。那时
+// 「上游」这个基线必须换成出口节点自身 —— 0.2.121 真机：
+//
+//	[selfcheck] upstream=10361KB/s tunnel=249KB/s verdict=forward_slow
+//	[vpn] 出口实测速度 ≈263 KB/s（JP家宽01）
+//
+// 10 MB/s 是 WARP 前置，隧道里走的是「WARP → JP 节点」，那节点只有 263 KB/s。
+// 结论原本写成「本机转发慢、换节点无效」，正好说反了。
+func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint string) {
 	if tunnelBps <= 0 {
 		// 隧道测不出数据只有两种可能：隧道没在转发，或测速端点本身被墙。
 		// 两种都不是「速度」问题，所以不套上面那三条判据。
@@ -41,6 +50,20 @@ func selfcheckVerdict(upstreamBps, tunnelBps int64) (verdict, hint string) {
 			"系统隧道测不出数据：先看连通性（测速端点被墙 / 隧道没转发），不是速度问题"
 	}
 	slow := tunnelBps < selfcheckGoodBps
+	// 叠了第二跳时，先跟出口节点自己比。
+	if egressBps > 0 {
+		switch {
+		case !slow:
+			return "ok", "这条链够快；若应用仍慢，看服务端或单线程应用"
+		case tunnelBps*3 >= egressBps*2:
+			// 隧道跑到了出口能力的 2/3 以上：这就是出口节点的上限。
+			return "egress_limited",
+				"瓶颈在出口节点本身：隧道速度≈该节点自测速度，换国家/换节点才有用"
+		default:
+			return "forward_slow",
+				"出口节点自测够快而隧道慢：瓶颈在本机转发段，换节点无效"
+		}
+	}
 	switch {
 	case !slow:
 		return "ok", "这条链够快；若应用仍慢，看服务端或单线程应用"
@@ -93,7 +116,9 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	if wb := e.warpBackendOf(); wb != nil {
 		upstreamBps = wb.verifiedBpsFor(proto, endpoint)
 	}
-	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps)
+	// 出口自己量到的速度（Kotlin 侧回传）：有它就用它当基线，见 selfcheckVerdict。
+	egressBps := e.sess.snapshot().EgressBps
+	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps, egressBps)
 	// 同一份结论写两处：日志给人看过程，快照给界面看结果（首页那颗胶囊）。
 	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024)
 	e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",

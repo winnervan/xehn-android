@@ -2168,6 +2168,21 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 	return nil
 }
 
+// SetEgressSpeed 记录第二跳出口（Psiphon / OpenVPN 节点 / 订阅节点）自己量到的
+// 吞吐，单位**字节/秒**（0 = 没测）。
+//
+// 调用方是 Kotlin 侧 WarpVpnService：它连上出口后会用一次真实下载量出口速度
+// （见 `[vpn] 出口实测速度`）。这个数字必须回传引擎，否则 [selfcheck] 会拿 WARP
+// 前置的速度去比隧道，把「出口节点慢」误判成「本机转发慢」。
+func (e *Engine) SetEgressSpeed(bps int64) (err error) {
+	defer e.guardPanicErr("SetEgressSpeed", &err)
+	if bps < 0 {
+		bps = 0
+	}
+	e.sess.setEgressBps(bps)
+	return nil
+}
+
 // Disconnect tears the tunnel down. Safe to call in any state: from idle it is
 // a no-op, from connecting it cancels the attempt.
 func (e *Engine) Disconnect() (err error) {

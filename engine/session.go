@@ -84,6 +84,19 @@ type Snapshot struct {
 	SelfcheckDetail string `json:"selfcheckDetail,omitempty"`
 	SelfUpKBps      int64  `json:"selfUpKBps,omitempty"`
 	SelfTunKBps     int64  `json:"selfTunKBps,omitempty"`
+
+	// EgressBps 是**第二跳出口**（Psiphon / OpenVPN 节点 / 订阅节点）自己量到的
+	// 吞吐（字节/秒，0 = 没测）。Kotlin 侧量完回传，见 Engine.SetEgressSpeed。
+	//
+	// 为什么自检必须知道它：0.2.121 真机上出现过
+	//
+	//	[selfcheck] upstream=10361KB/s tunnel=249KB/s verdict=forward_slow
+	//	[vpn] 出口实测速度 ≈263 KB/s（JP家宽01）
+	//
+	// 上游 10 MB/s 是 **WARP 前置**的速度，而隧道里走的是「WARP → JP 节点」，
+	// 那个节点本身只有 263 KB/s。拿前置去比隧道，结论就成了「本机转发慢、换节点
+	// 无效」—— 完全反了：这条链的瓶颈就是出口节点，换节点才是正解。
+	EgressBps int64 `json:"egressBps,omitempty"`
 }
 
 // session is the one piece of state the engine owns. It replaces the Windows
@@ -165,6 +178,7 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 	// 贴到新连接上 —— 换了节点，第一眼看到的就是错的结论。
 	s.snap.Selfcheck, s.snap.SelfcheckDetail = "", ""
 	s.snap.SelfUpKBps, s.snap.SelfTunKBps = 0, 0
+	s.snap.EgressBps = 0
 	s.mu.Unlock()
 }
 
@@ -172,6 +186,15 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 func (s *session) setEgress(kind string) {
 	s.mu.Lock()
 	s.snap.Egress = kind
+	s.mu.Unlock()
+}
+
+// setEgressBps 记录第二跳出口自己量到的吞吐（字节/秒，0 = 没测）。
+func (s *session) setEgressBps(bps int64) {
+	s.mu.Lock()
+	if bps > 0 {
+		s.snap.EgressBps = bps
+	}
 	s.mu.Unlock()
 }
 

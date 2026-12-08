@@ -219,6 +219,19 @@ object EngineBridge {
         }
     }
 
+    /**
+     * 告诉引擎「第二跳出口自己量到多少」。
+     *
+     * 自检（[selfcheck]）在有出口时要用它当基线：真机上 WARP 前置 10 MB/s、
+     * JP 出口节点只有 263 KB/s，拿前置去比隧道会把「出口节点慢」误判成
+     * 「本机转发慢、换节点无效」—— 结论正好反了。
+     *
+     * 失败不抛：这只是诊断改进，绝不能影响连接。
+     */
+    fun setEgressSpeed(context: Context, bps: Long) {
+        runCatching { engineOrCreate(context).setEgressSpeed(bps) }
+    }
+
     /** 立即把分流规则同步到 Go 引擎（供仅代理 / 订阅模式使用）。 */
     fun syncRules(context: Context, policy: String, ruleText: String) {
         runCatching { engineOrCreate(context).setRules(policy, ruleText) }
