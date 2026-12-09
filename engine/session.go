@@ -84,6 +84,9 @@ type Snapshot struct {
 	SelfcheckDetail string `json:"selfcheckDetail,omitempty"`
 	SelfUpKBps      int64  `json:"selfUpKBps,omitempty"`
 	SelfTunKBps     int64  `json:"selfTunKBps,omitempty"`
+	// SelfEgressKBps 是自检时**出口节点**的实测速度（KB/s，0 = 没有出口或没测到）。
+	// 界面据此显示「出口 284 KB/s · 隧道 534 KB/s」，而不是拿一个 n/a 的上游凑数。
+	SelfEgressKBps int64 `json:"selfEgressKBps,omitempty"`
 
 	// EgressBps 是**第二跳出口**（Psiphon / OpenVPN 节点 / 订阅节点）自己量到的
 	// 吞吐（字节/秒，0 = 没测）。Kotlin 侧量完回传，见 Engine.SetEgressSpeed。
@@ -177,7 +180,7 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 	// 新会话开始：上一轮的 [selfcheck] 结论必须清掉，否则首页把「上一条链路的判断」
 	// 贴到新连接上 —— 换了节点，第一眼看到的就是错的结论。
 	s.snap.Selfcheck, s.snap.SelfcheckDetail = "", ""
-	s.snap.SelfUpKBps, s.snap.SelfTunKBps = 0, 0
+	s.snap.SelfUpKBps, s.snap.SelfTunKBps, s.snap.SelfEgressKBps = 0, 0, 0
 	s.snap.EgressBps = 0
 	s.mu.Unlock()
 }
@@ -199,12 +202,13 @@ func (s *session) setEgressBps(bps int64) {
 }
 
 // setSelfcheck 写入 [selfcheck] 的结论与两个数字（KB/s）。
-func (s *session) setSelfcheck(verdict, detail string, upKBps, tunKBps int64) {
+func (s *session) setSelfcheck(verdict, detail string, upKBps, tunKBps, egressKBps int64) {
 	s.mu.Lock()
 	s.snap.Selfcheck = verdict
 	s.snap.SelfcheckDetail = detail
 	s.snap.SelfUpKBps = upKBps
 	s.snap.SelfTunKBps = tunKBps
+	s.snap.SelfEgressKBps = egressKBps
 	s.mu.Unlock()
 }
 

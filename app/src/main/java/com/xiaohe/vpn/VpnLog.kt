@@ -65,6 +65,9 @@ object VpnLog {
      */
     private const val LOG_CHUNK = 3000
 
+    /** 每丢掉这么多行 mihomo 明细，打一行汇总。 */
+    private const val MIHOMO_SUMMARY_EVERY = 200
+
     private val lock = Any()
     private var writer: BufferedWriter? = null
     // 外部镜像（见 externalFile 的注释）：ADB shell 能读，内部目录不能。
@@ -73,6 +76,8 @@ object VpnLog {
     private var cachedFile: File? = null
     private var cachedDir: File? = null
     private var writesSinceCheck = 0
+    // 被过滤掉的 mihomo 明细计数（在 lock 里访问）。
+    private var droppedMihomo = 0
 
     // ---- 洪泛闸门的窗口状态（全部在 lock 里访问）----
     private var winStart = 0L
@@ -124,7 +129,48 @@ object VpnLog {
      */
     fun appendUrgent(ctx: Context, line: String) = appendInternal(ctx, line, urgent = true)
 
+    /**
+     * 这条是不是「mihomo 逐连接明细」。
+     *
+     * 真机（0.2.122，一次连接 5 分钟）：721 行里 608 行是 `[tunnel]`，其中绝大多数是
+     * mihomo 的 DNS 缓存命中 / 规则命中 / 经国外出口拨国内 IP 的 `context deadline
+     * exceeded`。这些东西在排查「慢在哪一层」时**完全没用**，却把真正有用的
+     * `[selfcheck]`、`[probe]`、`[vpn]` 行挤到看不见，还触发限流（一秒丢 35 行）。
+     *
+     * 所以默认丢掉，只留一行汇总：「已省略 N 行 mihomo 明细」。要现场时把
+     * `filesDir/mihomo-verbose` 这个文件建出来（或调用 setMihomoVerbose）即可全部保留。
+     */
+    private fun isMihomoDetail(line: String): Boolean {
+        if (!line.contains("[mihomo]")) return false
+        if (line.startsWith("[log]")) return false
+        // 保留「连接失败/错误」里有信息量的那几类，只丢纯流水。
+        return line.contains("[DNS]") ||
+            line.contains("[Rule]") ||
+            line.contains("[Metadata PreHandle]") ||
+            (line.contains("[TCP]") && line.contains("context deadline exceeded")) ||
+            (line.contains("[UDP]") && line.contains("context deadline exceeded"))
+    }
+
+    /** 是否保留 mihomo 逐连接明细（默认关）。 */
+    @Volatile
+    var mihomoVerbose: Boolean = false
+
+    fun setMihomoVerbose(on: Boolean) {
+        mihomoVerbose = on
+    }
+
     private fun appendInternal(ctx: Context, line: String, urgent: Boolean) {
+        if (!urgent && !mihomoVerbose && isMihomoDetail(line)) {
+            synchronized(lock) {
+                droppedMihomo++
+                if (droppedMihomo >= MIHOMO_SUMMARY_EVERY) {
+                    val n = droppedMihomo
+                    droppedMihomo = 0
+                    writeLineLocked(ctx, "[log] 已省略 $n 行 mihomo 明细（DNS/规则/超时连接）")
+                }
+            }
+            return
+        }
         synchronized(lock) {
             var summary: String? = null
             if (!urgent) {

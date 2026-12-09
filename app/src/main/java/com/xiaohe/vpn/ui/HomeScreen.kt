@@ -686,8 +686,12 @@ private fun StatusCard(
                         StatusPill(text = label, containerColor = bg, contentColor = fg)
                         Text(
                             text = buildString {
-                                if (state.selfUpKBps > 0) append(tr(lang, "上游 ", "up ") + formatBps(state.selfUpKBps * 1024))
-                                if (state.selfUpKBps > 0 && state.selfTunKBps > 0) append(" · ")
+                                // 有出口就报出口速度（那才是这条链的瓶颈所在），
+                                // 没有出口才退回 WARP 上游。
+                                val base = if (state.selfEgressKBps > 0) state.selfEgressKBps else state.selfUpKBps
+                                val baseLabel = if (state.selfEgressKBps > 0) tr(lang, "出口 ", "exit ") else tr(lang, "上游 ", "up ")
+                                if (base > 0) append(baseLabel + formatBps(base * 1024))
+                                if (base > 0 && state.selfTunKBps > 0) append(" · ")
                                 if (state.selfTunKBps > 0) append(tr(lang, "隧道 ", "tunnel ") + formatBps(state.selfTunKBps * 1024))
                             },
                             style = MaterialTheme.typography.labelSmall,

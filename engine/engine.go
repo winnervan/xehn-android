@@ -2147,7 +2147,12 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		// 普通连接也补一份运营商/线路类型：首页只在拿到 org/type 时显示那一行。
 		// IP/属地仍以隧道自己的 /meta 探测为准，这里不覆盖。
 		e.sess.setExitInfo(res.ExitIP, res.Country, "", "", "", "ok")
-		e.sess.logf("[engine] 已连接，出口 %s (%s)", res.ExitIP, res.Country)
+		if res.ExitIP == "" {
+			// 出口 IP 由随后的 fetchExitMeta 补全；先直说，别打一个「出口  (JP)」。
+			e.sess.logf("[engine] 已连接，出口 IP 待补全（%s）", res.Country)
+		} else {
+			e.sess.logf("[engine] 已连接，出口 %s (%s)", res.ExitIP, res.Country)
+		}
 		go e.fetchExitMeta(0)
 		// [selfcheck]：连上之后量两条路（上游 / 系统隧道）并给出结论，见 selfcheck.go。
 		//

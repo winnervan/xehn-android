@@ -120,9 +120,18 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	egressBps := e.sess.snapshot().EgressBps
 	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps, egressBps)
 	// 同一份结论写两处：日志给人看过程，快照给界面看结果（首页那颗胶囊）。
-	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024)
-	e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
-		endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
+	//
+	// 有出口时打印**出口**的速度而不是上游：真机日志里出现过
+	// `upstream=n/a tunnel=534KB/s`，读的人根本不知道 534 是「走完 JP 节点之后」
+	// 的速度，而 JP 节点自己只有 284 KB/s —— 那才是这条链的瓶颈。
+	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024, egressBps/1024)
+	if egressBps > 0 {
+		e.sess.logf("[selfcheck] ep=%s proto=%s egress=%s tunnel=%s verdict=%s hint=%s",
+			endpoint, proto, kbPerSec(egressBps), kbPerSec(tunnelBps), verdict, hint)
+	} else {
+		e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
+			endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
+	}
 }
 
 // selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着，且端点没换。
