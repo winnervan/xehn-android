@@ -1137,9 +1137,26 @@ class WarpVpnService : VpnService() {
         var revertedOnce = false
         /** 「已够用但仍换了更快节点」只允许一次，避免来回换。 */
         var fastSwitchDone = false
+        /** 节点列表为空时自动抓取，一次连接内只补一次。 */
+        var autoRefreshedNodes = false
 
         while (true) {
-            val nodes = EngineBridge.vpnGateNodes(this)
+            var nodes = EngineBridge.vpnGateNodes(this)
+            // 列表为空时**自动抓一次**，而不是直接甩一句「没有可用的节点」（0.2.127）。
+            //
+            // 真机 2026-12-09 09:4x：用户切换到 OpenVPN 出口后点连接，两次都是
+            // 「没有可用的 OpenVPN 节点（节点列表为空…）」，而紧接着的手动刷新
+            // 抓回了 98 个。列表为空是**还没抓过**（或上次抓取失败），
+            // 这种情况下点连接就该自己补上，不该让用户猜要不要先刷新。
+            if (nodes.isEmpty() && !autoRefreshedNodes) {
+                autoRefreshedNodes = true
+                EngineBridge.note("[vpn] 节点列表为空，先自动抓取一次（不用手动刷新）…")
+                val msg = withContext(Dispatchers.IO) {
+                    EngineBridge.refreshVPNGateNodes(this@WarpVpnService)
+                }
+                EngineBridge.note("[vpn] 自动抓取：$msg")
+                nodes = EngineBridge.vpnGateNodes(this)
+            }
             val measured = nodes.count { it.measuredBps > 0 }
             if (measured > 0) {
                 EngineBridge.note(
@@ -1149,10 +1166,21 @@ class WarpVpnService : VpnService() {
             val ranked = OpenVpnNodePicker.pick(this, s, nodes)
             if (ranked.isEmpty()) {
                 e.setOpenVPNExit("", "", "")
-                teardownAfterFailure(
-                    "没有可用的 OpenVPN 节点（节点列表为空、地区无节点或选中节点已失效），" +
-                        "请到设置 → OpenVPN 出口里刷新或重选"
-                )
+                // 报「为什么空」，而不是把四种原因揉成一句话（0.2.127）。
+                // 真机日志里那句「节点列表为空、地区无节点或选中节点已失效」，
+                // 用户看不出到底该刷新、换国家、还是重选节点。
+                val why = when {
+                    nodes.isEmpty() -> "节点列表为空：自动抓取也失败了，请在列表页点「刷新」看具体报错"
+                    s.openvpnNodeId.isNotEmpty() && nodes.none { it.id == s.openvpnNodeId } ->
+                        "固定节点已不在列表里（列表刷新过），请重新选一个节点或改回自动"
+                    s.openvpnCountry.isNotEmpty() &&
+                        nodes.none { n -> n.cc.equals(s.openvpnCountry, ignoreCase = true) } ->
+                        "当前列表里没有地区 ${s.openvpnCountry} 的节点（共 ${nodes.size} 个，" +
+                        "国家：${nodes.map { it.cc }.distinct().sorted().take(8).joinToString(" ")}）"
+                    else -> "该地区的节点都在 30 分钟内测出过握手失败，换一个国家或稍后再试" +
+                        "（共 ${nodes.size} 个节点）"
+                }
+                teardownAfterFailure("没有可用的 OpenVPN 节点：$why")
                 return
             }
             // preferId 是「因速度被判定该换过去」的那个节点：它已经排在候选里，
