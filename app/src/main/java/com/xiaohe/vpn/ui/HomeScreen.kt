@@ -689,7 +689,13 @@ private fun StatusCard(
                                 // 有出口就报出口速度（那才是这条链的瓶颈所在），
                                 // 没有出口才退回 WARP 上游。
                                 val base = if (state.selfEgressKBps > 0) state.selfEgressKBps else state.selfUpKBps
-                                val baseLabel = if (state.selfEgressKBps > 0) tr(lang, "出口 ", "exit ") else tr(lang, "上游 ", "up ")
+                                // 有出口但没测速（Psiphon / 订阅）时写出口种类，不写「上游」。
+                                val baseLabel = when {
+                                    state.selfEgressKBps > 0 -> tr(lang, "出口 ", "exit ")
+                                    state.selfEgressKind.isNotEmpty() ->
+                                        state.selfEgressKind.replaceFirstChar { it.uppercase() } + " · "
+                                    else -> tr(lang, "上游 ", "up ")
+                                }
                                 if (base > 0) append(baseLabel + formatBps(base * 1024))
                                 if (base > 0 && state.selfTunKBps > 0) append(" · ")
                                 if (state.selfTunKBps > 0) append(tr(lang, "隧道 ", "tunnel ") + formatBps(state.selfTunKBps * 1024))

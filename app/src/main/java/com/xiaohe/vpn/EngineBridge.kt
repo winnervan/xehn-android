@@ -1024,6 +1024,7 @@ private fun VpnState.merge(raw: String): VpnState {
         selfUpKBps = if (st == "connected") o.optLong("selfUpKBps", selfUpKBps) else 0L,
         selfTunKBps = if (st == "connected") o.optLong("selfTunKBps", selfTunKBps) else 0L,
         selfEgressKBps = if (st == "connected") o.optLong("selfEgressKBps", selfEgressKBps) else 0L,
+        selfEgressKind = if (st == "connected") o.optString("selfEgressKind", selfEgressKind) else "",
     )
 }
 
@@ -1225,6 +1226,8 @@ data class VpnState(
     val selfTunKBps: Long = 0L,
     /** 自检时的**出口节点**实测速度（KB/s，0 = 没有出口）。有它就别再显示上游。 */
     val selfEgressKBps: Long = 0L,
+    /** 自检时的出口种类（psiphon / openvpn / sub，"" = 没有出口）。 */
+    val selfEgressKind: String = "",
     val logs: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"

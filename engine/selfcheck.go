@@ -124,11 +124,17 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	// 有出口时打印**出口**的速度而不是上游：真机日志里出现过
 	// `upstream=n/a tunnel=534KB/s`，读的人根本不知道 534 是「走完 JP 节点之后」
 	// 的速度，而 JP 节点自己只有 284 KB/s —— 那才是这条链的瓶颈。
-	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024, egressBps/1024)
-	if egressBps > 0 {
+	egressKind := e.sess.snapshot().Egress
+	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024, egressBps/1024, egressKind)
+	switch {
+	case egressBps > 0:
 		e.sess.logf("[selfcheck] ep=%s proto=%s egress=%s tunnel=%s verdict=%s hint=%s",
 			endpoint, proto, kbPerSec(egressBps), kbPerSec(tunnelBps), verdict, hint)
-	} else {
+	case egressKind != "":
+		// Psiphon / 订阅出口不测速度：写清「走的是哪种出口、没量」，别打 upstream=n/a。
+		e.sess.logf("[selfcheck] ep=%s proto=%s egress=%s(未测速) tunnel=%s verdict=%s hint=%s",
+			endpoint, proto, egressKind, kbPerSec(tunnelBps), verdict, hint)
+	default:
 		e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
 			endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
 	}
