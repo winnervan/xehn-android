@@ -235,7 +235,17 @@ class WarpVpnService : VpnService() {
          * 电脑版的注释写得很清楚：通用验证那档 128 KiB 会被 TCP 慢启动主导，
          * 分不出「真的快」和「只是没卡住」。同一个下载顺带喂速度排序。
          */
-        private const val OPENVPN_SPEED_PROBE_BYTES = 512 * 1024
+        private const val OPENVPN_SPEED_PROBE_BYTES = 1024 * 1024
+
+        /**
+         * 出口测速的预热窗口：首字节之后这段时间的字节不计入吞吐。
+         *
+         * 跨境链路 TCP 慢启动约 1–2 个 RTT，200ms RTT 下前 500ms 只能跑出真实
+         * 能力的一小部分。引擎自检（warp.measureSystemTunnelBps）用的是
+         * "600ms 预热 + 1200ms 采样"，两边口径必须一致，否则同一个节点会量出
+         * 442 KB/s 和 2381 KB/s 两个数（真机 2026-12-09 09:0x）。
+         */
+        private const val OPENVPN_SPEED_WARMUP_MS = 600L
 
         /**
          * 测速的整体预算。超过就按「已经收到的字节 ÷ 实际耗时」算 ——
@@ -1125,6 +1135,8 @@ class WarpVpnService : VpnService() {
         var bestNodeId = ""
         var untestedTries = 0
         var revertedOnce = false
+        /** 「已够用但仍换了更快节点」只允许一次，避免来回换。 */
+        var fastSwitchDone = false
 
         while (true) {
             val nodes = EngineBridge.vpnGateNodes(this)
@@ -1268,7 +1280,33 @@ class WarpVpnService : VpnService() {
                 bestBps = bps
                 bestNodeId = node.id
             }
-            if (bps >= OPENVPN_MIN_BPS) return
+            // 够用 ≠ 最好（0.2.125）。
+            //
+            // 真机 2026-12-09 08:00：地区 JP、节点自动，连上的 JP家宽01 实测 284 KB/s，
+            // 而列表里同国还有实测 5.4 MB/s 的节点。原来这里只要 ≥ 地板（100 KB/s）
+            // 就直接 return —— 用户就永远停在"够用但慢"的那个上，自动择优等于没做。
+            // 现在：已经够用，但同国存在实测快 1.5 倍以上的候选 → 换过去（只换一次）。
+            if (bps >= OPENVPN_MIN_BPS) {
+                val better = if (autoPick && !fastSwitchDone && attempts < OPENVPN_MAX_TRIES) {
+                    ranked.filter { it.id !in tried && it.id != node.id && it.measuredBps > bps * 3 / 2 }
+                        .maxByOrNull { it.measuredBps }
+                } else {
+                    null
+                }
+                if (better == null) return
+                fastSwitchDone = true
+                preferId = better.id
+                EngineBridge.note(
+                    "[vpn] 当前 ${NodeSpeedStore.text(bps)} 已够用，但同国还有实测更快的 " +
+                        "${OpenVpnNodePicker.slotLabel(nodes, better)}（${better.measuredText}），换过去…"
+                )
+                e.disconnect()
+                e.setVPNState(false)
+                EngineBridge.refresh(e)
+                closeTun(sync = true)
+                awaitIdle(e)
+                continue
+            }
             if (pinnedId.isNotEmpty() && node.id == pinnedId) {
                 EngineBridge.note("[vpn] 当前是手动钉死的节点，速度偏慢也保留（只记录速度）")
                 return
@@ -1457,6 +1495,17 @@ class WarpVpnService : VpnService() {
     private suspend fun measureExitBps(): Long = withContext(Dispatchers.IO) {
         val startNs = System.nanoTime()
         val total = java.util.concurrent.atomic.AtomicLong(0)
+        // 稳态窗口：第一条流拿到首字节之后的 [OPENVPN_SPEED_WARMUP_MS] 才开始计数。
+        //
+        // 为什么（0.2.125，真机 2026-12-09 09:0x）：
+        //   出口测速 442 KB/s，而 8 秒后引擎自检（同一条隧道、4 流稳态窗口）
+        //   量到 2381 KB/s。差 5 倍不是链路变了，是口径不同 ——
+        //   这里 4 条流各自新建 TCP+TLS，跨境 200ms RTT 下光握手就吃掉 2s 多，
+        //   再加上慢启动，8 秒预算里前一半都在"建立"，算出来的当然偏低。
+        //   偏低的读数会直接喂给「自动选最快出口」和自检判据，所以必须对齐。
+        val firstByteNs = java.util.concurrent.atomic.AtomicLong(0)
+        val warmNs = java.util.concurrent.atomic.AtomicLong(0)
+        val warmupNs = OPENVPN_SPEED_WARMUP_MS * 1_000_000L
 
         // **必须并发多流**。单流 TCP 在跨境线路上被慢启动 + 丢包恢复拖死：
         // 200ms RTT 下 8 秒里往往只跑到几十 KB/s，而节点实际能给几百 KB/s。
@@ -1478,7 +1527,13 @@ class WarpVpnService : VpnService() {
                             val n = ins.read(buf)
                             if (n <= 0) break
                             got += n
-                            total.addAndGet(n.toLong())
+                            val now = System.nanoTime()
+                            if (firstByteNs.compareAndSet(0L, now)) {
+                                warmNs.compareAndSet(0L, now + warmupNs)
+                            }
+                            // 预热期内的字节只用来判断「通了没有」，不进吞吐
+                            val w = warmNs.get()
+                            if (w != 0L && now >= w) total.addAndGet(n.toLong())
                             if (elapsedMs(startNs) >= OPENVPN_SPEED_PROBE_BUDGET_MS) break
                         }
                     }
@@ -1493,9 +1548,17 @@ class WarpVpnService : VpnService() {
         }
         jobs.forEach { runCatching { it.join() } }
 
-        val ms = elapsedMs(startNs)
+        val endNs = System.nanoTime()
+        val steadyMs = warmNs.get().let { w -> if (w == 0L) 0L else (endNs - w) / 1_000_000 }
         val got = total.get()
-        if (got <= 0 || ms < 50) 0L else got * 1000 / ms
+        // 稳态窗口太短（例如整段都在预热期就结束了）→ 退回「总字节 ÷ 总耗时」，
+        // 至少给一个能分档的数，而不是 0。
+        if (steadyMs >= 300L) {
+            if (got <= 0) 0L else got * 1000 / steadyMs
+        } else {
+            val ms = elapsedMs(startNs)
+            if (got <= 0 || ms < 50) 0L else got * 1000 / ms
+        }
     }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000
