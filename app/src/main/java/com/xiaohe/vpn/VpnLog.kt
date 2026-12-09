@@ -151,9 +151,14 @@ object VpnLog {
             (line.contains("[UDP]") && line.contains("context deadline exceeded"))
     }
 
-    /** 是否保留 mihomo 逐连接明细（默认关）。 */
+    /**
+     * 是否保留 mihomo 逐连接明细（默认关）。
+     *
+     * 字段必须是 private：Kotlin 会给 `var mihomoVerbose` 生成 `setMihomoVerbose(Z)V`，
+     * 和下面那个同名方法撞 JVM 签名（CI 报 Platform declaration clash）。
+     */
     @Volatile
-    var mihomoVerbose: Boolean = false
+    private var mihomoVerbose: Boolean = false
 
     fun setMihomoVerbose(on: Boolean) {
         mihomoVerbose = on
