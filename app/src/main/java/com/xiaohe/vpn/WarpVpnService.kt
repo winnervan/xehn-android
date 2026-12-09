@@ -274,6 +274,17 @@ class WarpVpnService : VpnService() {
         private const val OPENVPN_SPEED_RETRIES = 2
 
         /**
+         * 自动择优时允许「赌」几个**未测**节点（0.2.124）。
+         *
+         * 以前只换「有实测记录且明显更快」的节点 —— 安全，但会把用户锁在第一个
+         * 节点上：真机 2026-12-09 08:00，JP 自动选中 284 KB/s 的家宽，而同批里
+         * 有 KR 节点实测 2.2 MB/s，未测的永远轮不到。
+         *
+         * 敢赌的前提是有退路：赌的那次如果更慢，就退回上一个更好的节点（只退一次）。
+         */
+        private const val AUTO_UNTESTED_TRIES = 1
+
+        /**
          * 等一次连接出结果的上限。
          *
          * 以前是 6 分钟，而且超时后「交给看门狗继续观察」—— 引擎卡在
@@ -1107,6 +1118,13 @@ class WarpVpnService : VpnService() {
         var attempts = 0
         /** 因速度被指定换过去的节点（见下面 faster 的判定）。 */
         var preferId: String? = null
+        // --- 自动择优（0.2.124）的记账 ---
+        // 只有「选了国家、且没钉死节点」才允许赌未测节点；钉死是用户明确的决定。
+        val autoPick = pinnedId.isEmpty() && s.openvpnCountry.isNotEmpty()
+        var bestBps = 0L
+        var bestNodeId = ""
+        var untestedTries = 0
+        var revertedOnce = false
 
         while (true) {
             val nodes = EngineBridge.vpnGateNodes(this)
@@ -1246,6 +1264,10 @@ class WarpVpnService : VpnService() {
                 "[vpn] 出口实测速度 ${NodeSpeedStore.text(bps)}（${OpenVpnNodePicker.slotLabel(nodes, node)}）"
             )
 
+            if (bps > bestBps) {
+                bestBps = bps
+                bestNodeId = node.id
+            }
             if (bps >= OPENVPN_MIN_BPS) return
             if (pinnedId.isNotEmpty() && node.id == pinnedId) {
                 EngineBridge.note("[vpn] 当前是手动钉死的节点，速度偏慢也保留（只记录速度）")
@@ -1268,6 +1290,53 @@ class WarpVpnService : VpnService() {
                 .filter { it.id !in tried && it.id != node.id && it.measuredBps > bps * 3 / 2 }
                 .maxByOrNull { it.measuredBps }
             if (faster == null || attempts >= OPENVPN_MAX_TRIES) {
+                // ① 退路：上一次赌的节点更慢 → 退回更好的那个（只退一次）。
+                if (!revertedOnce && bestNodeId.isNotEmpty() && bestNodeId != node.id &&
+                    bestBps >= bps * 3 / 2 && attempts < OPENVPN_MAX_TRIES
+                ) {
+                    revertedOnce = true
+                    preferId = bestNodeId
+                    EngineBridge.note(
+                        "[vpn] 自动择优：当前 ${NodeSpeedStore.text(bps)} 不如上一个 " +
+                            "${NodeSpeedStore.text(bestBps)}，退回上一个节点（只退一次）"
+                    )
+                    e.disconnect()
+                    e.setVPNState(false)
+                    EngineBridge.refresh(e)
+                    closeTun(sync = true)
+                    awaitIdle(e)
+                    continue
+                }
+                // ② 赌一次未测的同国节点（有退路才赌，见 AUTO_UNTESTED_TRIES）。
+                val untested = if (autoPick && untestedTries < AUTO_UNTESTED_TRIES &&
+                    attempts < OPENVPN_MAX_TRIES
+                ) {
+                    ranked.firstOrNull { n ->
+                        val sameCountry = if (node.cc.isNotBlank()) {
+                            n.cc.equals(node.cc, ignoreCase = true)
+                        } else {
+                            n.country == node.country
+                        }
+                        n.id !in tried && n.id != node.id && n.measuredBps <= 0 && sameCountry
+                    }
+                } else {
+                    null
+                }
+                if (untested != null) {
+                    untestedTries++
+                    preferId = untested.id
+                    EngineBridge.note(
+                        "[vpn] 自动择优 $untestedTries/$AUTO_UNTESTED_TRIES：当前 " +
+                            "${NodeSpeedStore.text(bps)}（低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                            "同国还有未测节点，试一次 ${OpenVpnNodePicker.slotLabel(nodes, untested)}"
+                    )
+                    e.disconnect()
+                    e.setVPNState(false)
+                    EngineBridge.refresh(e)
+                    closeTun(sync = true)
+                    awaitIdle(e)
+                    continue
+                }
                 EngineBridge.note(
                     "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
                         "但没有实测更快的候选，保持当前连接（慢总比连不上强）"
