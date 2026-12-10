@@ -178,6 +178,14 @@ func (b *warpBackend) warmupNativeOpenVPN(
 	ctx context.Context, apiPort, mixedPort int, exitName, label string,
 	report func(string),
 ) error {
+	// 先等**前置**（warp-base）真的能过数据，再去拉 OpenVPN 出口（0.2.132）。
+	//
+	// 真机证据（2026-12-10 22:5x，0.2.131）：同一个节点 jp-122.222.94.18
+	// 第一次「出口在 32s 内没能开始转发（Timeout）」，用户重连第四次 **7.7s 就成功**。
+	// 差别不在节点，在时序：mihomo 刚起，warp-base 的 wireguard 还在握手/建链，
+	// 而 openvpn 出站一旦拨号失败就停在死态（后续探测再快也救不回来）。
+	// 所以先把前置等通，再让出口拨号 —— 这一步最多花 10s，但能省掉整轮 32s + 换节点。
+	b.waitWarpBaseReady(ctx, apiPort, report)
 	if apiPort > 0 && exitName != "" {
 		err, unavailable := b.warmupNativeViaAPI(ctx, apiPort, exitName, label, report)
 		if err == nil {
@@ -189,6 +197,42 @@ func (b *warpBackend) warmupNativeOpenVPN(
 		report("出口 delay API 不可用，改用 mixed-port 探测…")
 	}
 	return b.warmupNativeViaMixedPort(ctx, mixedPort, label, report)
+}
+
+// warpBaseProxyName 是 mihomo 配置里前置出站的名字（与 subout/config.go 的
+// warpBaseName 必须一致；那边未导出，这里单独写一份并加测试守住）。
+const warpBaseProxyName = "warp-base"
+
+// waitWarpBaseReady 阻塞到前置（warp-base）能过数据，最多 10 秒；失败也继续。
+//
+// 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
+// 就停在死态，后面的 /delay 探测再多次也拉不回来 —— 这就是真机上「32s 超时换节点，
+// 而同一个节点下一次连接 7 秒就通」的成因。等待的代价（≤10s）远小于换节点的代价。
+func (b *warpBackend) waitWarpBaseReady(ctx context.Context, apiPort int, report func(string)) {
+	if apiPort <= 0 {
+		return
+	}
+	const probeURL = "http://1.1.1.1/"
+	deadline := time.Now().Add(10 * time.Second)
+	started := time.Now()
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		_, delay, perr := subout.ProbeProxyDelay(apiPort, warpBaseProxyName, probeURL, 2000)
+		if perr == nil && delay > 0 {
+			if spent := int(time.Since(started).Seconds()); spent >= 1 {
+				report(fmt.Sprintf("前置就绪（warp-base 可过数据，%ds）", spent))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	report("前置 10s 内没能确认可过数据，仍然尝试拉起 OpenVPN 出口（可能超时）")
 }
 
 // warmupNativeViaAPI 用内核的 /proxies/{name}/delay 拉一次真实转发。

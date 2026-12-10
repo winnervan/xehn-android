@@ -1149,6 +1149,8 @@ class WarpVpnService : VpnService() {
         var fastSwitchDone = false
         /** 节点列表为空时自动抓取，一次连接内只补一次。 */
         var autoRefreshedNodes = false
+        /** tun 收尾竞态只重试一次，避免真的反复失败时无限循环。 */
+        var tunRaceRetried = false
 
         while (true) {
             var nodes = EngineBridge.vpnGateNodes(this)
@@ -1264,6 +1266,23 @@ class WarpVpnService : VpnService() {
 
             val state = awaitConnectOutcome(e)
             if (state != "connected") {
+                // 「系统 tun 已失效（bad file descriptor）」是**我们自己的收尾竞态**，
+                // 不是节点的结论（0.132 真机：换第 2、3 个节点时都 3 秒就报这个，
+                // 于是白白烧掉两个候选）。这种情况不消耗候选，等 400ms 让上一轮
+                // mihomo / fd 收干净，再用同一个节点重试一次。
+                val msg = EngineBridge.state.value.message
+                if (msg.contains("tun 已失效") && !tunRaceRetried) {
+                    tunRaceRetried = true
+                    EngineBridge.note("[vpn] 这次失败是本机 tun 收尾竞态（不是节点问题），等 400ms 用同一节点重试")
+                    EngineBridge.peek()?.let { runCatching { it.setVPNState(false) } }
+                    closeTun(sync = true)
+                    awaitIdle(e)
+                    delay(400)
+                    tried.remove(first.id)
+                    attempts--
+                    preferId = first.id
+                    continue
+                }
                 if (state == "idle" || state == "stopping") {
                     // 用户点了断开（或看门狗/系统撤销）：不要跟用户抢，
                     // 但必须把这一轮可能已经 establish 的系统 VPN 收掉。
