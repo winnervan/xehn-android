@@ -295,6 +295,16 @@ class WarpVpnService : VpnService() {
         private const val AUTO_UNTESTED_TRIES = 1
 
         /**
+         * 「极慢」阈值：低于它的节点等于不可用（连网页都打不开）。
+         *
+         * 真机 2026-12-09 10:1x（0.2.127）：OpenVPN 出口量到 **16 KB/s**，
+         * 紧接着自检 `tunnel=n/a verdict=tunnel_unreachable` —— 隧道里连测速端点
+         * 都连不上。而当时的逻辑是「没有实测更快的候选 → 保持当前连接（慢总比连不上强）」，
+         * 于是用户被留在一个 16 KB/s 的死节点上。慢到这种程度，换才是对的。
+         */
+        private const val OPENVPN_DEAD_BPS = 32L * 1024
+
+        /**
          * 等一次连接出结果的上限。
          *
          * 以前是 6 分钟，而且超时后「交给看门狗继续观察」—— 引擎卡在
@@ -1288,9 +1298,12 @@ class WarpVpnService : VpnService() {
             // 「failed to connect ... after 5000ms」，而同一条连接过几秒就正常。
             // 所以 0 分要隔 1.5 秒重测一次再判死，否则会把好节点记成「没数据」。
             var bps = measureExitBps()
-            if (bps <= 0) {
+            // 0（没数据）与「极慢（16 KB/s 这种）」都要复测一次：刚 establish 时
+            // 包泵可能还没起稳，一次读数就判死会误伤。复测仍极慢才按不可用处理。
+            if (bps < OPENVPN_DEAD_BPS) {
                 delay(1500)
-                bps = measureExitBps()
+                val again = measureExitBps()
+                if (again > bps) bps = again
             }
             if (bps <= 0) {
                 EngineBridge.note("[vpn] 出口测速没拿到数据（DNS 或测速端点不可达），本次不换点")
@@ -1308,11 +1321,39 @@ class WarpVpnService : VpnService() {
                 bestBps = bps
                 bestNodeId = node.id
             }
+            // 极慢 = 不可用，直接换下一个（0.2.128）。
+            //
+            // 这一段必须在「够用就收工」之前：16 KB/s 的节点上「慢总比连不上强」
+            // 是错的 —— 用户连网页都打不开，而且不会有任何实测更快的候选出现
+            // （工具根本没机会测出别的节点）。所以这里不看 autoPick、不看 slowRejects，
+            // 只看还有没有没试过的候选。
+            if (bps < OPENVPN_DEAD_BPS && pinnedId.isEmpty()) {
+                val next = ranked.firstOrNull { it.id !in tried && it.id != node.id }
+                if (next != null && attempts < OPENVPN_MAX_TRIES) {
+                    tried.add(node.id)
+                    preferId = next.id
+                    EngineBridge.note(
+                        "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}，" +
+                            "低于 ${OPENVPN_DEAD_BPS / 1024} KB/s 的死节点线），" +
+                            "换下一个候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}…"
+                    )
+                    e.disconnect()
+                    e.setVPNState(false)
+                    EngineBridge.refresh(e)
+                    closeTun(sync = true)
+                    awaitIdle(e)
+                    continue
+                }
+                EngineBridge.note(
+                    "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}），但没有别的候选了，" +
+                        "保留当前连接并提示换国家"
+                )
+            }
             // 够用 ≠ 最好（0.2.125）。
             //
             // 真机 2026-12-09 08:00：地区 JP、节点自动，连上的 JP家宽01 实测 284 KB/s，
             // 而列表里同国还有实测 5.4 MB/s 的节点。原来这里只要 ≥ 地板（100 KB/s）
-            // 就直接 return —— 用户就永远停在"够用但慢"的那个上，自动择优等于没做。
+            // 就直接 return —— 用户就永远停在「够用但慢」的那个上，自动择优等于没做。
             // 现在：已经够用，但同国存在实测快 1.5 倍以上的候选 → 换过去（只换一次）。
             if (bps >= OPENVPN_MIN_BPS) {
                 val better = if (autoPick && !fastSwitchDone && attempts < OPENVPN_MAX_TRIES) {
