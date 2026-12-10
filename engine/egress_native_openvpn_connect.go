@@ -388,59 +388,73 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	if cands == nil || len(cands.NodeIDs) == 0 {
 		return fmt.Errorf("没有可用的 OpenVPN 节点")
 	}
-	var lastErr error
+	// **并行预热**（0.2.137）。
+	//
+	// 真机 2026-12-11 07:5x：三个候选串行预热，前两个各 32s 超时、第三个 4s 成功
+	// —— 用户等了 75.7s。而这里的探测是按**出口名**打 /proxies/{name}/delay，
+	// 每个候选是独立实例，天然可以并行；谁先成功就用谁。
+	//
+	// 串行唯一的理由是「换中继要切出口组」，但那一步在**选完赢家之后**做一次就够。
+	type warmResult struct {
+		idx  int
+		name string
+		node string
+		err  error
+	}
+	results := make(chan warmResult, len(cands.NodeIDs))
+	wctx, wcancel := context.WithCancel(ctx)
+	defer wcancel()
+	spawned := 0
 	for i, nodeID := range cands.NodeIDs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// 当前这个候选在配置里的出口名（首选 openvpn-exit，备选 openvpn-exit~N）。
 		exitName, ok := cands.AltName(i)
 		if !ok {
-			report(fmt.Sprintf("OpenVPN 出口：没有第 %d 个候选出口，停止尝试", i))
-			break
+			continue
 		}
-		if i > 0 {
-			// 换到第 i 个备选出口。名字规则与 subout.NativeEgressAltName 一致。
-			if err := b.switchNativeEgressExit(apiPort, exitName); err != nil {
-				report(fmt.Sprintf("OpenVPN 出口：切到备选出口「%s」失败（%v），继续下一个",
-					exitName, err))
+		spawned++
+		go func(i int, exitName, nodeID string) {
+			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
+			err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, exitName, nodeID)
+			results <- warmResult{idx: i, name: exitName, node: nodeID, err: err}
+		}(i, exitName, nodeID)
+	}
+
+	if spawned == 0 {
+		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
+	}
+	var lastErr error
+	remaining := spawned
+	for remaining > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case r := <-results:
+			remaining--
+			if r.err != nil {
+				lastErr = r.err
+				report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", r.node, r.err))
+				b.markOpenVPNFailed(r.node)
+				continue
+			}
+			report(fmt.Sprintf("OpenVPN 出口：中继 %s 预热通过（第 %d 个候选先到）", r.node, r.idx+1))
+			// 让出口组指向这个赢家，并把旧连接甩掉（组只影响新建连接）。
+			if err := b.switchNativeEgressExit(apiPort, r.name); err != nil {
+				report(fmt.Sprintf("OpenVPN 出口：切到赢家出口「%s」失败（%v），继续等其它候选",
+					r.name, err))
 				lastErr = err
 				continue
 			}
-			report(fmt.Sprintf("OpenVPN 出口：换中继节点「%s」再试（%d/%d）…",
-				nodeID, i+1, len(cands.NodeIDs)))
-			// 切完之后必须甩掉旧连接：select 组只影响新建连接，出口的载体
-			// 是一条长连接，不主动断就会继续挂在**旧出口**上（subout 里
-			// CloseAllConnections 的注释记录过这个真机坑）。
 			subout.CloseAllConnections(apiPort)
-		}
-		err := b.warmupNativeOpenVPN(ctx, apiPort, mixedPort, exitName, nodeID, report)
-		if err == nil {
-			// 预热探测通过 ≠ 这条出口真的在转发（0.2.136）。
-			//
-			// 真机 2026-12-11 07:2x：
-			//
-			//	[tunnel] OpenVPN 出口已开始转发（jp-118.240.250.95-1343，第 1 次探测，4s，417ms）
-			//	[diag]   连接结束（成功=true）
-			//	[vpn]    测速流中断：failed to connect to speed.cloudflare.com after 5000ms ×3
-			//	[engine] 出口附加信息查询失败：三条源全部 context deadline exceeded
-			//	[selfcheck] tunnel=n/a verdict=tunnel_unreachable
-			//
-			// 也就是「连上了、什么都打不开」。原因是预热的 /delay 探测能过、随后数据面
-			// 就死（底层 warp-base 在反复重握手，openvpn 的 UDP 发不出去）。
-			// 所以预热通过之后必须再要一次**真实数据**：拿出口信息（json/trace），
-			// 6 秒内拿不到就判这个中继不成立，继续下一个 —— 绝不把死链报成已连接。
-			if derr := b.confirmEgressDataPlane(ctx, mixedPort, nodeID, report); derr != nil {
+			// 预热通过 ≠ 真的在转发（0.2.136）：再要一次真实数据。
+			if derr := b.confirmEgressDataPlane(ctx, mixedPort, r.node, report); derr != nil {
 				lastErr = derr
-				report(fmt.Sprintf("OpenVPN 出口：中继 %s 握手成功但数据不通（%v），换下一个", nodeID, derr))
+				report(fmt.Sprintf("OpenVPN 出口：中继 %s 握手成功但数据不通（%v），继续等其它候选",
+					r.node, derr))
 				continue
 			}
-			b.markNativeEgressReady(nodeID)
+			wcancel() // 其余候选的预热没必要继续跑
+			b.markNativeEgressReady(r.node)
 			return nil
 		}
-		lastErr = err
-		report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", nodeID, err))
-		b.markOpenVPNFailed(nodeID)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有尝试任何节点")
@@ -524,6 +538,18 @@ func nodeIPFromID(id string) string {
 		return ""
 	}
 	return ip
+}
+
+// warmupNativeOpenVPNQuiet 与 warmupNativeOpenVPN 相同，但不打进度日志。
+//
+// 并行预热时三个候选会各自报「握手中…（Ns，第 N 次）」，混在一起看不出是谁；
+// 主循环只报「谁先到 / 谁失败」，细节留给失败分支的错误信息。
+// mixedPort 传 0：并行阶段只能按出口名探测，绝不能用混合端口（那是走组的，
+// 会把别的候选的流量算到这个候选头上）。
+func (b *warpBackend) warmupNativeOpenVPNQuiet(
+	ctx context.Context, apiPort int, exitName, nodeID string,
+) error {
+	return b.warmupNativeOpenVPN(ctx, apiPort, 0, exitName, nodeID, func(string) {})
 }
 
 // confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。
