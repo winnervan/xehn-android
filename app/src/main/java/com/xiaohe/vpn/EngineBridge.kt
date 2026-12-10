@@ -1107,14 +1107,26 @@ private fun probeRankOf(n: VpnGateNode): Int = when {
 private fun effectiveSpeedOf(n: VpnGateNode): Long =
     if (n.probeBps > 0) n.probeBps else n.measuredBps
 
+/**
+ * 出口线路等级：**家宽 0 < 未知 1 < 机房 2**，数值越小越优先。
+ *
+ * 为什么家宽优先不是「偏好」而是功能需求（用户 2026-12-10 明确）：
+ *
+ *  - 纯 WARP 的出口是 Cloudflare 边缘，速度快，但**风险系数高**：大量服务把它
+ *    判成代理/机房 IP，风控直接拦；而且边缘位置经常不是用户想要的国家；
+ *  - 机房（datacenter）节点同样容易被识别成 IDC 段；
+ *  - VPN Gate 的家宽节点是别人家的宽带，出口属性最接近真实用户。
+ *
+ * 所以「自动挑最快」**不得**为了速度把出口从家宽降级成机房 —— 快而不可用没有意义。
+ */
+internal fun classRankOf(n: VpnGateNode): Int = when (n.cls) {
+    "residential" -> 0
+    "unknown", "degraded" -> 1
+    else -> 2
+}
+
 internal val vpnGateNodeOrder: Comparator<VpnGateNode> =
-    compareBy<VpnGateNode> {
-        when (it.cls) {
-            "residential" -> 0
-            "unknown", "degraded" -> 1
-            else -> 2
-        }
-    }
+    compareBy<VpnGateNode> { classRankOf(it) }
         .thenBy { probeRankOf(it) }
         .thenBy { NodeSpeedStore.tier(effectiveSpeedOf(it)) }
         .thenByDescending { effectiveSpeedOf(it) }

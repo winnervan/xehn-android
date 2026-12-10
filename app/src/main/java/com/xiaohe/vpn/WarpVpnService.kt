@@ -1291,6 +1291,16 @@ class WarpVpnService : VpnService() {
                 )
             }
 
+            // 出口线路等级提示（0.2.129）：机房/共享出口容易被服务判成代理，
+            // 而绝大多数用户分不清「家宽」和「机房」标签的差别 —— 连上了就说一句。
+            if (classRankOf(node) > 0) {
+                EngineBridge.note(
+                    "[vpn] 注意：当前出口是${node.classLabel}" +
+                        (if (node.shared) "·共享" else "") +
+                        "，部分服务可能判成代理/机房 IP；要家宽请在节点列表里选带「家宽」的"
+                )
+            }
+
             // 量一次真实下载速度。测不出来（DNS 或端点不可达）返回 0，
             // 这时**不换点** —— 没证据说明它慢。
             //
@@ -1328,7 +1338,11 @@ class WarpVpnService : VpnService() {
             // （工具根本没机会测出别的节点）。所以这里不看 autoPick、不看 slowRejects，
             // 只看还有没有没试过的候选。
             if (bps < OPENVPN_DEAD_BPS && pinnedId.isEmpty()) {
-                val next = ranked.firstOrNull { it.id !in tried && it.id != node.id }
+                // 死节点必须换，但仍优先同档或更好的线路（ranked 已按等级排好，
+                // 只有确实没有家宽候选时才会落到机房）。
+                val next = ranked.firstOrNull {
+                    it.id !in tried && it.id != node.id && classRankOf(it) <= classRankOf(node)
+                } ?: ranked.firstOrNull { it.id !in tried && it.id != node.id }
                 if (next != null && attempts < OPENVPN_MAX_TRIES) {
                     tried.add(node.id)
                     preferId = next.id
@@ -1356,9 +1370,14 @@ class WarpVpnService : VpnService() {
             // 就直接 return —— 用户就永远停在「够用但慢」的那个上，自动择优等于没做。
             // 现在：已经够用，但同国存在实测快 1.5 倍以上的候选 → 换过去（只换一次）。
             if (bps >= OPENVPN_MIN_BPS) {
+                // **不得降级线路**：只有「等级不比自己差」的候选才允许换过去。
+                // 家宽 → 机房不是提速，是把出口变成 IDC 段（更容易被风控拦）。
                 val better = if (autoPick && !fastSwitchDone && attempts < OPENVPN_MAX_TRIES) {
-                    ranked.filter { it.id !in tried && it.id != node.id && it.measuredBps > bps * 3 / 2 }
-                        .maxByOrNull { it.measuredBps }
+                    ranked.filter {
+                        it.id !in tried && it.id != node.id &&
+                            it.measuredBps > bps * 3 / 2 &&
+                            classRankOf(it) <= classRankOf(node)
+                    }.maxByOrNull { it.measuredBps }
                 } else {
                     null
                 }
@@ -1394,7 +1413,12 @@ class WarpVpnService : VpnService() {
             // 117 KB/s、另一个直接握手失败 —— 用户看到的就是「连上马上就断」。
             // 没证据说明别的更快，就不该拿唯一可用的连接去赌。
             val faster = ranked
-                .filter { it.id !in tried && it.id != node.id && it.measuredBps > bps * 3 / 2 }
+                .filter {
+                    it.id !in tried && it.id != node.id &&
+                        it.measuredBps > bps * 3 / 2 &&
+                        // 同上：不拿家宽换机房，只换同档或更好的线路。
+                        classRankOf(it) <= classRankOf(node)
+                }
                 .maxByOrNull { it.measuredBps }
             if (faster == null || attempts >= OPENVPN_MAX_TRIES) {
                 // ① 退路：上一次赌的节点更慢 → 退回更好的那个（只退一次）。
@@ -1418,13 +1442,16 @@ class WarpVpnService : VpnService() {
                 val untested = if (autoPick && untestedTries < AUTO_UNTESTED_TRIES &&
                     attempts < OPENVPN_MAX_TRIES
                 ) {
+                    // 未测节点也按线路等级过滤：家宽的节点才值得赌（ranked 已按
+                    // 家宽→未知→机房排好，这里再滤一次是防「当前是家宽却赌到机房」）。
                     ranked.firstOrNull { n ->
                         val sameCountry = if (node.cc.isNotBlank()) {
                             n.cc.equals(node.cc, ignoreCase = true)
                         } else {
                             n.country == node.country
                         }
-                        n.id !in tried && n.id != node.id && n.measuredBps <= 0 && sameCountry
+                        n.id !in tried && n.id != node.id && n.measuredBps <= 0 && sameCountry &&
+                            classRankOf(n) <= classRankOf(node)
                     }
                 } else {
                     null
