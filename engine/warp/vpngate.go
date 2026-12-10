@@ -194,6 +194,27 @@ var hardDCASN = map[int]bool{
 	29802: true, 40676: true, 46844: true, 62240: true,
 }
 
+// residentialASN 是**消费级 ISP** 的 ASN 白名单：命中即视为家宽的正面证据。
+//
+// 为什么需要它（2026-12-10）：ip-api / ipwho.is 都可能整轮不可用（真机日志：
+// 「节点分类补证只完成 0 个」「ipwho.is 没有响应」），那时只剩 ASN 一个信号。
+// 老逻辑是「不认识就当家宽」，等于把 IDC 段洗成家宽 —— 而 0.2.129 起「家宽优先」
+// 是硬约束，误标的家宽会稳稳占住出口且不会被换掉，比按速度选还糟。
+//
+// 现在反过来：认不出来就 unknown，只有这里的 ASN（或品牌命中）才算家宽证据。
+var residentialASN = map[int]bool{
+	// 韩国：KT / SK Broadband / LG U+
+	4766: true, 9318: true, 3786: true, 9759: true,
+	// 日本：NTT / KDDI / SoftBank / So-net / BIGLOBE
+	4713: true, 2516: true, 17676: true, 2527: true, 2518: true,
+	// 北美：Comcast / Charter / Verizon / AT&T / Cox / CenturyLink
+	7922: true, 20115: true, 701: true, 7018: true, 22773: true, 209: true,
+	// 欧洲：Deutsche Telekom / Orange / Vodafone / BT / Free / Proximus
+	3320: true, 3215: true, 5378: true, 2856: true, 12322: true, 5432: true,
+	// 其他常见住宅接入
+	1759: true, 3462: true, 4134: true,
+}
+
 // residentialBrands 是电脑版 BRANDS 表里与 VPN Gate 实际节点相关的品牌。
 // 正则统一在 Go 侧预编译；命中即视为住宅接入的强证据之一。
 var residentialBrands = []string{
@@ -284,20 +305,33 @@ func enrichClassify(n *VPNGateNode, r ipAPIResult) {
 		n.Class, n.ClassSource = "residential", "ipapi"
 		return
 	}
-	// 没有任何强证据：按 ASN/关键词二分，**不再留「未分类」**（用户要求界面上
-	// 只有家宽/机房两类）。
-	n.Class, n.ClassSource = heuristicClass(r.AS, blob), "ipapi+heur"
+	// 没有强证据：只剩 ASN/关键词可选。判不出来就留 unknown —— 见 heuristicClass
+	// 的注释（假家宽比未分类危害大）。
+	if c := heuristicClass(r.AS, blob); c != "unknown" {
+		n.Class, n.ClassSource = c, "ipapi+heur"
+	}
 }
 
-// heuristicClass 在两个数据源都给不出强证据时做二选一。
+// heuristicClass 在两个数据源都给不出强证据时的兜底判定。**默认 unknown，不猜。**
 //
-// 命中云厂商 ASN 或机房关键词 → 机房；否则按家宽处理：VPN Gate 的节点绝大多数
-// 是住宅/小 ISP 接入，非云厂商 ASN 的公网地址基本都在 ISP 网里。
+// 老实现是「不是机房就当住宅」，理由是「VPN Gate 节点多数是住宅」——听起来合理，
+// 但它把判断从「证据」降级成了「先验」：ip-api 超时那轮，98 个节点里 82 个
+// 全靠这条规则被打成家宽（真机 2026-12-09 09:4x），其中就有连不上、16 KB/s 的
+// 节点。而 0.2.129 起「家宽优先 + 择优不得降级」是硬约束，假家宽会被一直用下去。
+//
+// 现在三档：
+//   - 云厂商 ASN / 机房关键词 → datacenter（负面证据足够硬）
+//   - 住宅 ASN / 住宅品牌     → residential（正面证据）
+//   - 都没有                  → unknown（界面显示「未分类」，排在有证据的后面）
 func heuristicClass(asnStr, blob string) string {
-	if hardDCASN[parseASN(asnStr)] || containsAny(blob, dcKeywords) {
+	asn := parseASN(asnStr)
+	if hardDCASN[asn] || containsAny(blob, dcKeywords) {
 		return "datacenter"
 	}
-	return "residential"
+	if residentialASN[asn] || containsAny(blob, residentialBrands) {
+		return "residential"
+	}
+	return "unknown"
 }
 
 func parseASN(s string) int {
@@ -516,10 +550,11 @@ func applyIPWho(n *VPNGateNode, r ipWhoResult) {
 	case strings.EqualFold(r.Type, "isp") && n.Class == "unknown":
 		n.Class, n.ClassSource = "residential", "ipwho"
 	case n.Class == "unknown" || n.Class == "":
-		// 两个源都没有明确结论：走启发式二分，保证界面上不再出现「未分类」。
+		// 两个源都没有明确结论：只在有正面/负面证据时才下结论，否则保持 unknown。
 		blob := strings.ToLower(isp + " " + r.Connection.Org)
-		n.Class = heuristicClass(strconv.Itoa(r.Connection.ASN), blob)
-		n.ClassSource = "ipwho+heur"
+		if c := heuristicClass(strconv.Itoa(r.Connection.ASN), blob); c != "unknown" {
+			n.Class, n.ClassSource = c, "ipwho+heur"
+		}
 	}
 }
 
@@ -680,7 +715,7 @@ func FetchVPNGate(ctx context.Context, o VPNGateFetchOptions) ([]VPNGateNode, er
 			if m > 0 {
 				o.report(fmt.Sprintf("第二数据源（ipwho.is）复核了 %d 个节点，交叉验证后仍有 %d 个无强证据", m, unknown))
 			} else {
-				o.report(fmt.Sprintf("第二数据源（ipwho.is）没有响应，%d 个节点将按 ASN 启发式二分", unknown))
+				o.report(fmt.Sprintf("第二数据源（ipwho.is）没有响应：%d 个节点只能靠 ASN 证据分类，判不出的保持未分类", unknown))
 			}
 		}
 
@@ -703,19 +738,32 @@ func FetchVPNGate(ctx context.Context, o VPNGateFetchOptions) ([]VPNGateNode, er
 		}
 	}
 
-	// 收尾：**不允许出现「未分类」**。两源都没给出强证据的，按云厂商 ASN /
-	// 机房关键词二分（家宽 ↔ 机房），界面上只有两类。
-	heur := 0
+	// 收尾：外部源没给出结论的，只用**能站得住的证据**补一次；补不出来就保持
+	// 未分类（界面显示「未分类」，排在已判定之后）。
+	//
+	// blob 里带上 VPN Gate 自己的 Operator 字段：它是节点主人自报的线路名，
+	// 外部 API 全挂时这是唯一还能用的文本证据。
+	heurHome, heurDC, stillUnknown := 0, 0, 0
 	for i := range nodes {
-		if nodes[i].Class == "" || nodes[i].Class == "unknown" {
-			blob := strings.ToLower(nodes[i].ISP + " " + nodes[i].AS)
-			nodes[i].Class = heuristicClass(nodes[i].AS, blob)
-			nodes[i].ClassSource = "heur"
-			heur++
+		if nodes[i].Class != "" && nodes[i].Class != "unknown" {
+			continue
+		}
+		blob := strings.ToLower(nodes[i].ISP + " " + nodes[i].AS + " " + nodes[i].Operator)
+		switch heuristicClass(nodes[i].AS, blob) {
+		case "residential":
+			nodes[i].Class, nodes[i].ClassSource = "residential", "heur"
+			heurHome++
+		case "datacenter":
+			nodes[i].Class, nodes[i].ClassSource = "datacenter", "heur"
+			heurDC++
+		default:
+			nodes[i].Class, nodes[i].ClassSource = "unknown", "heur-none"
+			stillUnknown++
 		}
 	}
-	if heur > 0 {
-		o.report(fmt.Sprintf("按 ASN 启发式把 %d 个节点二分（家宽/机房），不留未分类", heur))
+	if heurHome+heurDC+stillUnknown > 0 {
+		o.report(fmt.Sprintf("分类兜底：证据判家宽 %d · 判机房 %d · 无证据保持未分类 %d（不猜）",
+			heurHome, heurDC, stillUnknown))
 	}
 
 	// 实测 TCP 延迟（只对 tcp 节点；udp 节点保留自报 ping）。

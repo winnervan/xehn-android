@@ -1089,9 +1089,10 @@ data class VpnGateNode(
     val hasMeasuredLatency: Boolean get() = latencyMs > 0
     /** 实测速度的可读形式（没测过 = "未测"），日志用。 */
     val measuredText: String get() = if (measuredBps > 0) NodeSpeedStore.text(measuredBps) else "未测"
-    val classLabel: String get() = when (cls) {
-        "residential" -> "家宽"
-        "datacenter" -> "机房"
+    val classLabel: String get() = when {
+        cls == "residential" && classSource.contains("heur") -> "家宽·推断"
+        cls == "residential" -> "家宽"
+        cls == "datacenter" -> "机房"
         else -> "未分类"
     }
 }
@@ -1119,9 +1120,13 @@ private fun effectiveSpeedOf(n: VpnGateNode): Long =
  *
  * 所以「自动挑最快」**不得**为了速度把出口从家宽降级成机房 —— 快而不可用没有意义。
  */
-internal fun classRankOf(n: VpnGateNode): Int = when (n.cls) {
-    "residential" -> 0
-    "unknown", "degraded" -> 1
+internal fun classRankOf(n: VpnGateNode): Int = when {
+    // 「启发式判出来的家宽」只算弱证据：引擎现在只在品牌/住宅 ASN 命中时才这么标，
+    // 但仍不如 ip-api / ipwho 的直接结论，按「未知」排 —— 宁可慢一点，也别让
+    // 一个误标的机房占住出口（0.2.130）。
+    n.cls == "residential" && n.classSource.contains("heur") -> 1
+    n.cls == "residential" -> 0
+    n.cls == "unknown" || n.cls == "degraded" -> 1
     else -> 2
 }
 

@@ -79,7 +79,10 @@ jobs:
       - name: 自检单测（硬门禁）
         run: |
           set -o pipefail
-          cd engine && go test -run 'TestSelfcheck|TestClassifyProbeError' -count=1 -v . 2>&1 | tee ../selftest.log
+          cd engine
+          # 两个包：根包的 [selfcheck]/探测分类，warp 包的节点分类（家宽判定）。
+          go test -run 'TestSelfcheck|TestClassifyProbeError' -count=1 -v . 2>&1 | tee ../selftest.log
+          go test -run 'TestHeuristicClass|TestResidentialASN' -count=1 -v ./warp 2>&1 | tee -a ../selftest.log
 
       - name: go vet（当前只记录，不拦截）
         run: |
