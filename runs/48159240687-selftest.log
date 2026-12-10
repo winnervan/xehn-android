@@ -1,8 +1,0 @@
-### selftest.log
-=== RUN   TestSelfcheckVerdict
---- PASS: TestSelfcheckVerdict (0.00s)
-=== RUN   TestSelfcheckKBPerSec
---- PASS: TestSelfcheckKBPerSec (0.00s)
-PASS
-ok  	github.com/xhwarp/android-engine	0.012s
-
