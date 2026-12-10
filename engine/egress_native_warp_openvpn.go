@@ -371,9 +371,20 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 			dupOwned = false
 		}
 	}
+	// tun MTU 必须与**出口能承载的尺寸**一致（0.2.133）。
+	//
+	// 以前这里直接写系统 tun 的 MTU（1280）。内核按 1280 给 TCP 切段（MSS≈1240），
+	// 而这条「WARP 前置 → OpenVPN 家宽节点」只能装下 nativeOpenVPNMTUFor(1280)=1192
+	// 的载荷；超出的段在双跳封装里被静默丢弃（PMTUD 被隧道挡住，不回 ICMP）。
+	// 症状是「小请求正常、大包全丢」：Google Play 的 TLS 握手/证书链、HTTP/2
+	// 大帧全部卡死，而普通网页看起来还行（用户 2026-12-11 报障）。
+	tunMTU := nativeOpenVPNMTUFor(mtu)
+	if tunMTU <= 0 {
+		tunMTU = mtu
+	}
 	yamlText, berr := subout.BuildConfig(subout.Options{
 		TUNFD: kernelTunFD,
-		MTU:   mtu,
+		MTU:   tunMTU,
 		// 桥模式：节点（含出口的拨号）全部 dialer-proxy 到 warp-bridge。
 		BridgeAddr: bridgeAddr,
 		// 本引擎的 SOCKS5 已经实现 UDP ASSOCIATE（见 warp/socks_udp.go），

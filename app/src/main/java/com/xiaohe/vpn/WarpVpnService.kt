@@ -82,7 +82,6 @@ class WarpVpnService : VpnService() {
          * 不受这个值影响。
          */
         private const val PSIPHON_TUN_MTU = 1500
-
         /**
          * MASQUE（CONNECT-IP）的系统 tun MTU，按**传输地址族**分开。
          *
@@ -1932,6 +1931,19 @@ class WarpVpnService : VpnService() {
         forMihomo: Boolean = false,
     ): Int = when {
         forMihomo -> SUB_TUN_MTU
+        // 有 OpenVPN 出口就按出口 MTU 建 tun（0.2.133）。
+        //
+        // 以前这里落到默认 s.mtu=1280：本机内核按 1280 切 TCP 段（MSS≈1240），
+        // 而「WARP 前置 → OpenVPN 家宽节点」这条路只能承载 1192 的载荷 ——
+        // 超出的段在双跳封装里被**静默丢弃**（PMTUD 被隧道挡住，不回 ICMP）。
+        // 表现就是「小请求正常、大包全丢」：Google Play 的 TLS 握手/证书链、
+        // HTTP/2 大帧全卡住，普通网页因为分段小看起来还行
+        // （用户 2026-12-11：xehn 连通后 Google Play 无连接，换 v2rayN 正常）。
+        //
+        // 1160 比 1192 更保守：一个包正好落进一个外层段，不再二次分片
+        // （见 OPENVPN_TUN_MTU 的算式）。订阅模式+OpenVPN 时 mihomo 接管 tun，
+        // 引擎侧 startNativeWARPOpenVPNKernel 也写同一个上限，两边一致。
+        s.openvpn -> OPENVPN_TUN_MTU
         psiphon -> PSIPHON_TUN_MTU
         // MASQUE 的 tun MTU 必须比普通模式小：每个 IP 包会封装成一个 CONNECT-IP
         // DATAGRAM（+ contextID + QUIC + UDP + IP 头），1280 的内层包在外层 v6

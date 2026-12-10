@@ -2751,9 +2751,20 @@ func (b *warpBackend) StartSubMode(
 			},
 		}
 	}
+	// 有 OpenVPN 原生出口时，tun 的 MTU 必须按出口能承载的尺寸写（0.2.133）。
+	// 写 1280 会让内核按 1240 的 MSS 切段，而出口链路只装得下 ~1192 —— 大包静默丢。
+	tunMTU := 1280
+	if nativeSpec != nil {
+		// 订阅模式没有 WARP 前置，前置按默认 1280 估（与 nativeOpenVPNFrontMTUDefault
+		// 同值），得到的上限 1192 与 Kotlin 侧 OPENVPN_TUN_MTU(1160) 同量级且更大，
+		// 两侧都不会切出装不下的段。
+		if v := nativeOpenVPNMTUFor(nativeOpenVPNFrontMTUDefault); v > 0 {
+			tunMTU = v
+		}
+	}
 	yamlText, err := subout.BuildConfig(subout.Options{
 		TUNFD:     subTunFD,
-		MTU:       1280,
+		MTU:       tunMTU,
 		MixedPort: mixedPort,
 		DNSPort:   dnsPort,
 		APIPort:   apiPort,
