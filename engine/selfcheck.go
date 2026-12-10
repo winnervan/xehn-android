@@ -106,6 +106,17 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	if !e.selfcheckStillOn(endpoint) {
 		return
 	}
+	// 本进程的 socket 真的被路由进 tun 吗？不检查就会测出**直连速度**。
+	//
+	// 真机 2026-12-11：订阅/出口模式下 App 会把自身排除出 VPN，此时
+	// measureSystemTunnelBps 用不含 protect 的 net.Dialer 直连出去，量到
+	// 17.8 MB/s（本机宽带），却被当成隧道速度，结论还写成 verdict=ok。
+	// 这种「假 OK」比不测更危险 —— 用户会以为链路没问题。
+	if !warp.HostStackProbeInTunnel() {
+		e.sess.logf("[selfcheck] 跳过：本进程的 socket 不在隧道内（排除自身），" +
+			"此时量到的是直连速度，不能当隧道吞吐")
+		return
+	}
 	tunnelBps := warp.ProbeSystemTunnelBps(context.Background(), 4)
 	// 探测本身要十几秒，期间用户可能已经断开或换了节点：结论必须挂在**当前**会话上，
 	// 否则会把上一轮的慢摊到新连接头上。

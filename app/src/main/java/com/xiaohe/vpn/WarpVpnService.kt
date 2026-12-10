@@ -1302,6 +1302,19 @@ class WarpVpnService : VpnService() {
             // VPN Gate 的出口就是节点自己的公网 IP，命中率很高。
             val exitIp = EngineBridge.state.value.exitIp
             val node = nodes.firstOrNull { it.ip == exitIp } ?: first
+            // 出口 IP 对不上任何节点 = 疑似回退（0.2.134）。
+            //
+            // 真机 2026-12-11：节点是 jp-118.240.250.95，而出口信息查回来是
+            // 116.18.91.65 (CN) · Chinanet —— 说明这条链路上实际出去的地址
+            // 不是那个日本家宽。这种时候「速度 6.6 MB/s」也不可信（可能是
+            // WARP 前置甚至本机直连）。必须显式告警，不能让用户以为在走家宽。
+            if (exitIp.isNotEmpty() && nodes.none { it.ip == exitIp }) {
+                EngineBridge.note(
+                    "[vpn] 警告：出口 IP $exitIp 不在本机节点列表里" +
+                        "（尝试的是 ${OpenVpnNodePicker.slotLabel(nodes, first)}）——" +
+                        "疑似回退到 WARP/直连，这条连接上不要做敏感操作"
+                )
+            }
             if (node.id != first.id) {
                 EngineBridge.note(
                     "[vpn] 实际出口 $exitIp 对应节点 ${OpenVpnNodePicker.slotLabel(nodes, node)}" +
@@ -1930,7 +1943,13 @@ class WarpVpnService : VpnService() {
         s: AppSettings,
         forMihomo: Boolean = false,
     ): Int = when {
-        forMihomo -> SUB_TUN_MTU
+        // mihomo 接管 tun 时也要看出口（0.2.134）。
+        //
+        // 0.2.133 把 s.openvpn 分支加在 forMihomo **之后**，而 WARP+OpenVPN 正是
+        // 走 forMihomo=true 这条路 → 分支永远命中不到，接口 MTU 还是 1280
+        // （真机 2026-12-11 日志：`系统 VPN 已启用（tun fd=200, MTU=1280）`，
+        // 而 mihomo 那边已经按 1192 起了 —— 两端不一致，大包照样丢）。
+        forMihomo -> if (s.openvpn) OPENVPN_TUN_MTU else SUB_TUN_MTU
         // 有 OpenVPN 出口就按出口 MTU 建 tun（0.2.133）。
         //
         // 以前这里落到默认 s.mtu=1280：本机内核按 1280 切 TCP 段（MSS≈1240），
