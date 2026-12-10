@@ -133,6 +133,10 @@ type warpBackend struct {
 	// 上下行（含封装、重传），也可能在出口断流时仍有数字。这种读数比「0」更坏，
 	// 因为它会让首页看起来正常、看门狗也以为数据在流动。
 	subEgressKind string
+	// subEgressLeak 非空 = 出口校验失败：查回来的出口 IP 与本轮节点不一致
+	// （回退到 WARP / 直连）。由 markNativeEgressReady 写入，Engine 转成快照字段，
+	// 界面据此告警并断熔。每次换中继 / 会话开始时清空。
+	subEgressLeak string
 
 	// subDelays 是最近一次延迟测试的**全部结果**（含超时 -1）。
 	// 只靠 rank 缓存不够：rank 只存测出延迟的节点，超时节点没有记录，界面就会
@@ -1408,6 +1412,13 @@ const defaultHandshakeTimeout = 3 * time.Second
 //
 // 所以把「通过出口验证」这件事落盘：不管速度达不达标，能过数据就是能过数据。
 // 下一轮直接把这一批排到候选最前面，省掉整池扫描；它们真失效了，后面的池子照试。
+
+// egressLeak 返回出口校验结果（空 = 正常）。
+func (b *warpBackend) egressLeak() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.subEgressLeak
+}
 
 // verifiedBpsFor 返回端点最近一次实测吞吐（0 = 没测过 / 不在池里）。
 //

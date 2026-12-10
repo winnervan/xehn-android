@@ -1332,6 +1332,20 @@ class WarpVpnService : VpnService() {
                 )
             }
 
+            // **出口校验失败 → 断熔**（0.2.135）。
+            //
+            // 真机 2026-12-11：节点 jp-118.240.250.95，但出口信息查回
+            // 116.18.91.65 (CN) Chinanet —— 也就是这条链上真正出去的地址不是
+            // 那个日本家宽（回退到 WARP 或直连）。在「要家宽 IP 躲风控」这个
+            // 用途里，这比慢严重得多：顶着家宽的名字、实际是中国电信，用户
+            // 毫不知情地去登录/下单。所以这里不做「提示后继续」，直接断开。
+            val leak = EngineBridge.state.value.egressLeak
+            if (leak.isNotEmpty()) {
+                EngineBridge.note("[vpn] 出口校验失败，已断熔：$leak")
+                teardownAfterFailure("出口回退（$leak）：为避免暴露真实出口，已断开连接")
+                return
+            }
+
             // 量一次真实下载速度。测不出来（DNS 或端点不可达）返回 0，
             // 这时**不换点** —— 没证据说明它慢。
             //

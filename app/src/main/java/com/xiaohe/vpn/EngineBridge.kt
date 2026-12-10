@@ -1025,6 +1025,8 @@ private fun VpnState.merge(raw: String): VpnState {
         selfTunKBps = if (st == "connected") o.optLong("selfTunKBps", selfTunKBps) else 0L,
         selfEgressKBps = if (st == "connected") o.optLong("selfEgressKBps", selfEgressKBps) else 0L,
         selfEgressKind = if (st == "connected") o.optString("selfEgressKind", selfEgressKind) else "",
+        // 泄漏标记只跟当前会话有关：断开就清空。
+        egressLeak = if (st == "connected") o.optString("egressLeak", egressLeak) else "",
     )
 }
 
@@ -1245,6 +1247,11 @@ data class VpnState(
     val selfEgressKBps: Long = 0L,
     /** 自检时的出口种类（psiphon / openvpn / sub，"" = 没有出口）。 */
     val selfEgressKind: String = "",
+    /**
+     * 出口校验失败的原因（空 = 正常）。非空表示「查回来的出口 IP 与本轮节点不一致」，
+     * 也就是流量回退到了 WARP 或直连 —— 界面必须告警并断熔（0.2.135）。
+     */
+    val egressLeak: String = "",
     val logs: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"

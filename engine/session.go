@@ -92,6 +92,11 @@ type Snapshot struct {
 	// 而不是打一个 `upstream=n/a` 让人以为没数据。
 	SelfEgressKind string `json:"selfEgressKind,omitempty"`
 
+	// EgressLeak 非空 = 出口校验失败：查回来的出口 IP 与本轮节点不一致
+	// （回退到 WARP 或直连）。界面看到它必须告警并断开 —— 在「家宽出口」这个
+	// 用途里，出去的不是那条家宽就等于没穿隧道。
+	EgressLeak string `json:"egressLeak,omitempty"`
+
 	// EgressBps 是**第二跳出口**（Psiphon / OpenVPN 节点 / 订阅节点）自己量到的
 	// 吞吐（字节/秒，0 = 没测）。Kotlin 侧量完回传，见 Engine.SetEgressSpeed。
 	//

@@ -1995,6 +1995,7 @@ func (e *Engine) StatusJSON() (out string) {
 	// 以前界面只显示设置里填的地址，端口没起来也照显，用户根本没法判断。
 	if wb := e.warpBackendOf(); wb != nil {
 		snap.Socks = wb.SocksAddr()
+		snap.EgressLeak = wb.egressLeak()
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {

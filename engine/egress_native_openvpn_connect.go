@@ -27,6 +27,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -448,6 +449,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 	// 每次换中继也会再走一遍这里，所以它同时是「换完清空」的那个点。
 	b.subEgressIP = ""
 	b.subEgressCountry = ""
+	b.subEgressLeak = ""
 	ports := b.subPorts
 	b.mu.Unlock()
 	b.clearOpenVPNFailure(nodeID)
@@ -455,7 +457,13 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 		return
 	}
 	// 异步查：这一刻连接已经可用，不该让出口信息查询（最多几秒）挡住「已连接」。
-	go func(mixed int) {
+	// 期望的出口 IP 来自节点 id（"jp-118.240.250.95-1343" → 118.240.250.95）。
+	// 用它校验「查回来的出口 IP 到底是不是这个节点」—— 不校验的话，回退到
+	// WARP / 直连的会话会顶着节点名字继续跑（真机 2026-12-11：节点是
+	// jp-118.240.250.95，出口查回 116.18.91.65 (CN) Chinanet，界面照旧显示
+	// 「JP家宽17 · 6.6 MB/s」）。
+	wantIP := nodeIPFromID(nodeID)
+	go func(mixed int, want string) {
 		info, err := subout.FetchEgressInfo(mixed, 10*time.Second)
 		if err != nil || info.IP == "" {
 			return
@@ -467,9 +475,36 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 			if info.Country != "" {
 				b.subEgressCountry = info.Country
 			}
+			if want != "" && info.IP != want {
+				b.subEgressLeak = fmt.Sprintf(
+					"出口 IP %s 与节点 %s 不一致（疑似回退到 WARP/直连）", info.IP, want)
+			} else {
+				b.subEgressLeak = ""
+			}
 		}
 		b.mu.Unlock()
-	}(ports.mixed)
+	}(ports.mixed, wantIP)
+}
+
+// nodeIPFromID 从节点 id 里取 IP（id 形如 "jp-118.240.250.95-1343"）。
+//
+// 取不出来就返回空串 —— 校验会因此跳过，而不是拿一个错的 IP 去比对。
+func nodeIPFromID(id string) string {
+	// 去掉国家前缀与端口后缀：格式固定为 cc-ip-port。
+	i := strings.IndexByte(id, '-')
+	if i < 0 || i+1 >= len(id) {
+		return ""
+	}
+	rest := id[i+1:]
+	j := strings.LastIndexByte(rest, '-')
+	if j <= 0 {
+		return ""
+	}
+	ip := rest[:j]
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	return ip
 }
 
 // AltName 返回第 i 个候选在配置里对应的出口名（i=0 是首选）。
