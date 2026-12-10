@@ -68,11 +68,29 @@ object VpnLog {
     /** 每丢掉这么多行 mihomo 明细，打一行汇总。 */
     private const val MIHOMO_SUMMARY_EVERY = 200
 
+    /** 外部镜像的批量落盘间隔（毫秒）。 */
+    private const val EXT_FLUSH_MS = 400L
+
+    /** 外部镜像队列上限：超过就丢，绝不让内存跟着涨。 */
+    private const val EXT_QUEUE_MAX = 4000
+
     private val lock = Any()
     private var writer: BufferedWriter? = null
     // 外部镜像（见 externalFile 的注释）：ADB shell 能读，内部目录不能。
-    private var extWriter: BufferedWriter? = null
     private var extCached: File? = null
+    /**
+     * 外部镜像的异步队列（0.2.131）。
+     *
+     * 原来是**同步写 + 每行 flush**：mihomo 高峰能打到 200 行/秒，等于每秒两百次
+     * fsync 到模拟存储，而 `note()` 会被界面/服务线程调用 —— 真机表现就是
+     * 「点了没反应、刷不了节点」（2026-12-10 用户报障）。现在调用方只入队，
+     * 由单独线程每 [EXT_FLUSH_MS] 批量落一次盘，主线程永远不碰 sdcard。
+     */
+    private val extQueue = ArrayDeque<String>()
+    private var extFlushScheduled = false
+    private val extExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "xehn-log-mirror").apply { isDaemon = true }
+    }
     private var cachedFile: File? = null
     private var cachedDir: File? = null
     private var writesSinceCheck = 0
@@ -225,33 +243,65 @@ object VpnLog {
             // 写日志失败不能影响连接本身；关掉句柄等下次重开。
             closeLocked()
         }
-        // 外部镜像单独 try：它失败（机型禁止、盘满）绝不能连带关掉主日志。
-        try {
-            val ew = extWriter ?: openExternalLocked(ctx) ?: return
-            ew.write(line)
-            ew.newLine()
-            ew.flush()
-        } catch (_: Throwable) {
-            closeExternalLocked()
+        // 外部镜像：只入队，不在这里做 IO（见 extQueue 的注释）。
+        if (extQueue.size >= EXT_QUEUE_MAX) {
+            extQueue.clear()
+            extQueue.addLast("[log] 外部镜像跟不上，丢弃了中间一部分（主日志不受影响）")
+        }
+        extQueue.addLast(line)
+        if (!extFlushScheduled) {
+            extFlushScheduled = true
+            scheduleExtFlush(ctx)
         }
     }
 
-    private fun openExternalLocked(ctx: Context): BufferedWriter? {
-        val f = externalFile(ctx) ?: return null
-        if (f.isFile && f.length() > MAX_LOG_BYTES) {
-            runCatching { f.writeText("") } // 外部这份只做「最近一段」，超限就从头开始
+    /** 安排一次批量落盘（延迟 [EXT_FLUSH_MS]）。调用方可以持锁。 */
+    private fun scheduleExtFlush(ctx: Context) {
+        try {
+            extExec.schedule({ flushExternal(ctx) }, EXT_FLUSH_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            extFlushScheduled = false
         }
-        val w = BufferedWriter(OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8))
-        extWriter = w
-        return w
     }
 
-    private fun closeExternalLocked() {
-        try {
-            extWriter?.close()
-        } catch (_: Throwable) {
+    /**
+     * 把排队的行批量写进外部文件。**在镜像线程上跑**，不持锁做 IO。
+     *
+     * 每次重新 open(O_APPEND) 而不是长持一个 writer：这样即使别的进程
+     * （或用户自己 `adb shell` 覆盖/删除）动过这个文件，也不会写成半截。
+     */
+    private fun flushExternal(ctx: Context) {
+        val batch: List<String>
+        synchronized(lock) {
+            extFlushScheduled = false
+            if (extQueue.isEmpty()) return
+            batch = ArrayList(extQueue)
+            extQueue.clear()
         }
-        extWriter = null
+        try {
+            val f = externalFile(ctx) ?: return
+            if (f.isFile && f.length() > MAX_LOG_BYTES) {
+                runCatching { f.writeText("") } // 外部这份只做「最近一段」，超限重来
+            }
+            java.io.FileOutputStream(f, true).bufferedWriter().use { w ->
+                for (l in batch) {
+                    w.write(l)
+                    w.newLine()
+                }
+            }
+        } catch (_: Throwable) {
+            // 外部镜像失败（机型禁止、盘满）绝不能影响主日志。
+        } finally {
+            // 落盘期间又来了新行：续排一次，别把它们晾在队列里。
+            var again = false
+            synchronized(lock) {
+                if (extQueue.isNotEmpty() && !extFlushScheduled) {
+                    extFlushScheduled = true
+                    again = true
+                }
+            }
+            if (again) scheduleExtFlush(ctx)
+        }
     }
 
     /**

@@ -179,8 +179,19 @@ fun SettingsScreen(
     var probeJob by remember { mutableStateOf<Job?>(null) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
     val ovpnScope = rememberCoroutineScope()
-    val nodes = remember(settings.openvpn, nodeVersion) {
-        if (settings.openvpn) EngineBridge.vpnGateNodes(ctx) else emptyList()
+    // 节点列表**不能**在组合线程读（0.2.131）。
+    //
+    // 这行原来是 `remember(...) { EngineBridge.vpnGateNodes(ctx) }`：一次 Go 调用 +
+    // 读盘 + 130 个节点的 JSON 解析 + 读 SharedPreferences，全在**主线程**。
+    // 刷新完 nodeVersion++ 时正好赶上日志高峰，真机上的表现就是「界面卡住、
+    // 点了没反应」（用户 2026-12-10 报障）。改成 IO 线程取、结果进状态。
+    var nodes by remember { mutableStateOf<List<VpnGateNode>>(emptyList()) }
+    LaunchedEffect(settings.openvpn, nodeVersion) {
+        nodes = if (settings.openvpn) {
+            withContext(Dispatchers.IO) { EngineBridge.vpnGateNodes(ctx) }
+        } else {
+            emptyList()
+        }
     }
 
     // 弹层与折叠状态
@@ -756,9 +767,14 @@ fun SettingsScreen(
                         refreshing = true
                         refreshJob = ovpnScope.launch {
                             try {
+                                // 超时兜底：抓取要经隧道打 vpngate（外部源还各有 20–25s），
+                                // 正常 20–60s。超过 3 分钟这说明有一步真的卡死了，
+                                // 必须把按钮放回来，不能让界面永远停在「刷新中」。
                                 val msg = withContext(Dispatchers.IO) {
-                                    EngineBridge.refreshVPNGateNodes(ctx)
-                                }
+                                    kotlinx.coroutines.withTimeoutOrNull(180_000L) {
+                                        EngineBridge.refreshVPNGateNodes(ctx)
+                                    }
+                                } ?: "刷新超时（180 秒）：已中止本次刷新，可稍后重试或换个出口再刷"
                                 EngineBridge.note("[ui] $msg")
                             } catch (_: kotlinx.coroutines.CancellationException) {
                             } catch (t: Throwable) {
