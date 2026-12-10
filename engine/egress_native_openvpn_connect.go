@@ -416,6 +416,25 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		}
 		err := b.warmupNativeOpenVPN(ctx, apiPort, mixedPort, exitName, nodeID, report)
 		if err == nil {
+			// 预热探测通过 ≠ 这条出口真的在转发（0.2.136）。
+			//
+			// 真机 2026-12-11 07:2x：
+			//
+			//	[tunnel] OpenVPN 出口已开始转发（jp-118.240.250.95-1343，第 1 次探测，4s，417ms）
+			//	[diag]   连接结束（成功=true）
+			//	[vpn]    测速流中断：failed to connect to speed.cloudflare.com after 5000ms ×3
+			//	[engine] 出口附加信息查询失败：三条源全部 context deadline exceeded
+			//	[selfcheck] tunnel=n/a verdict=tunnel_unreachable
+			//
+			// 也就是「连上了、什么都打不开」。原因是预热的 /delay 探测能过、随后数据面
+			// 就死（底层 warp-base 在反复重握手，openvpn 的 UDP 发不出去）。
+			// 所以预热通过之后必须再要一次**真实数据**：拿出口信息（json/trace），
+			// 6 秒内拿不到就判这个中继不成立，继续下一个 —— 绝不把死链报成已连接。
+			if derr := b.confirmEgressDataPlane(ctx, mixedPort, nodeID, report); derr != nil {
+				lastErr = derr
+				report(fmt.Sprintf("OpenVPN 出口：中继 %s 握手成功但数据不通（%v），换下一个", nodeID, derr))
+				continue
+			}
 			b.markNativeEgressReady(nodeID)
 			return nil
 		}
@@ -505,6 +524,33 @@ func nodeIPFromID(id string) string {
 		return ""
 	}
 	return ip
+}
+
+// confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。
+//
+// 判据刻意简单：经 mixed-port 取一次出口信息（三个源里任一成功即可），6 秒超时。
+// 只看「有没有字节回来」——速度、归属都不重要，这一步要回答的是「通不通」。
+func (b *warpBackend) confirmEgressDataPlane(
+	ctx context.Context, mixedPort int, nodeID string, report func(string),
+) error {
+	if mixedPort <= 0 {
+		return nil // 没有 mixed-port 就没法验，交给后面的出口信息任务
+	}
+	info, err := subout.FetchEgressInfo(mixedPort, 6*time.Second)
+	if err != nil || info.IP == "" {
+		if err == nil {
+			err = fmt.Errorf("出口信息为空")
+		}
+		return err
+	}
+	want := nodeIPFromID(nodeID)
+	if want != "" && info.IP != want {
+		// 数据能通，但出口不是这个节点 —— 属于「回退」，交给上层熔断处理，
+		// 这里只报告（让 verify 继续下一个中继没有意义：换中继也不解决前置回退）。
+		report(fmt.Sprintf("OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
+			info.IP, want))
+	}
+	return nil
 }
 
 // AltName 返回第 i 个候选在配置里对应的出口名（i=0 是首选）。
