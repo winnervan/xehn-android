@@ -191,11 +191,15 @@ jobs:
           # 而部分安装器（自带文件管理器 / MT 管理器 / 清理工具的安装页）坚持检查
           # v1，直接报「没有签名文件，安装不了」。
           # 用 apksigner 原地重签最可靠：它对三档都有独立开关。
+          set +e
           "${TOOLS}apksigner" sign \
-            --ks keystore/xehn-ci.jks --ks-pass pass:xehnci123 \
+            --ks keystore/xehn-ci.jks --ks-type JKS --ks-pass pass:xehnci123 \
             --ks-key-alias xehn --key-pass pass:xehnci123 \
+            --min-sdk-version 21 \
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            "$APK"
+            "$APK" 2>&1 | tee -a apk.log
+          echo "apksigner sign exit=$?"
+          set -e
           {
             echo "APK=$APK"
             ls -lh "$APK"
