@@ -361,6 +361,19 @@ class WarpVpnService : VpnService() {
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
+     * 出口泄漏的**持续**监控（0.2.138）。
+     *
+     * 0.2.135 只在连接流程里查了一次 `egressLeak`，而它是**异步**写进快照的
+     * （markNativeEgressReady 里查完出口信息才写）—— 查的那一刻通常还是空，
+     * 于是「节点是日本、出口是中国电信」的连接照样活下来。
+     * 真机 2026-12-11 08:2x 就是这样：`出口 IP 已补全：116.18.91.65 (CN) Chinanet`，
+     * 界面显示「已连接 · JP家宽26」。
+     *
+     * 现在改成订阅状态流：一旦非空，立刻断开。
+     */
+    private var leakWatchJob: Job? = null
+
+    /**
      * 收尾是否已经开始。
      *
      * [onRevoke] 和 [onDestroy] 在系统撤销授权时**都会**被调用，真机日志里
@@ -1332,7 +1345,10 @@ class WarpVpnService : VpnService() {
                 )
             }
 
-            // **出口校验失败 → 断熔**（0.2.135）。
+            // 启动泄漏监控：连上之后持续盯着快照里的 egressLeak（0.2.138）。
+            startLeakWatch()
+
+            // **出口校验失败 → 断熔**（0.2.135，同步那一次仍然保留）。
             //
             // 真机 2026-12-11：节点 jp-118.240.250.95，但出口信息查回
             // 116.18.91.65 (CN) Chinanet —— 也就是这条链上真正出去的地址不是
@@ -1538,6 +1554,31 @@ class WarpVpnService : VpnService() {
             closeTun(sync = true)
             awaitIdle(e)
         }
+    }
+
+    /** 连上后持续监听出口泄漏：egressLeak 一出现就断开（0.2.138）。 */
+    private fun startLeakWatch() {
+        leakWatchJob?.cancel()
+        leakWatchJob = cleanupScope.launch {
+            try {
+                EngineBridge.state.collect { st ->
+                    if (st.state == "connected" && st.egressLeak.isNotEmpty()) {
+                        EngineBridge.note(
+                            "[vpn] 出口校验失败，已断熔（持续监控）：${st.egressLeak}"
+                        )
+                        teardownAfterFailure(
+                            "出口回退（${st.egressLeak}）：为避免暴露真实出口，已断开连接"
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun stopLeakWatch() {
+        leakWatchJob?.cancel()
+        leakWatchJob = null
     }
 
     /**
