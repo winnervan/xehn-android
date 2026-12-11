@@ -869,6 +869,9 @@ func (e *Engine) SetSubExit(enabled bool, yamlText string) error {
 		subout.Stop()
 		return nil
 	}
+	// 界面主动下发订阅出口配置 = 明确的新一轮意图，先解除上一轮的保护期
+	// （见 subout.NewAttempt / ProtectEstablished）。
+	subout.NewAttempt()
 	if err := subout.Start(yamlText); err != nil {
 		e.sess.logf("[subout] 启动订阅出口失败: %v", err)
 		return err

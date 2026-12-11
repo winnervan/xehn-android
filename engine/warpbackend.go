@@ -303,7 +303,7 @@ func (b *warpBackend) RefreshVPNGateNodes(ctx context.Context, subMode bool, rep
 
 	fetch := func() ([]warp.VPNGateNode, error) {
 		return warp.FetchVPNGate(ctx, warp.VPNGateFetchOptions{
-			UnderlayProto:    "awg",
+			UnderlayProto:      "awg",
 			UnderlayPrefer:     b.preferEndpoint("awg"),
 			UnderlayPreferList: b.loadVerified("awg", 8),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
@@ -523,11 +523,11 @@ func (b *warpBackend) connectOpenVPN(
 		tried++
 		report(fmt.Sprintf("尝试 OpenVPN 节点 %s（第 %d/%d 个）", id, tried, min(len(ids), openvpnMaxTries)))
 		sess, err := warp.DialOpenVPN(ctx, warp.OpenVPNOptions{
-			Config:           cfg,
-			Label:            id,
-			UnderlayProto:    req.Proto,
-			UnderlayEndpoint: req.Endpoint,
-			UnderlayPrefer:   prefer,
+			Config:             cfg,
+			Label:              id,
+			UnderlayProto:      req.Proto,
+			UnderlayEndpoint:   req.Endpoint,
+			UnderlayPrefer:     prefer,
 			UnderlayPreferList: preferList,
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(req.Proto, endpoint, bps)
@@ -844,8 +844,8 @@ type OpenVPNProbe struct {
 	// Kind 是失败的**性质**（见 probe_kind.go）：no-reply / auth / retransmit /
 	// underlay / other，成功为空。界面靠它把「测过、没应声」与「从没测过」
 	// 分开显示 —— 这两种对用户的意义完全不同，以前都显示成「未测」。
-	Kind string `json:"kind,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Kind  string `json:"kind,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // isUnderlayFailure 判断一次节点失败是否**没有拿到节点的结论**。
@@ -960,8 +960,8 @@ func (b *warpBackend) TestOpenVPNNodes(
 	} else {
 		report(fmt.Sprintf("准备测 %d 个节点的真实握手（先建一条 WARP 上游，随后复用）…", len(order)))
 		under, err = warp.OpenUnderlayWithFallback(ctx, warp.OpenVPNOptions{
-			UnderlayProto:    proto,
-			UnderlayPrefer:   b.preferEndpoint(proto),
+			UnderlayProto:      proto,
+			UnderlayPrefer:     b.preferEndpoint(proto),
 			UnderlayPreferList: b.loadVerified(proto, 8),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(proto, endpoint, bps)
@@ -2453,14 +2453,14 @@ func (b *warpBackend) connectPsiphon(
 	}
 
 	sess, err := warp.DialPsiphon(ctx, warp.PsiphonOptions{
-		ClientConfigJSON: clientConfig,
-		DNS:              dns,
-		EgressRegion:     region,
-		DataDir:          filepath.Join(b.workDir, "psiphon"),
-		TunFD:            tunFD,
-		UnderlayProto:    req.Proto,
-		UnderlayEndpoint: req.Endpoint,
-		UnderlayPrefer:   b.preferEndpoint(req.Proto),
+		ClientConfigJSON:   clientConfig,
+		DNS:                dns,
+		EgressRegion:       region,
+		DataDir:            filepath.Join(b.workDir, "psiphon"),
+		TunFD:              tunFD,
+		UnderlayProto:      req.Proto,
+		UnderlayEndpoint:   req.Endpoint,
+		UnderlayPrefer:     b.preferEndpoint(req.Proto),
 		UnderlayPreferList: b.loadVerified(req.Proto, 8),
 		UnderlayOnVerified: func(endpoint string, bps int64) {
 			b.rememberVerified(req.Proto, endpoint, bps)
@@ -2520,6 +2520,9 @@ func (b *warpBackend) connectPsiphon(
 func (b *warpBackend) StartSubMode(
 	ctx context.Context, tunFD int, iface, selected, egress string, report func(string),
 ) error {
+	// 新一轮连接开始：解除上一轮留下的替换保护期（否则这一轮的内核启动会被
+	// Start 的保护期挡掉，表现成「点连接没反应」）。见 subout.NewAttempt。
+	subout.NewAttempt()
 	switch egress {
 	case "", "psiphon", "openvpn":
 	default:
@@ -2859,6 +2862,9 @@ func (b *warpBackend) StartSubMode(
 			upCtx, apiPort, mixedPort, nativeCands, report); err != nil {
 			return fail(err)
 		}
+		// 数据面已通：进入替换保护期，别让任何后台路径在接下来几十秒里把这份
+		// 刚验证过的配置整份换掉（换掉 = 前置重握手 + 中继全部作废）。
+		subout.ProtectEstablished()
 	} else if egress != "" {
 		// 出口自己做端到端验证：Psiphon 经自己的 SOCKS 探 /meta，OpenVPN 用
 		// 服务器下发的新 tun 做真实 HTTPS。这里的 mihomo 只是 SOCKS 载体。
@@ -4712,8 +4718,8 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		// 于是取「第一个握手成功」的。KnownBps 让上一轮量到的速度能复用，
 		// SpeedTries=2 让本次能真比两个端点。
 		KnownBps: b.loadVerifiedBps(req.Proto, 8),
-		IPv6:   req.IPv6,
-		Sample: 2, // 14 个 /24 × 2 = 28 个候选
+		IPv6:     req.IPv6,
+		Sample:   2, // 14 个 /24 × 2 = 28 个候选
 		// 单次尝试短一点，才能在被墙的端口上快速换下一个；具体值来自设置。
 		HandshakeTimeout: handshake,
 		VerifyTimeout:    8 * time.Second,

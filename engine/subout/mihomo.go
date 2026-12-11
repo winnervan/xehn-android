@@ -14,12 +14,14 @@
 package subout
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/hub"
@@ -43,7 +45,71 @@ var (
 	running bool
 	logOnce sync.Once
 	logf    atomic.Value // func(string)
+
+	// appliedFP 是**当前真正生效**的那份配置的指纹（sha256）。
+	//
+	// 每次 hub.ApplyConfig 成功写入。有了它，Start 才能回答一个以前回答不了的问题：
+	// 「这次要装进去的东西，和现在跑着的是不是同一份？」—— 不是同一份才值得付
+	// 「关掉所有出站、重建 wireguard 设备、重握手」的代价。
+	appliedFP  [32]byte
+	hasApplied bool
+
+	// protectUntil 是**连接刚建立**后的替换保护期（见 ProtectEstablished）。
+	//
+	// 真机症状（0.2.150–0.2.154 一直在查）：连上之后 2–4 秒总有一次
+	// `Closing outdated proxy [warp-base]` + `[openvpn-exit~x]`，刚验证过的出口
+	// 立刻作废，紧接着测速 `Read timed out` / `tunnel_unreachable`。重配只可能来自
+	// 又一次 subout.Start → hub.ApplyConfig，而代码里没有「连上后热升级」的显式
+	// 逻辑，所以只能先把它挡在门口，同时把调用点打进日志（谁打的就藏不住了）。
+	protectUntil time.Time
 )
+
+// egressProtectWindow 是「连接刚建立」的保护时长。
+//
+// 取 20 秒：足够覆盖「连上 → 补全出口 IP → 首次测速」这一段（真机上是 2–4 秒出问题），
+// 又不至于让用户中途切换配置时被挡太久（且新一轮连接入口会主动解除，见 NewAttempt）。
+const egressProtectWindow = 20 * time.Second
+
+// configFingerprint 算配置文本的指纹。
+//
+// 用整段 YAML 而不是「解析后的结构」：本包的上层每次都会重新渲染 YAML，
+// 端口、tun fd、路径都已经被写死在文里，逐字节比较才是最保守也最不会误判的规则
+// （宁可多替换一次，也不要因为「看着差不多」而漏掉真正的变更）。
+func configFingerprint(yamlText string) [32]byte {
+	return sha256.Sum256([]byte(yamlText))
+}
+
+// skipIdenticalReload 报告「这次 Start 是否可以什么都不做」。
+//
+// 纯函数，便于用例钉住：只有「内核在跑 + 有记录 + 指纹相同」三个条件同时成立才跳过。
+func skipIdenticalReload(running, hasApplied bool, prev, next [32]byte) bool {
+	return running && hasApplied && prev == next
+}
+
+// withinProtectWindow 报告「当前时刻是否还处在连接刚建立的保护期里」。
+func withinProtectWindow(now, until time.Time) bool {
+	return !until.IsZero() && now.Before(until)
+}
+
+// NewAttempt 由连接入口在**每次真正开始一轮连接**时调用。
+//
+// 它的唯一作用是解除上一轮留下的替换保护期：用户点一次连接，就必须允许那一轮把
+// 内核整份换掉，否则保护期会变成「点连接没反应」。
+func NewAttempt() {
+	mu.Lock()
+	defer mu.Unlock()
+	protectUntil = time.Time{}
+}
+
+// ProtectEstablished 在**出口数据面已经验证通过**之后调用，进入替换保护期。
+//
+// 保护期内若有另一路 Start 想装一份不同的配置，Start 会拒绝并打日志（带调用点）。
+// 同一份配置的重装本来就会被指纹去重跳过，所以保护期只对「真变更」生效。
+func ProtectEstablished() {
+	mu.Lock()
+	defer mu.Unlock()
+	protectUntil = time.Now().Add(egressProtectWindow)
+}
 
 // SetLogf 注册日志回调（引擎把它接到 UI 日志）。
 //
@@ -77,6 +143,25 @@ func Start(yamlText string) error {
 	// 接进 UI 日志后由用户按需查看，不会刷屏。
 	startLogPump()
 	log.SetLevel(log.INFO)
+	fp := configFingerprint(yamlText)
+	// ① 同一份配置：什么都不做。
+	//
+	// 这不是「优化」而是**功能要求**：ApplyConfig 会关掉所有出站再重建，连前置
+	// wireguard 设备都会重建 —— 于是连着的那条链路要重新握手，正在跑的中继全部
+	// 作废。上层某些路径（节点刷新、界面状态同步）会带着「重新渲染过的同一份
+	// YAML」再调一次 Start，以前每次都白付一遍代价。
+	if skipIdenticalReload(running, hasApplied, appliedFP, fp) {
+		log.Infoln("[内核] 配置与当前生效的一致，跳过整份替换（不重建出站）")
+		return nil
+	}
+	// ② 连接刚建立：真变更也要挡在保护期外面。
+	//
+	// 见 ProtectEstablished 的说明：连上后 2–4 秒被整份替换，是出口「刚验证就死」
+	// 的直接原因。挡下来并打出调用点，下一份日志就能指名道姓。
+	if running && hasApplied && withinProtectWindow(time.Now(), protectUntil) {
+		log.Warnln("[内核] 连接刚建立（保护期内），忽略这次整份替换：%s", startCaller())
+		return nil
+	}
 	cfg, err := executor.ParseWithBytes([]byte(yamlText))
 	if err != nil {
 		return fmt.Errorf("配置解析失败: %w", err)
@@ -89,16 +174,7 @@ func Start(yamlText string) error {
 	// 0.2.154 起把这件事记进日志并**带上调用点**：排查「谁在连上后又重配了一次」时，
 	// 光看现象永远猜不到调用方。这条只在「替换」时出现，正常连接不会刷屏。
 	if running {
-		caller := "?"
-		if _, file, line, ok := runtime.Caller(1); ok {
-			if i := strings.LastIndexByte(file, '/'); i >= 0 {
-				file = file[i+1:]
-			}
-			caller = fmt.Sprintf("%s:%d", file, line)
-		}
-		// mihomo 的 log 包只有 Infoln/Warnln/...（没有 Warnf），它们的 format 形参
-		// 其实是 Printf 风格，多传参数没问题。
-		log.Warnln("[内核] 已在运行，本次 Start 会整份替换配置（已建立的出口链路会被关闭）：%s", caller)
+		log.Warnln("[内核] 已在运行，本次 Start 会整份替换配置（已建立的出口链路会被关闭）：%s", startCaller())
 	}
 	// **必须用 hub.ApplyConfig，不能用 executor.ApplyConfig**（2026-11-21 真机根因）：
 	// executor 的版本注释写明 "dispatch configure to all parts **without
@@ -108,7 +184,23 @@ func Start(yamlText string) error {
 	// hub.ApplyConfig = applyRoute（route.ReCreateServer，启动 API）+ executor.ApplyConfig。
 	hub.ApplyConfig(cfg)
 	running = true
+	// 生效了才记指纹：解析失败/被保护期挡下都不能污染它，否则下一次真变更会被
+	// 误判成「同一份」而跳过。
+	appliedFP = fp
+	hasApplied = true
 	return nil
+}
+
+// startCaller 返回调用 Start 的文件:行（日志里用来点名「谁又重配了一次」）。
+func startCaller() string {
+	// Caller(2) = Start 的调用者（本函数 <- Start <- 调用者）。
+	if _, file, line, ok := runtime.Caller(2); ok {
+		if i := strings.LastIndexByte(file, '/'); i >= 0 {
+			file = file[i+1:]
+		}
+		return fmt.Sprintf("%s:%d", file, line)
+	}
+	return "?"
 }
 
 // Stop 关掉内核。tun fd 的所有权在 Kotlin 侧（VpnService），这里只管内核。
@@ -120,6 +212,10 @@ func Stop() {
 	}
 	executor.Shutdown()
 	running = false
+	// 下次 Start 是新的一份配置，不能和上一份比指纹；保护期也随之作废。
+	hasApplied = false
+	appliedFP = [32]byte{}
+	protectUntil = time.Time{}
 }
 
 // Running 报告内核当前是否在跑。
