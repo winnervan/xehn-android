@@ -156,10 +156,25 @@ func renderWARPBase(b *WARPBase) (map[string]any, error) {
 		p["mtu"] = b.MTU
 	}
 	if b.Jc > 0 {
+		// h1..h4 是 AmneziaWG 在**线缆上**使用的四个消息类型号，必须互不相同、
+		// 且不能与 WireGuard 的真实类型（1=handshake init / 2=response /
+		// 3=cookie / 4=transport data）重合（0.2.139 根因）。
+		//
+		// 这里原来是 `h1:1,h2:2,h3:3,h4:4` —— 正是与真实类型重合的那四个值。
+		// 后果就是 mihomo 的 warp-base 一直打：
+		//
+		//	[WG](warp-base) awg: transport packet lined up with another msg type
+		//	[WG](warp-base) Handshake did not complete after 5 seconds, retrying (try 18)
+		//
+		// 而引擎自己用 amneziawg-go（只设 jc/jmin/jmax/i1，h 值取库默认）在**同一个
+		// 端点**上握手是成功的 —— 差别就在这几行。前置起不来 → OpenVPN 要么超时、
+		// 要么「握手成功但数据不通」，这才是这段时间成功率低的直接原因。
+		//
+		// s1/s2 也不能是 0：它们决定 junk 包的大小区间，0 会让填充退化。
 		awg := map[string]any{
 			"jc": b.Jc, "jmin": b.Jmin, "jmax": b.Jmax,
-			"s1": 0, "s2": 0,
-			"h1": 1, "h2": 2, "h3": 3, "h4": 4,
+			"s1": 60, "s2": 60,
+			"h1": 1234567, "h2": 2345678, "h3": 3456789, "h4": 4567890,
 		}
 		if strings.TrimSpace(b.I1) != "" {
 			awg["i1"] = b.I1
