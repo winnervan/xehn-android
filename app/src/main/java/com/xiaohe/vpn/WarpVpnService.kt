@@ -1163,6 +1163,24 @@ class WarpVpnService : VpnService() {
         var autoRefreshedNodes = false
         /** tun 收尾竞态只重试一次，避免真的反复失败时无限循环。 */
         var tunRaceRetried = false
+        /**
+         * 本轮的系统 tun 是不是**我们自己的、交给 mihomo 的那一张**（0.2.153）。
+         *
+         * WARP 模式 + OpenVPN（原生出口）在 startConnect 里就 establish 了一张 tun，
+         * 地址固定 198.18.0.1/30，引擎只通过 `setTunFD` 认识这个号；换中继**不需要**
+         * 换 tun。而老的自研包泵路径 tunFD 是 0，tun 由 TunProvider 在握手后按服务端
+         * 下发的地址重建。
+         *
+         * 两种路径对「这一次失败了」的收尾完全相反：原生要**留着**，老路要**关掉**。
+         * 以前这里不分类、一律 closeTun(sync=true) —— 于是原生路径关掉之后没有任何人
+         * 重建，接下来每一次重试都是拿已关闭的号去 dup：
+         *
+         *   [engine] 连接失败: 系统 tun 已失效（bad file descriptor）
+         *
+         * 真机 2026-12-11 21:2x（0.2.152）：第 2、3 个候选全部 2.5–12.6s 就死在这里，
+         * 三个候选中真正跑完的只有第一个。
+         */
+        val mihomoOwnsTun = synchronized(tunLock) { tunPfd != null }
 
         while (true) {
             var nodes = EngineBridge.vpnGateNodes(this)
@@ -1288,6 +1306,9 @@ class WarpVpnService : VpnService() {
                     EngineBridge.note("[vpn] 这次失败是本机 tun 收尾竞态（不是节点问题），等 400ms 用同一节点重试")
                     EngineBridge.peek()?.let { runCatching { it.setVPNState(false) } }
                     closeTun(sync = true)
+                    // **必须重建**（0.2.153）：原生出口的 tun 是我们自己交给 mihomo 的，
+                    // 关掉之后没有任何人再建它；不重建就只是拿同一个已关闭的号再失败一次。
+                    if (mihomoOwnsTun && !reestablishMihomoTun(e, s, proto)) return
                     awaitIdle(e)
                     delay(400)
                     tried.remove(first.id)
@@ -1305,8 +1326,29 @@ class WarpVpnService : VpnService() {
                 // 上一次可能已经 establish 过（握手成功、随后掉线）：先把 tun 关掉，
                 // 再让下一次的 TunProvider 用新地址重新建，别让旧 tun 挂着。
                 EngineBridge.peek()?.let { runCatching { it.setVPNState(false) } }
-                // 马上要建新 tun：必须同步等旧 fd 关掉，否则地址会被旧接口占住。
-                closeTun(sync = true)
+                val haveTun = synchronized(tunLock) { tunPfd != null }
+                if (mihomoOwnsTun) {
+                    if (!haveTun) {
+                        // 极端情况（别处已经关掉）：补建一张，否则下一次重试必挂。
+                        if (!reestablishMihomoTun(e, s, proto)) return
+                        continue
+                    }
+                    // 原生出口（0.2.153）：**不能关**。
+                    //
+                    // 这张 tun 只是「把 App 的包喂给 mihomo」的入口，地址固定
+                    // 198.18.0.1/30，换中继完全不需要换它；而关掉之后没有任何人
+                    // 重建（这一支的 TunProvider 是 null），引擎手里的号就变成
+                    // 悬空引用 —— 下一次重试必定 `系统 tun 已失效（bad file
+                    // descriptor）`。真机 0.2.152：第 2、3 个候选全部 2.5–12.6s
+                    // 死在这里，三个候选里只有第一个真的被跑完。
+                    EngineBridge.note("[vpn] 保留系统 VPN（原生出口换中继不需要重建 tun）")
+                } else {
+                    // 老路径（自研包泵）：tun 是 TunProvider 在握手后按服务端下发的
+                    // 地址建的，必须关掉让下一个节点重建 —— 否则旧接口占着地址，
+                    // 下一次 establish 会 `Cannot set address`。
+                    // 马上要建新 tun：必须同步等旧 fd 关掉，否则地址会被旧接口占住。
+                    closeTun(sync = true)
+                }
                 continue
             }
 
@@ -1579,6 +1621,32 @@ class WarpVpnService : VpnService() {
     private fun stopLeakWatch() {
         leakWatchJob?.cancel()
         leakWatchJob = null
+    }
+
+    /**
+     * 为 mihomo 重建系统 tun，并把新号回填给引擎（0.2.153）。
+     *
+     * 只在「原生出口 + 手里这张 tun 已经不可用」时用。引擎侧的 `setTunFD` 一直记着
+     * 那个号，关掉 tun 之后必须换一个新号，否则每次重试都是 dup 一个已关闭的 fd：
+     * `系统 tun 已失效（bad file descriptor）`。
+     *
+     * 返回 false 表示重建失败，调用方应直接收尾（不留残留）。
+     */
+    private fun reestablishMihomoTun(
+        e: com.xiaohe.engine.Engine_,
+        s: AppSettings,
+        proto: String,
+    ): Boolean {
+        val fd = establishTun(s, false, proto, forMihomo = true)
+        if (fd < 0) {
+            teardownAfterFailure("重建系统 VPN 失败")
+            return false
+        }
+        e.setTunFD(fd.toLong())
+        e.setVPNState(true)
+        EngineBridge.refresh(e)
+        EngineBridge.note("[vpn] 系统 VPN 已重建（tun fd=$fd），用同一个中继重试")
+        return true
     }
 
     /**
