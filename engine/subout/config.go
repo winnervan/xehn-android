@@ -156,25 +156,27 @@ func renderWARPBase(b *WARPBase) (map[string]any, error) {
 		p["mtu"] = b.MTU
 	}
 	if b.Jc > 0 {
-		// h1..h4 是 AmneziaWG 在**线缆上**使用的四个消息类型号，必须互不相同、
-		// 且不能与 WireGuard 的真实类型（1=handshake init / 2=response /
-		// 3=cookie / 4=transport data）重合（0.2.139 根因）。
+		// **只传引擎验证过的那四个参数**：jc / jmin / jmax / i1（0.2.146）。
 		//
-		// 这里原来是 `h1:1,h2:2,h3:3,h4:4` —— 正是与真实类型重合的那四个值。
-		// 后果就是 mihomo 的 warp-base 一直打：
+		// 历史（两次都错，记下来免得再走一遍）：
 		//
-		//	[WG](warp-base) awg: transport packet lined up with another msg type
-		//	[WG](warp-base) Handshake did not complete after 5 seconds, retrying (try 18)
+		//   ① `s1:0, s2:0, h1:1, h2:2, h3:3, h4:4`
+		//      日志：`awg: transport packet lined up with another msg type`，
+		//      握手一直 `Handshake did not complete`（try 18）。
 		//
-		// 而引擎自己用 amneziawg-go（只设 jc/jmin/jmax/i1，h 值取库默认）在**同一个
-		// 端点**上握手是成功的 —— 差别就在这几行。前置起不来 → OpenVPN 要么超时、
-		// 要么「握手成功但数据不通」，这才是这段时间成功率低的直接原因。
+		//   ② 0.2.139 把 h 改成 1234567/2345678/…（以为是与标准类型冲突）
+		//      日志：上面那条警告**消失**了，但握手变成纯粹的
+		//      `Handshake did not complete after 5 seconds, retrying (try 2…15)`
+		//      —— 因为 h1..h4 是**线缆上的类型号**，Cloudflare 边端只认标准的
+		//      1/2/3/4，改成大数后服务端直接丢弃。这条更糟：本地不报错，对端不理你。
 		//
-		// s1/s2 也不能是 0：它们决定 junk 包的大小区间，0 会让填充退化。
+		// 而引擎自己的 amneziawg-go 只设 jc/jmin/jmax/i1，在**同一个端点**上稳定
+		// 握手成功（真机 2026-12-11 16:5x：`8.6.112.88:2408 握手成功，上游
+		// 实测 ≈1332 KB/s`）。所以渲染侧唯一正确的做法是**与引擎完全一致**，
+		// 其余字段交给 mihomo 内置的 amneziawg-go 默认值 —— 它自己的默认就是
+		// 标准类型号，不需要我们覆盖。
 		awg := map[string]any{
 			"jc": b.Jc, "jmin": b.Jmin, "jmax": b.Jmax,
-			"s1": 60, "s2": 60,
-			"h1": 1234567, "h2": 2345678, "h3": 3456789, "h4": 4567890,
 		}
 		if strings.TrimSpace(b.I1) != "" {
 			awg["i1"] = b.I1

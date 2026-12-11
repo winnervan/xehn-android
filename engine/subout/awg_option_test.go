@@ -2,19 +2,23 @@ package subout
 
 import "testing"
 
-// TestAWGOptionHeadersDoNotCollide 钉住「h1..h4 不能与真实消息类型重合」。
+// TestAWGOptionOnlyEngineVerifiedKeys 钉住「渲染的 amnezia-wg-option 只能含
+// 引擎验证过的键」。
 //
-// WireGuard 的真实类型是 1..4（handshake init / response / cookie / transport data）。
-// 历史上这里写成了 h1:1,h2:2,h3:3,h4:4 —— 于是 mihomo 侧一直报
+// 踩过两次坑（真机日志为证）：
 //
-//	awg: transport packet lined up with another msg type
+//	① s1/s2=0 + h1..h4=1..4 → `awg: transport packet lined up with another msg type`
+//	② h1..h4=1234567… → 警告消失，但对端（Cloudflare 边端只认标准类型 1..4）
+//	   直接丢包，握手永远完不成
 //
-// 前置（warp-base）永远起不来，OpenVPN 自然全灭（真机 2026-12-11 09:1x）。
-func TestAWGOptionHeadersDoNotCollide(t *testing.T) {
+// 引擎自己的 amneziawg-go 只设 jc/jmin/jmax/i1，在同一端点上稳定握手成功。
+// 所以这里只允许这四个键 + 可选 i1；其余交给 mihomo 内置库的默认值。
+func TestAWGOptionOnlyEngineVerifiedKeys(t *testing.T) {
 	out, err := renderWARPBase(&WARPBase{
 		PrivateKey: "priv", PeerPublicKey: "pub", Address4: "172.16.0.2/32",
 		Endpoint: "8.8.8.8:2408", MTU: 1280,
 		Jc: 6, Jmin: 10, Jmax: 50,
+		I1: "<b 0xdeadbeef>",
 	})
 	if err != nil {
 		t.Fatalf("renderWARPBase: %v", err)
@@ -23,25 +27,16 @@ func TestAWGOptionHeadersDoNotCollide(t *testing.T) {
 	if !ok {
 		t.Fatalf("没有 amnezia-wg-option：%v", out)
 	}
-	for k, bad := range map[string]any{"h1": 1, "h2": 2, "h3": 3, "h4": 4, "s1": 0, "s2": 0} {
-		if awg[k] == bad {
-			t.Fatalf("%s 仍是冲突值 %v（必须避开真实消息类型 1..4；s1/s2 不能为 0）", k, bad)
+	allowed := map[string]bool{"jc": true, "jmin": true, "jmax": true, "i1": true}
+	for k := range awg {
+		if !allowed[k] {
+			t.Fatalf("多渲染了 %q —— 类型号/junk 大小必须交给库默认值，"+
+				"否则对端（标准 WireGuard 边端）不认：%v", k, awg)
 		}
 	}
-	seen := map[any]bool{}
-	for _, k := range []string{"h1", "h2", "h3", "h4"} {
-		v := awg[k]
-		if v == nil {
-			t.Fatalf("缺少 %s", k)
-		}
-		if seen[v] {
-			t.Fatalf("%s 与其它 h 值重复：%v", k, v)
-		}
-		seen[v] = true
-	}
-	for _, k := range []string{"jc", "jmin", "jmax"} {
+	for _, k := range []string{"jc", "jmin", "jmax", "i1"} {
 		if awg[k] == nil {
-			t.Fatalf("缺少 %s", k)
+			t.Fatalf("缺少 %s：%v", k, awg)
 		}
 	}
 }
