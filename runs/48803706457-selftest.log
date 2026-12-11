@@ -1,0 +1,6 @@
+### selftest.log
+# github.com/xhwarp/android-engine/subout
+subout/mihomo.go:99:7: undefined: log.Warnf
+FAIL	github.com/xhwarp/android-engine [build failed]
+FAIL
+
