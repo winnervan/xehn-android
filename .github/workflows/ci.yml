@@ -184,6 +184,18 @@ jobs:
           ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee apk.log
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
           TOOLS=$(ls -d "$SDK_ROOT"/build-tools/*/ 2>/dev/null | sort -V | tail -1)
+          # **重新签一次，强制 v1 + v2 + v3**（0.2.142）。
+          #
+          # AGP 8.7.3 即使写了 enableV1Signing = true，minSdk=24 时仍然不会生成
+          # v1 签名块（真机验证：`Verified using v1 scheme (JAR signing): false`）。
+          # 而部分安装器（自带文件管理器 / MT 管理器 / 清理工具的安装页）坚持检查
+          # v1，直接报「没有签名文件，安装不了」。
+          # 用 apksigner 原地重签最可靠：它对三档都有独立开关。
+          "${TOOLS}apksigner" sign \
+            --ks keystore/xehn-ci.jks --ks-pass pass:xehnci123 \
+            --ks-key-alias xehn --key-pass pass:xehnci123 \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            "$APK"
           {
             echo "APK=$APK"
             ls -lh "$APK"
