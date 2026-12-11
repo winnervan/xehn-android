@@ -189,7 +189,9 @@ jobs:
             ls -lh "$APK"
             sha256sum "$APK"
             # 签名与版本自证：这两行是「能装、能覆盖装」的唯一证据。
-            "${TOOLS}apksigner" verify --print-certs "$APK" | head -6 || echo "apksigner 校验失败"
+            # 三种签名方案都打一行：v1 缺失时部分安装器会报「没有签名」。
+            "${TOOLS}apksigner" verify --print-certs "$APK" | grep -E 'Verified using|Signer:' | head -8 || echo "apksigner 校验失败"
+            "${TOOLS}apksigner" verify --min-sdk-version 24 "$APK" >/dev/null && echo "apksigner verify(24+) OK" || echo "apksigner verify(24+) 失败"
             "${TOOLS}aapt2" dump badging "$APK" | head -2 || echo "aapt2 读取失败"
             # 自证：Psiphon 出口依赖这个资源，缺了就是用户看到的那条红字。
             if unzip -l "$APK" | grep -q 'assets/psiphon/client.config'; then

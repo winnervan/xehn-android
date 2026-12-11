@@ -16,8 +16,8 @@ android {
         // 缓存图标，版本号不变时覆盖安装会继续显示旧图标。
         // 规矩（见 docs/pitfalls.md 第 5 节）：每轮改动都要 +1，并在版本说明里写清这一版
         // 相对上一版变/没变什么。启动器按「包名 + versionCode」缓存图标，不递增会显示旧图标。
-        versionCode = 142
-        versionName = "0.2.139"
+        versionCode = 143
+        versionName = "0.2.140"
 
         // 只出 arm64 + arm。x86_64 仅在模拟器上有意义，需要额外跑一次
         // gomobile bind -target=android/amd64 并放入 libs/。
@@ -66,6 +66,17 @@ android {
             storePassword = "xehnci123"
             keyAlias = "xehn"
             keyPassword = "xehnci123"
+            // **v1 + v2 + v3 全开**（0.2.140）。
+            //
+            // AGP 默认按 minSdk 决定：minSdk=24 时只签 v2，产物里没有 V1 签名块。
+            // 多数系统能装，但一部分「安装器」（手机自带的文件管理器、MT 管理器、
+            // 某些清理/省电工具的安装入口）会坚持检查 v1，报「没有签名」直接拒装
+            // —— 用户 2026-12-11 在 0.2.139 上就遇到了。
+            //
+            // v1 只是多一个 META-INF 签名块（几百 KB），换「任何入口都能装」，值得。
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
