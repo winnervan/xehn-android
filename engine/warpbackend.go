@@ -401,6 +401,15 @@ func (b *warpBackend) PrepareAccounts(ctx context.Context, proto string, report 
 			return fmt.Errorf("注册 MASQUE 账号失败：%w", err)
 		}
 	}
+	// 前置专用账号（0.2.158）：只有 awg/wg 会把前置交给内核的 wireguard 出站，
+	// 也才会出现「同一把私钥两条会话互踢」。其它协议走 SOCKS 桥，不需要。
+	//
+	// **失败不阻断连接**：回落主账号仍然能连，只是前置会偶发 15 秒重握手。
+	if !strings.HasPrefix(proto, "masque") && proto != "wwarp" {
+		if ferr := warp.EnsureFrontAccount(ctx, b.workDir, report); ferr != nil {
+			report(fmt.Sprintf("前置专用账号不可用（回落主账号，可能偶发抖动）：%v", ferr))
+		}
+	}
 	return nil
 }
 
@@ -4588,6 +4597,9 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		if streak >= 2 {
 			if p := b.accountPath(); p != "" {
 				if rmErr := os.Remove(p); rmErr == nil {
+					// 前置专用账号一起重置：真失效的往往是「这台设备被 Cloudflare
+					// 判死了」，只换主账号、留着死掉的前置账号等于白换一半。
+					warp.ResetFrontAccount(b.workDir)
 					report("连续 2 次连接失败，已重置本地 WARP 账号；下次连接会自动重新注册")
 					b.mu.Lock()
 					b.accountFailStreak = 0

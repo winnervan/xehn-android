@@ -202,12 +202,12 @@ func parseProto(p string) (protoRun, error) {
 
 // WARPBaseParams 保存移交给内核原生 WireGuard/AmneziaWG 出站所需的全套参数。
 type WARPBaseParams struct {
-	PrivateKey    string
-	PeerPublicKey string
-	Address4      string
-	Address6      string
-	Endpoint      string
-	MTU           int
+	PrivateKey     string
+	PeerPublicKey  string
+	Address4       string
+	Address6       string
+	Endpoint       string
+	MTU            int
 	Jc, Jmin, Jmax int
 	I1             string
 }
@@ -228,11 +228,30 @@ func BuildWARPBaseParams(proto, endpoint string, mtu int) (WARPBaseParams, bool)
 	if mtu < mtuMin || mtu > mtuMax {
 		mtu = tunnelMTU
 	}
+	// **优先用「前置专用账号」**（0.2.158）。
+	//
+	// 移交时我们关掉自研 netstack 的会话、内核用同一把私钥重新握手；而 Cloudflare
+	// 那边旧会话不会立刻消失（RejectAfterTime 180 秒），同一把公钥在两处出现就会被
+	// 来回踢 —— 真机表现是 keepalive 有去无回、每 15 秒重握手一次、出口 32 秒全超时。
+	// 换成另一台设备（独立私钥/地址）后，两条会话是不同公钥，不再互踢。
+	//
+	// 没注册到专用账号时回落主账号：行为与 0.2.157 一致（能连，但会偶发抖动）。
+	priv, pub, v4, v6 := warpPrivateKey, warpPublicKey, warpAddress, warpAddressV6
+	if a := frontAccountSnapshot(); a.PrivateKey != "" && a.PeerPublicKey != "" {
+		priv, pub = a.PrivateKey, a.PeerPublicKey
+		// 地址必须跟着账号走：主账号的 IPv4 配前置专用私钥，端点会直接丢掉。
+		if a.IPv4 != "" {
+			v4 = a.IPv4
+		}
+		if a.IPv6 != "" {
+			v6 = a.IPv6
+		}
+	}
 	p := WARPBaseParams{
-		PrivateKey:    warpPrivateKey,
-		PeerPublicKey: warpPublicKey,
-		Address4:      warpAddress,
-		Address6:      warpAddressV6,
+		PrivateKey:    priv,
+		PeerPublicKey: pub,
+		Address4:      v4,
+		Address6:      v6,
 		Endpoint:      endpoint,
 		MTU:           mtu,
 	}
