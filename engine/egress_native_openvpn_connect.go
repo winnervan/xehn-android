@@ -25,6 +25,7 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -54,6 +55,38 @@ const (
 	// nativeOpenVPNWarmupRetryGap 是两次预热请求的间隔。
 	nativeOpenVPNWarmupRetryGap = time.Second
 )
+
+// egressProbeURLs 是「出口能不能过数据」的探测目标，**按顺序轮换**（0.2.150）。
+//
+// 全部用字面 IP：出口还没起来时，解析域名本身要经这条出口，是先有鸡还是先有蛋。
+// 而 0.2.149 及之前用的 http://1.1.1.1/ 有一个结构性问题（2026-12-11 实测）：
+// Cloudflare 在 80 端口对 `/`、`/cdn-cgi/trace`、`/generate_204` **任何路径**
+// 都回 301 → https://1.1.1.1/。探测端跟随跳转，第二跳要连 443；中继不放行
+// 443 到 1.1.1.1 时就稳定复现
+//
+//	warp-base failed to get the second response from http://1.1.1.1/:
+//	Head "http://1.1.1.1/": context deadline exceeded
+//
+// 一个健康的中继因此被判死（「握手成功但数据不通」那批候选里就有这种）。
+//
+// 轮换而不是只留一个：443 到 1.1.1.1 被中继拦掉时，最后那条明文 HTTP 仍能
+// 在「80 通、443 不通」的链路上走通（跳转目标不通只是慢，不是错）。
+var egressProbeURLs = []string{
+	subout.TraceURLByIP, // https://1.1.1.1/cdn-cgi/trace：一次握手 + 200，无第二跳
+	"https://1.1.1.1/",  // 同上但换根路径，cert 的 IP SAN 覆盖它
+	"http://1.1.1.1/",   // 老目标，留着兜「80 通 443 不通」的中继
+}
+
+// egressProbeURL 返回第 attempt 次尝试该用的目标（0 起）。
+func egressProbeURL(attempt int) string {
+	if len(egressProbeURLs) == 0 {
+		return subout.TraceURLByIP
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+	return egressProbeURLs[attempt%len(egressProbeURLs)]
+}
 
 // nativeEgressAltCount 是一次连接里除首选外还渲染几个备选中继。
 //
@@ -172,9 +205,13 @@ func reportOpenVPNMTU(frontMTU, capMTU int, proto string, report func(string)) {
 //	                 原始错误文本拿回来（"openvpn authentication failed"、
 //	                 "UDP is not supported" 之类）。
 //
-// 而且 delay 用的目标是**字面 IP**（http://1.1.1.1/），绕开 DNS：
+// 而且 delay 用的目标是**字面 IP**（见 egressProbeURLs），绕开 DNS：
 // 出口还没起来时，解析一个域名本身就要经这条出口，那是一个先有鸡还是先有蛋
 // 的死结，只会把失败伪装成「握手超时」。
+//
+// 目标在每次探测之间**轮换**（0.2.150）：单一目标一旦被链路结构性地掐死
+// （比如 1.1.1.1 的 80 端口一律 301 到 443，而中继不放行 443），
+// 健康的中继会被整窗判死，而换一个目标就能证明它其实能过字节。
 func (b *warpBackend) warmupNativeOpenVPN(
 	ctx context.Context, apiPort, mixedPort int, exitName, label string,
 	report func(string),
@@ -213,14 +250,18 @@ func (b *warpBackend) waitWarpBaseReady(ctx context.Context, apiPort int, report
 	if apiPort <= 0 {
 		return
 	}
-	const probeURL = "http://1.1.1.1/"
 	deadline := time.Now().Add(10 * time.Second)
 	started := time.Now()
+	attempt := 0
 	for time.Now().Before(deadline) {
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		_, delay, perr := subout.ProbeProxyDelay(apiPort, warpBaseProxyName, probeURL, 2000)
+		// 轮换目标：前置（warp-base）是这条链上最容易被「目标自己跳转」冤枉的一环
+		// —— 它的握手窗口只有 2s/次，跳转带来的第二跳直接把它耗光（0.2.150）。
+		// 3s 预算：目标已改成 HTTPS，一次 TLS 握手 + 一个 200 要留出余量。
+		_, delay, perr := subout.ProbeProxyDelay(apiPort, warpBaseProxyName, egressProbeURL(attempt), 3000)
+		attempt++
 		if perr == nil && delay > 0 {
 			if spent := int(time.Since(started).Seconds()); spent >= 1 {
 				report(fmt.Sprintf("前置就绪（warp-base 可过数据，%ds）", spent))
@@ -246,8 +287,6 @@ func (b *warpBackend) warmupNativeViaAPI(
 	// 单次预算 15s：VPN Gate 的握手实测 4.8–12.5s（见 handshakeWindow 注释），
 	// 15s 能覆盖健康节点的长尾，又不会把一个死节点拖满整个窗口。
 	const perTry = 15 * time.Second
-	// 目标是字面 IP：不依赖 DNS（见函数注释）。
-	const probeURL = "http://1.1.1.1/"
 	deadline := time.Now().Add(nativeOpenVPNWarmupWindow)
 	started := time.Now()
 	tries := 0
@@ -257,6 +296,7 @@ func (b *warpBackend) warmupNativeViaAPI(
 			return cerr, false
 		}
 		tries++
+		probeURL := egressProbeURL(tries - 1)
 		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(perTry/time.Millisecond))
 		if derr != nil {
 			// 连不上控制器 / 没有这个 proxy：接口不可用，交给回落路径。
@@ -268,7 +308,7 @@ func (b *warpBackend) warmupNativeViaAPI(
 				label, tries, int(time.Since(started).Seconds()), delay))
 			return nil, false
 		}
-		lastMsg = msg
+		lastMsg = fmt.Sprintf("%s → %s", msg, probeURL)
 		if tries%3 == 0 {
 			report(fmt.Sprintf("OpenVPN 出口握手中…（%ds，第 %d 次）%s",
 				int(time.Since(started).Seconds()), tries, tailMsg(lastMsg)))
@@ -316,11 +356,11 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 		Transport: &http.Transport{
 			Proxy:             http.ProxyURL(proxyURL),
 			DisableKeepAlives: true,
+			// 判的是「字节能来回」，不是「证书可信」：目标固定是 Cloudflare 的
+			// anycast IP，出口链路做 TLS 中间人时该由出口策略处理。
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	// 用明文 HTTP：出口只需要证明它能转发字节，走 TLS 只是给每次尝试多付一个
-	// RTT 的握手时间（电脑版同样是 generate_204 的明文请求）。
-	const target = "http://1.1.1.1/"
 
 	deadline := time.Now().Add(nativeOpenVPNWarmupWindow)
 	started := time.Now()
@@ -331,6 +371,7 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 			return err
 		}
 		attempts++
+		target := egressProbeURL(attempts - 1)
 		resp, gerr := cli.Get(target)
 		if gerr == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -497,25 +538,43 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 	// 「JP家宽17 · 6.6 MB/s」）。
 	wantIP := nodeIPFromID(nodeID)
 	go func(mixed int, want string) {
-		info, err := subout.FetchEgressInfo(mixed, 10*time.Second)
-		if err != nil || info.IP == "" {
-			return
-		}
-		b.mu.Lock()
-		// 端口没变才写：中途断开/重连会把 subPorts 换掉，写进旧会话的出口是错的。
-		if b.subPorts != nil && b.subPorts.mixed == mixed {
-			b.subEgressIP = info.IP
-			if info.Country != "" {
-				b.subEgressCountry = info.Country
+		// 写入用同一个闭包：两段式（0.2.150）里第一段先把结果落盘，第二段只是补细节。
+		apply := func(ip, country, leak string) {
+			if ip == "" {
+				return
 			}
-			if want != "" && info.IP != want {
-				b.subEgressLeak = fmt.Sprintf(
-					"出口 IP %s 与节点 %s 不一致（疑似回退到 WARP/直连）", info.IP, want)
-			} else {
-				b.subEgressLeak = ""
+			b.mu.Lock()
+			// 端口没变才写：中途断开/重连会把 subPorts 换掉，写进旧会话的出口是错的。
+			if b.subPorts != nil && b.subPorts.mixed == mixed {
+				b.subEgressIP = ip
+				if country != "" {
+					b.subEgressCountry = country
+				}
+				if want != "" && ip != want {
+					b.subEgressLeak = fmt.Sprintf(
+						"出口 IP %s 与节点 %s 不一致（疑似回退到 WARP/直连）", ip, want)
+				} else {
+					b.subEgressLeak = leak
+				}
 			}
+			b.mu.Unlock()
 		}
-		b.mu.Unlock()
+		// 第一段：字面 IP 的 trace（不依赖 DNS，出口刚起来这一刻最可靠），
+		// 拿到就立刻显示，界面不必为运营商标注多等几秒。
+		if trace, err := subout.FetchTraceViaIP(mixed, 8*time.Second); err == nil && trace.IP != "" {
+			leak := ""
+			if trace.Warp == "on" {
+				// 出口本该是中继，trace 却说流量从 WARP 出去 —— 中继没在转发，
+				// 这条信号比「IP 和节点不一致」更早、更直接（0.2.150）。
+				leak = "出口 trace 报 warp=on（流量走了前置 WARP，中继没在转发）"
+			}
+			apply(trace.IP, trace.Country, leak)
+		}
+		// 第二段：尽力补运营商 / 线路类型（家宽还是机房只能由 ip-api 的域名查）。
+		// 这一段要 DNS，可能失败 —— 失败就保留第一段的结果，不清空。
+		if rich, err := subout.FetchEgressInfo(mixed, 10*time.Second); err == nil && rich.IP != "" {
+			apply(rich.IP, rich.Country, "")
+		}
 	}(ports.mixed, wantIP)
 }
 
@@ -554,22 +613,54 @@ func (b *warpBackend) warmupNativeOpenVPNQuiet(
 
 // confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。
 //
-// 判据刻意简单：经 mixed-port 取一次出口信息（三个源里任一成功即可），6 秒超时。
-// 只看「有没有字节回来」——速度、归属都不重要，这一步要回答的是「通不通」。
+// 判据：经 mixed-port 取一次 **Cloudflare trace**（0.2.150）。
+//
+// 换掉旧判据（`FetchEgressInfo` 的三个域名源 + 6s）的原因是真机日志：
+//
+//	中继 jp-… 握手成功但数据不通（cdn-cgi/trace: EOF；ip-api: HTTP 502；ipinfo.io: EOF）
+//
+// 三条全挂，但同一时刻 `/delay` 是通的。差别在**DNS**：那三个源都要先解析域名，
+// 而出口刚握完手、DNS 还没热的那一刻解析本身就会失败 —— 于是「通」被写成「不通」，
+// 一个健康中继被否掉，用户白等一轮。
+//
+// 现在先用字面 IP（https://1.1.1.1/cdn-cgi/trace）：一次 TLS 握手，没有任何
+// 名字要解析。它还能顺带回答一个更要紧的问题 —— trace 里的 `warp=on` 意味着
+// 这趟流量是从**前置 WARP** 出去的，也就是中继根本没在转发（回退了）。
 func (b *warpBackend) confirmEgressDataPlane(
 	ctx context.Context, mixedPort int, nodeID string, report func(string),
 ) error {
 	if mixedPort <= 0 {
 		return nil // 没有 mixed-port 就没法验，交给后面的出口信息任务
 	}
-	info, err := subout.FetchEgressInfo(mixedPort, 6*time.Second)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	want := nodeIPFromID(nodeID)
+	trace, terr := subout.FetchTraceViaIP(mixedPort, 10*time.Second)
+	if terr == nil && trace.IP != "" {
+		if trace.Warp == "on" {
+			// 数据确实在流动，但出去的是前置 WARP —— 这不是「通」，是回退。
+			return fmt.Errorf("trace 报 warp=on（流量走了前置 WARP，中继没在转发）")
+		}
+		if want != "" && trace.IP != want {
+			report(fmt.Sprintf(
+				"OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
+				trace.IP, want))
+		}
+		return nil
+	}
+	// 兜底：字面 IP 的 trace 也可能被中继拦（有的只放行特定端口/域名）。
+	// 这一步要 DNS，慢且脆，只在前一条失败时才走。
+	info, err := subout.FetchEgressInfo(mixedPort, 8*time.Second)
 	if err != nil || info.IP == "" {
 		if err == nil {
 			err = fmt.Errorf("出口信息为空")
 		}
+		if terr != nil {
+			err = fmt.Errorf("trace(IP) %v；%w", terr, err)
+		}
 		return err
 	}
-	want := nodeIPFromID(nodeID)
 	if want != "" && info.IP != want {
 		// 数据能通，但出口不是这个节点 —— 属于「回退」，交给上层熔断处理，
 		// 这里只报告（让 verify 继续下一个中继没有意义：换中继也不解决前置回退）。
