@@ -15,6 +15,8 @@ package subout
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -78,6 +80,23 @@ func Start(yamlText string) error {
 	cfg, err := executor.ParseWithBytes([]byte(yamlText))
 	if err != nil {
 		return fmt.Errorf("配置解析失败: %w", err)
+	}
+	// **内核已经在跑时再 ApplyConfig，会把整份配置替换掉** —— mihomo 对每个被换掉的
+	// 出站都打一行 `Closing outdated proxy [name]`，也就是说**正在建立的 openvpn 出口
+	// 链路会被一起关闭**（真机：连上之后几秒内出现 `Closing outdated proxy [warp-base]`
+	// + `[openvpn-exit~1]`，紧接着出口测速「Read timed out」、`tunnel_unreachable`）。
+	//
+	// 0.2.154 起把这件事记进日志并**带上调用点**：排查「谁在连上后又重配了一次」时，
+	// 光看现象永远猜不到调用方。这条只在「替换」时出现，正常连接不会刷屏。
+	if running {
+		caller := "?"
+		if _, file, line, ok := runtime.Caller(1); ok {
+			if i := strings.LastIndexByte(file, '/'); i >= 0 {
+				file = file[i+1:]
+			}
+			caller = fmt.Sprintf("%s:%d", file, line)
+		}
+		log.Warnf("[内核] 已在运行，本次 Start 会整份替换配置（已建立的出口链路会被关闭）：%s", caller)
 	}
 	// **必须用 hub.ApplyConfig，不能用 executor.ApplyConfig**（2026-11-21 真机根因）：
 	// executor 的版本注释写明 "dispatch configure to all parts **without

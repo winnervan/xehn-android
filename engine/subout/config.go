@@ -114,8 +114,23 @@ type WARPBase struct {
 	I1             string
 }
 
-// renderWARPBase 把 WARPBase 渲染成 mihomo 的 wireguard 出站。
+// warpBaseKeepalive 是前置 wireguard 出站的 keepalive 间隔（秒），0.2.154：25 → 10。
 //
+// 为什么必须小于 15 秒：mihomo 的 wireguard 实现在**连续 15 秒没收到对端任何字节**
+// 时会重新握手（真机日志原文）：
+//
+//	[WG](warp-base) peer(…) - Retrying handshake because we stopped hearing back after 15 seconds
+//	[WG](warp-base) peer(…) - Received handshake response
+//
+// 而 25 秒的 keepalive 在**空闲期**（连接/预热阶段没有用户流量）永远赶不上这个
+// 15 秒阈值 → 每 15 秒必然重握一次。重握期间前置是断的，正在拨号的 openvpn 出站
+// 全部作废，表现就是「三个中继同时 32s Timeout」（真机 2026-12-11 21:2x/22:0x
+// 连续两轮都这样，而同一批节点在别的轮次能跑出 500–700 KB/s）。
+//
+// 10 秒的代价可以忽略：keepalive 只在**没有其它流量**时发，32 字节/10 秒。
+const warpBaseKeepalive = 10
+
+// renderWARPBase 把 WARPBase 渲染成 mihomo 的 wireguard 出站。
 // 字段名与电脑版 wgconf.go 的 mihomoPeer 一一对应（那边已经在用同一份内核
 // 跑通了）：ip/ipv6、private-key、peers[].public-key / allowed-ips /
 // persistent-keepalive，awg 走 amnezia-wg-option。
@@ -142,7 +157,7 @@ func renderWARPBase(b *WARPBase) (map[string]any, error) {
 		"name":                 warpBaseName,
 		"type":                 "wireguard",
 		"private-key":          b.PrivateKey,
-		"persistent-keepalive": 25,
+		"persistent-keepalive": warpBaseKeepalive,
 		"udp":                  true,
 		"peers":                []map[string]any{peer},
 	}
@@ -733,8 +748,9 @@ var cnBootstrapDNS = []string{"223.5.5.5", "119.29.29.29"}
 // 所以日志上「已开始转发」和「全部超时」能同时成立。
 //
 // 修法有两条，必须成对：
-//   · dns-hijack 收窄到「只接应用发往 1.1.1.1/8.8.8.8 的查询」；
-//   · 内核自己的上游换成另外两个境外地址，避开这个劫持。
+//
+//	· dns-hijack 收窄到「只接应用发往 1.1.1.1/8.8.8.8 的查询」；
+//	· 内核自己的上游换成另外两个境外地址，避开这个劫持。
 var overseasResolverDNS = []string{
 	"8.8.4.4", // Google 备用
 	"9.9.9.9", // Quad9
