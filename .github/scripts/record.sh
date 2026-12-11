@@ -34,7 +34,7 @@ for f in "$@"; do
   out="$tmp/runs/${GITHUB_RUN_ID}-$(basename "$f" .log).log"
   {
     echo "### $(basename "$f")"
-    tail -n 400 "$f"
+    tail -n 900 "$f"
     echo
   } > "$out"
 done

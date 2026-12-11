@@ -191,13 +191,20 @@ jobs:
           # 而部分安装器（自带文件管理器 / MT 管理器 / 清理工具的安装页）坚持检查
           # v1，直接报「没有签名文件，安装不了」。
           # 用 apksigner 原地重签最可靠：它对三档都有独立开关。
+          # ① 先用 jarsigner 补 v1（JAR 签名）——apksigner 在 minSdk>=24 的 APK 上
+          #    即使传 --v1-signing-enabled true 也不会生成 v1 块（实测两轮都是 false）。
+          #    jarsigner 是 JDK 自带工具，只做 v1，行为确定。
           set +e
+          jarsigner -keystore keystore/xehn-ci.jks -storepass xehnci123 \
+            -keypass xehnci123 -sigalg SHA256withRSA -digestalg SHA-256 \
+            "$APK" xehn 2>&1 | tail -5 | tee -a apk.log
+          echo "jarsigner exit=$?"
+          # ② 再用 apksigner 补 v2/v3（jarsigner 改过文件，v2/v3 必须重算）。
           "${TOOLS}apksigner" sign \
             --ks keystore/xehn-ci.jks --ks-type JKS --ks-pass pass:xehnci123 \
             --ks-key-alias xehn --key-pass pass:xehnci123 \
-            --min-sdk-version 21 \
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            "$APK" 2>&1 | tee -a apk.log
+            "$APK" 2>&1 | tail -5 | tee -a apk.log
           echo "apksigner sign exit=$?"
           set -e
           {
