@@ -35,6 +35,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -139,6 +140,61 @@ const warpBridgeListen = "127.0.0.1:0"
 //
 // ① 必须在 ③ 之前：warp-bridge 是 mihomo 拨出口的必经之路，桥没起来
 // 出口必然握手超时；而 ②③ 又必须在 ① 之后才知道 socksListen 能不能用。
+// 前置「交接后数据面不通」的两个参数。
+//
+// 真机（0.2.155/0.2.156，2026-12-12 05:5x）证据链：前置与内核的握手是成功的
+// （`Received handshake response`），但随后
+//
+//	[WG](warp-base) peer(...) - Sending keepalive packet
+//	[WG](warp-base) peer(...) - Retrying handshake because we stopped hearing back after 15 seconds
+//
+// 也就是说 keepalive 发出去了、对端在 15 秒里一个字节都没回 —— 这条 UDP 会话
+// （Cloudflare 任播，握手和后续包可能落到不同的边缘）实际是坏的。后果是：
+//
+//	OpenVPN 出口：中继 jp-221.112.188.5-1691 未能起来（出口在 32s 内没能开始转发: Timeout）
+//	OpenVPN 出口：中继 jp-150.147.92.96-1479 未能起来（… Timeout）
+//	OpenVPN 出口：中继 jp-183.76.241.248-1219 未能起来（… Timeout）
+//
+// 三个中继一起判死，40 秒之后前置自己重握手又通了（同一轮里 `handshake complete`
+// 姗姗来迟）—— 也就是 32 秒窗口全花在等一条坏会话上。
+//
+// 所以交接之后**先用内核自己去敲一下前置**（/proxies/warp-base/delay 到字面 IP），
+// 不通就换端点重来，而不是拿三个中继的 32 秒去试错。
+const (
+	frontHandoffTries   = 2
+	frontProbeTries     = 3
+	frontProbeTimeoutMs = 2500
+)
+
+// errWarpBaseNoDataPlane 表示「前置交接给内核之后不转发字节」。
+//
+// 必须能被 errors.Is 认出来：调用方靠它决定「换端点重来」还是「这次连接直接失败」。
+var errWarpBaseNoDataPlane = errors.New("前置交接后数据面不通")
+
+// probeWarpBaseDataPlane 用内核自己的 REST 接口验证「前置真的在转发字节」。
+//
+// 为什么不用本引擎的 socket 直接测：本进程在隧道内，直连测的是「这条链路」，而
+// 不是「内核里那条 wireguard 出站」。只有让内核去拨，才能证明对流量的那条路是通的。
+func probeWarpBaseDataPlane(apiPort int, report func(string)) error {
+	lastMsg := ""
+	for i := 1; i <= frontProbeTries; i++ {
+		msg, ms, err := subout.ProbeProxyDelay(
+			apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
+		if err != nil {
+			// 接口本身用不了（控制器没起来 / 没有这条出站）：不是「前置坏」，
+			// 但仍不能当作「数据面通了」继续往下走。
+			return fmt.Errorf("%w：控制器探测前置失败: %v", errWarpBaseNoDataPlane, err)
+		}
+		if ms > 0 {
+			report(fmt.Sprintf("前置交接后数据面已通：%d ms（第 %d/%d 次）", ms, i, frontProbeTries))
+			return nil
+		}
+		lastMsg = msg
+		report(fmt.Sprintf("前置交接后数据面未通（第 %d/%d 次）：%s", i, frontProbeTries, msg))
+	}
+	return fmt.Errorf("%w：%s", errWarpBaseNoDataPlane, lastMsg)
+}
+
 func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	ctx context.Context, req Request, report func(string),
 	tunFD int, userSocksListen string,
@@ -163,88 +219,113 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		return Result{}, err
 	}
 	spec := cands.Spec
-	// WARP 基础隧道：fd 交给我们（mihomo），所以基础协议走进程内 netstack。
-	// 这一步本身就会在 socksListen 起 SOCKS5（session.go:283 注释：fd 模式
-	// 也要开，它是「本地代理 / 局域网共享」的唯一入口 —— 这里正好被我们复用
-	// 成出口的前置）。
+	// 中继候选在重试之间不变：换来换去只换**前置端点**。
 	//
-	// 必须在 warp.Apply 之后：Apply 会重设 fd / MTU 等全局状态。
-	baseSess, berr := warp.Dial(ctx, warp.Options{
-		Proto:      req.Proto,
-		Endpoint:   req.Endpoint,
-		Prefer:     b.preferEndpoint(req.Proto),
-		PreferList: b.loadVerified(req.Proto, 8),
-		KnownBps:   b.loadVerifiedBps(req.Proto, 8),
-		OnVerified: func(endpoint string, bps int64) {
-			b.rememberVerified(req.Proto, endpoint, bps)
-		},
-		IPv6:             req.IPv6,
-		Sample:           2,
-		HandshakeTimeout: 20 * time.Second,
-		VerifyTimeout:    8 * time.Second,
-		// 上游速度地板：**400 KB/s**，允许最多比 2 个候选：
-		// 若首候选实测低于地板并换到次候选，SpeedTries=2 确保次候选同样会经过实测校验，
-		// 不会直接盲用同网段未测慢节点。
-		MinSpeedBps:   400_000,
-		SpeedTries:    2,
-		Budget:        60 * time.Second,
-		SocksListen:   bridgeListen,
-		SocksRequired: true,
-		SocksInternal: true,
-		Rules:         b.rules,
-		Report:        func(s string) { report("[warp] " + s) },
-	})
-	if berr != nil {
-		return Result{}, fmt.Errorf("WARP 前置隧道建立失败: %w", berr)
-	}
-	baseEndpoint := baseSess.Endpoint
-	b.rememberEndpoint(req.Proto, baseEndpoint)
-
-	subout.SetLogf(func(s string) { report(s) })
-
-	// wg / awg 前置优先移交给 mihomo 内核原生 wireguard 出站（WARPBase）：
-	// 1. 预先关闭 netstack 的 baseSess，确保 Cloudflare 同一把私钥绝不同时存在两条会话互踢；
-	// 2. 通过 subout.SetSocketHook 接入 VpnService.protect，保证 mihomo UDP 出站不被系统 tun 抓走。
-	// 不支持的类型（masque / masque-h2 / wwarp）回落到本地 warp-bridge SOCKS5 桥。
-	var warpBase *subout.WARPBase
-	var bridgeAddr string
-	var activeSess *warp.Session
-	if wb, ok := warp.BuildWARPBaseParams(req.Proto, baseEndpoint, frontMTU); ok {
-		warpBase = &subout.WARPBase{
-			PrivateKey:    wb.PrivateKey,
-			PeerPublicKey: wb.PeerPublicKey,
-			Address4:      wb.Address4,
-			Address6:      wb.Address6,
-			Endpoint:      wb.Endpoint,
-			MTU:           wb.MTU,
-			Jc:            wb.Jc,
-			Jmin:          wb.Jmin,
-			Jmax:          wb.Jmax,
-			I1:            wb.I1,
+	// 见 errWarpBaseNoDataPlane / frontHandoffTries：交接之后前置可能「握手成功但
+	// 不转发」，实测要 30 秒才自愈，而出口预热窗口只有 32 秒。与其等它自愈，
+	// 不如换一个端点重来 —— 换端点不影响中继，用户没有感知。
+	var (
+		baseEndpoint string
+		warpBase     *subout.WARPBase
+		bridgeAddr   string
+		activeSess   *warp.Session
+		apiPort      int
+		mixedPort    int
+	)
+	for try := 1; try <= frontHandoffTries; try++ {
+		// WARP 基础隧道：fd 交给我们（mihomo），所以基础协议走进程内 netstack。
+		// 这一步本身就会在 socksListen 起 SOCKS5（session.go:283 注释：fd 模式
+		// 也要开，它是「本地代理 / 局域网共享」的唯一入口 —— 这里正好被我们复用
+		// 成出口的前置）。
+		//
+		// 必须在 warp.Apply 之后：Apply 会重设 fd / MTU 等全局状态。
+		baseSess, berr := warp.Dial(ctx, warp.Options{
+			Proto:      req.Proto,
+			Endpoint:   req.Endpoint,
+			Prefer:     b.preferEndpoint(req.Proto),
+			PreferList: b.loadVerified(req.Proto, 8),
+			KnownBps:   b.loadVerifiedBps(req.Proto, 8),
+			OnVerified: func(endpoint string, bps int64) {
+				b.rememberVerified(req.Proto, endpoint, bps)
+			},
+			IPv6:             req.IPv6,
+			Sample:           2,
+			HandshakeTimeout: 20 * time.Second,
+			VerifyTimeout:    8 * time.Second,
+			// 上游速度地板：**400 KB/s**，允许最多比 2 个候选：
+			// 若首候选实测低于地板并换到次候选，SpeedTries=2 确保次候选同样会经过实测校验，
+			// 不会直接盲用同网段未测慢节点。
+			MinSpeedBps:   400_000,
+			SpeedTries:    2,
+			Budget:        60 * time.Second,
+			SocksListen:   bridgeListen,
+			SocksRequired: true,
+			SocksInternal: true,
+			Rules:         b.rules,
+			Report:        func(s string) { report("[warp] " + s) },
+		})
+		if berr != nil {
+			return Result{}, fmt.Errorf("WARP 前置隧道建立失败: %w", berr)
 		}
-		report(fmt.Sprintf("WARP 前置移交内核 wireguard 出站（%s，MTU %d，消除本地 SOCKS 跳）",
-			baseEndpoint, wb.MTU))
-		baseSess.Close()
-		activeSess = warp.NewHandoffSession(req.Proto, baseEndpoint)
-	} else {
-		bridgeAddr = baseSess.InternalSocksAddr()
-		if bridgeAddr == "" {
+		baseEndpoint = baseSess.Endpoint
+		b.rememberEndpoint(req.Proto, baseEndpoint)
+
+		subout.SetLogf(func(s string) { report(s) })
+
+		// wg / awg 前置优先移交给 mihomo 内核原生 wireguard 出站（WARPBase）：
+		// 1. 预先关闭 netstack 的 baseSess，确保 Cloudflare 同一把私钥绝不同时存在两条会话互踢；
+		// 2. 通过 subout.SetSocketHook 接入 VpnService.protect，保证 mihomo UDP 出站不被系统 tun 抓走。
+		// 不支持的类型（masque / masque-h2 / wwarp）回落到本地 warp-bridge SOCKS5 桥。
+		warpBase, bridgeAddr = nil, ""
+		if wb, ok := warp.BuildWARPBaseParams(req.Proto, baseEndpoint, frontMTU); ok {
+			warpBase = &subout.WARPBase{
+				PrivateKey:    wb.PrivateKey,
+				PeerPublicKey: wb.PeerPublicKey,
+				Address4:      wb.Address4,
+				Address6:      wb.Address6,
+				Endpoint:      wb.Endpoint,
+				MTU:           wb.MTU,
+				Jc:            wb.Jc,
+				Jmin:          wb.Jmin,
+				Jmax:          wb.Jmax,
+				I1:            wb.I1,
+			}
+			report(fmt.Sprintf("WARP 前置移交内核 wireguard 出站（%s，MTU %d，消除本地 SOCKS 跳）",
+				baseEndpoint, wb.MTU))
 			baseSess.Close()
-			return Result{}, fmt.Errorf("WARP 前置的本地 SOCKS 没有拿到实际端口（内部错误）")
+			activeSess = warp.NewHandoffSession(req.Proto, baseEndpoint)
+		} else {
+			bridgeAddr = baseSess.InternalSocksAddr()
+			if bridgeAddr == "" {
+				baseSess.Close()
+				return Result{}, fmt.Errorf("WARP 前置的本地 SOCKS 没有拿到实际端口（内部错误）")
+			}
+			report(fmt.Sprintf("WARP 前置桥就绪：%s", bridgeAddr))
+			activeSess = baseSess
 		}
-		report(fmt.Sprintf("WARP 前置桥就绪：%s", bridgeAddr))
-		activeSess = baseSess
-	}
 
-	// 系统 tun 使用 mihomo 固定的 198.18.0.1/30，同步告知 HostStackProbeInTunnel，
-	// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
-	warp.SetOpenVPNLocalAddr("198.18.0.1")
-	apiPort, mixedPort, kerr := b.startNativeWARPOpenVPNKernel(
-		ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, report)
-	if kerr != nil {
+		// 系统 tun 使用 mihomo 固定的 198.18.0.1/30，同步告知 HostStackProbeInTunnel，
+		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
+		warp.SetOpenVPNLocalAddr("198.18.0.1")
+		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(
+			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, report)
+		if kerr == nil {
+			apiPort, mixedPort = kapi, kmixed
+			break
+		}
 		warp.SetOpenVPNLocalAddr("")
 		subout.Stop()
 		activeSess.Close()
+		// 只有「前置不转发」这一种才值得换端点重来；其它失败（tun fd 失效、
+		// 配置渲染失败、中继全挂）换端点也没用，直接返回。
+		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < frontHandoffTries {
+			report(fmt.Sprintf("前置 %s 交接后不转发（第 %d/%d 次）：换端点重来",
+				baseEndpoint, try, frontHandoffTries))
+			// 把这条坏端点从「已验证」里摘掉，下一轮 Dial 就会排到另一个端点。
+			b.forgetVerifiedEndpoint(req.Proto, baseEndpoint)
+			b.forgetEndpointIf(req.Proto, baseEndpoint)
+			continue
+		}
 		return Result{}, kerr
 	}
 	if userSocksListen != "" {
@@ -431,6 +512,17 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	b.mu.Unlock()
 	if !waitController(apiPort, 5*time.Second) {
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
+	}
+	// **交接之后先验一次前置的数据面**（0.2.157）。
+	//
+	// 不验的代价是真机实测出来的：前置「握手成功但不转发」时，三个中继会各自
+	// 用满 32 秒预热窗口然后一起判死（用户等了 41~44 秒、白等一轮），而前置自己
+	// 30 秒后才重握手恢复。这里 2.5 秒 × 3 次就能把这条坏会话挑出来，交给上层
+	// 换端点重来。
+	if warpBase != nil {
+		if perr := probeWarpBaseDataPlane(apiPort, report); perr != nil {
+			return apiPort, mixedPort, perr
+		}
 	}
 	if verr := b.verifyNativeOpenVPNEgress(ctx, apiPort, mixedPort, cands, report); verr != nil {
 		return apiPort, mixedPort, verr

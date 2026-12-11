@@ -91,6 +91,12 @@ const bridgeName = "warp-bridge"
 // 与 bridgeName 二选一：有 WARPBase 就用内核出站，没有才用 SOCKS 桥。
 const warpBaseName = "warp-base"
 
+// WarpBaseName 是 warpBaseName 的导出别名，给 engine 侧做「前置数据面探测」用。
+//
+// 探测走 REST `/proxies/{name}/delay`，名字必须与配置里渲染的完全一致；
+// 导出它是为了让那处调用不要自己硬编码字符串（改名字时两边会一起变）。
+const WarpBaseName = warpBaseName
+
 // WARPBase 把 WARP 前置渲染成 mihomo 的原生 wireguard 出站（0.2.104）。
 //
 // 这是电脑版的结构：一个进程里两条出站，`openvpn` 的 `dialer-proxy` 直接指向
