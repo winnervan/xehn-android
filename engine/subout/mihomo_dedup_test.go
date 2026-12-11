@@ -73,3 +73,34 @@ func TestProtectWindowBounds(t *testing.T) {
 		t.Fatal("startCaller 返回空串，日志里将无法定位替换来源")
 	}
 }
+
+// TestProtectBlocksReloadIgnoresRunning 钉住 0.2.156 的真机根因：
+//
+// 保护期**不能**依赖「内核正在跑」这个条件。0.2.155 就是这么写的，于是
+// 「先 Stop 再 Start」直接绕过保护期 —— 真机日志里保护期的日志一次没出现，
+// 而 `Closing outdated proxy [warp-base]` 照旧在连上后几秒出现，把刚验证过的
+// 出口连设备一起关掉，测速紧接着 `Unable to resolve host "speed.cloudflare.com"`。
+func TestProtectBlocksReloadIgnoresRunning(t *testing.T) {
+	now := time.Now()
+	until := now.Add(egressProtectWindow)
+	applied := configFingerprint("a")
+	next := configFingerprint("b")
+
+	if !protectBlocksReload(now, until, applied, next) {
+		t.Fatal("保护期内换一份不同的配置却没被挡：连上后几秒又会被整份替换")
+	}
+	if protectBlocksReload(now, until, applied, applied) {
+		t.Fatal("同一份配置被挡：应当由指纹去重放行（不能把保护期当万能拦截）")
+	}
+	if protectBlocksReload(now, now.Add(-time.Second), applied, next) {
+		t.Fatal("保护期已过仍在拦截：用户切配置会没有反应")
+	}
+	if protectBlocksReload(now, time.Time{}, applied, next) {
+		t.Fatal("零值被当成保护期：Stop / NewAttempt 之后再也装不进配置")
+	}
+	// Stop 之后的状态：hasApplied=false、appliedFP 是零值，窗口还没过。
+	// 这时来一份新配置也必须被挡 —— 这正是「先 Stop 再 Start」绕道的情形。
+	if !protectBlocksReload(now, until, [32]byte{}, next) {
+		t.Fatal("Stop 之后再 Start 能绕过保护期：重启式重配会掐断刚建立的链路")
+	}
+}

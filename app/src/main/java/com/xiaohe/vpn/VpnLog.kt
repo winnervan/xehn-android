@@ -182,8 +182,24 @@ object VpnLog {
         mihomoVerbose = on
     }
 
+    /**
+     * 这几类行**必须留下**，不许被限流 / mihomo 明细过滤吞掉（0.2.156）。
+     *
+     * 真机教训：0.2.155 专门加了「谁在整份替换内核配置」那条日志（带 文件:行号），
+     * 结果它正好落在 mihomo 握手流水里 —— 那一秒限流丢掉 15 行，唯一能指出凶手的
+     * 一行就这么没了，白等一版。诊断行存在的唯一意义就是「一定会被看见」，
+     * 所以它们和崩溃标记一样走免限流通道。
+     */
+    private fun mustKeep(line: String): Boolean =
+        // 注意：内核自己的日志会被包一层 `[mihomo] `（subout 的 log pump 统一加前缀），
+        // 所以这里必须用 contains 而不是 startsWith —— 否则「免限流」根本命中不了，
+        // 等于什么都没改。
+        line.contains("[内核]") || line.startsWith("[selfcheck]")
+
     private fun appendInternal(ctx: Context, line: String, urgent: Boolean) {
-        if (!urgent && !mihomoVerbose && isMihomoDetail(line)) {
+        // 诊断行与崩溃标记同级：免限流、免明细过滤（见 mustKeep）。
+        val keep = urgent || mustKeep(line)
+        if (!keep && !mihomoVerbose && isMihomoDetail(line)) {
             synchronized(lock) {
                 droppedMihomo++
                 if (droppedMihomo >= MIHOMO_SUMMARY_EVERY) {
@@ -196,7 +212,7 @@ object VpnLog {
         }
         synchronized(lock) {
             var summary: String? = null
-            if (!urgent) {
+            if (!keep) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (winStart == 0L) winStart = now
                 if (now - winStart >= RATE_WINDOW_MS) {

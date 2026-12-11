@@ -91,6 +91,19 @@ func withinProtectWindow(now, until time.Time) bool {
 	return !until.IsZero() && now.Before(until)
 }
 
+// protectBlocksReload 报告「这次 Start 是否必须被保护期挡下」。
+//
+// **刻意不看 running**（0.2.156 真机根因）：0.2.155 只在 `running && hasApplied`
+// 时拦，于是「先 Stop 再 Start」这种重启写法直接绕过了保护期 —— 真机 0.2.155 日志里
+// 保护期的两条新日志一次都没出现，而 `Closing outdated proxy [warp-base]` 照旧在
+// 连上后几秒出现，紧接着 `[warp-base] Device closing` → tunnel 没了 →
+// `Unable to resolve host "speed.cloudflare.com"`（测速直接失败）。
+//
+// 所以保护期只看两件事：**在窗口内** + **配置真的不一样**。
+func protectBlocksReload(now, until time.Time, prev, next [32]byte) bool {
+	return withinProtectWindow(now, until) && prev != next
+}
+
 // NewAttempt 由连接入口在**每次真正开始一轮连接**时调用。
 //
 // 它的唯一作用是解除上一轮留下的替换保护期：用户点一次连接，就必须允许那一轮把
@@ -158,8 +171,8 @@ func Start(yamlText string) error {
 	//
 	// 见 ProtectEstablished 的说明：连上后 2–4 秒被整份替换，是出口「刚验证就死」
 	// 的直接原因。挡下来并打出调用点，下一份日志就能指名道姓。
-	if running && hasApplied && withinProtectWindow(time.Now(), protectUntil) {
-		log.Warnln("[内核] 连接刚建立（保护期内），忽略这次整份替换：%s", startCaller())
+	if protectBlocksReload(time.Now(), protectUntil, appliedFP, fp) {
+		log.Warnln("[内核] 保护期：忽略这次整份替换（配置变了但不许现在换）：%s", startCaller())
 		return nil
 	}
 	cfg, err := executor.ParseWithBytes([]byte(yamlText))
@@ -212,10 +225,13 @@ func Stop() {
 	}
 	executor.Shutdown()
 	running = false
-	// 下次 Start 是新的一份配置，不能和上一份比指纹；保护期也随之作废。
+	// 下次 Start 是新的一份配置，不能和上一份比指纹。
 	hasApplied = false
 	appliedFP = [32]byte{}
-	protectUntil = time.Time{}
+	// **protectUntil 故意不清**（0.2.156）：保护期必须挡得住「先 Stop 再 Start」
+	// 这种重启写法，否则等于没设防。解除保护只有一个入口：NewAttempt()，
+	// 它由三个连接入口（connectNativeOpenVPNWARPMode / StartSubMode /
+	// Engine.SetSubExit）显式调用 —— 用户点连接就一定能换配置。
 }
 
 // Running 报告内核当前是否在跑。
