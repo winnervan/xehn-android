@@ -2204,6 +2204,8 @@ class WarpVpnService : VpnService() {
             var windowStart = System.currentTimeMillis()
             var lastRecoverAt = 0L
             var stableTicks = 0
+            /** 「tun 已建、连接还在跑」这条解释性日志的限流（0.2.151）。 */
+            var lastBusyTunNoteAt = 0L
             while (isActive) {
                 // 自适应间隔（Phase 5 电池优化）：
                 //  - 有异常（needRecover / 未连接 / tun 残留）：5s（快速响应）
@@ -2216,10 +2218,36 @@ class WarpVpnService : VpnService() {
                 val snapshot = EngineBridge.state.value
                 // 兜底：会话已经结束（idle/error）但系统 VPN 还挂着 —— 任何遗漏的
                 // 失败/取消路径都不能留下「连接失败、状态栏钥匙还亮着」。
-                // 5 秒内自动收掉；连接建立中的 tun 不会命中（同在主线程，状态
-                // 会先变 connecting）。
+                //
+                // **但必须排除「本轮连接还在跑」（0.2.151）**。旧注释写的是
+                // 「连接建立中的 tun 不会命中（同在主线程，状态会先变 connecting）」——
+                // 这句话对订阅模式不成立：订阅模式（含 OpenVPN 出口）的顺序是
+                //   ① establish 系统 tun → ② 拉订阅 / 读缓存（prepareSubNodes，可能几十秒）
+                //   → ③ 才 e.startSubMode(fd)
+                // ②那段里引擎状态**仍然是 idle**，而 tun 已经挂上了。于是 watchdog
+                // 每 5 秒就把本轮刚建好的 tun 当成「残留」关掉、还 stopSelf()；
+                // 紧接着 startSubMode 拿着已关闭的 fd 去 dup：
+                //
+                //   [tunnel] 系统 tun 已失效（bad file descriptor）：连接多半已被取消
+                //
+                // 真机 2026-12-11 的表现正是「每次连接都这样死一次、每次约 3 秒」，
+                // 用户看到的是「点了没反应 / 一直连不上」。判据改成「没有任何正在
+                // 进行的连接协程」才算残留（connectJob 是连接流水线，subExitJob 是
+                // 订阅出口那一轮；订阅模式下两者指向同一个 Job）。
+                val busy = connectJob?.isActive == true || subExitJob?.isActive == true
                 val hasTun = synchronized(tunLock) { tunPfd != null }
-                if (hasTun && (snapshot.state == "idle" || snapshot.state == "error")) {
+                if (hasTun && busy) {
+                    // 说明这张 tun 是本轮刚建的、连接还没走完 —— 不清理，但记一笔，
+                    // 免得下次看日志时把「tun 挂着 + idle」又误判成残留。
+                    val busyNoteNow = System.currentTimeMillis()
+                    if (busyNoteNow - lastBusyTunNoteAt > 30_000L) {
+                        lastBusyTunNoteAt = busyNoteNow
+                        EngineBridge.note(
+                            "[vpn] 系统 VPN 已建好、连接仍在进行中（不当作残留清理）"
+                        )
+                    }
+                }
+                if (hasTun && !busy && (snapshot.state == "idle" || snapshot.state == "error")) {
                     stableTicks = 0
                     EngineBridge.note("[vpn] 会话已结束但系统 VPN 仍开启，自动关闭（兜底）")
                     allowTunEstablish = false
