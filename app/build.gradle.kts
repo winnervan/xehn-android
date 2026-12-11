@@ -10,14 +10,23 @@ android {
 
     defaultConfig {
         applicationId = "com.xiaohe.vpn"
-        minSdk = 24          // 与 gomobile 的 -androidapi 24 对齐
+        // **23 而不是 24**：AGP 只在 minSdk < 24 时生成 v1（JAR）签名块。
+        //
+        // 用户 2026-12-11 装 0.2.146 时被系统安装器直接拒绝：
+        //   解析失败：安装包没有签名文件
+        // 而 CI 的 apksigner 自证只认 v2/v3（v1: false）—— 系统 PackageManager
+        // 能装，这个 ROM 的安装器不行。v1 只影响签名块，不改任何运行时行为。
+        //
+        // 引擎 aar 仍按 -androidapi 24 编（gomobile 侧不变），实际设备远高于 23，
+        // 这里只是让 AGP 愿意把 v1 块写进 APK。
+        minSdk = 23
         targetSdk = 35
         // 每次改图标/名字都往上加：启动器（尤其 MIUI）会按 包名+versionCode
         // 缓存图标，版本号不变时覆盖安装会继续显示旧图标。
         // 规矩（见 docs/pitfalls.md 第 5 节）：每轮改动都要 +1，并在版本说明里写清这一版
         // 相对上一版变/没变什么。启动器按「包名 + versionCode」缓存图标，不递增会显示旧图标。
-        versionCode = 149
-        versionName = "0.2.146"
+        versionCode = 150
+        versionName = "0.2.147"
 
         // 只出 arm64 + arm。x86_64 仅在模拟器上有意义，需要额外跑一次
         // gomobile bind -target=android/amd64 并放入 libs/。
