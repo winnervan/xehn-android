@@ -202,9 +202,14 @@ jobs:
             # 签名与版本自证：这两行是「能装、能覆盖装」的唯一证据。
             # 三种签名方案都打一行：v1 缺失时部分安装器会报「没有签名」。
             "${TOOLS}apksigner" verify --print-certs "$APK" | grep -E 'Verified using|Signer:' | head -8 || echo "apksigner 校验失败"
-            # 三种方案逐个确认（v1 缺失会让部分安装器报「没有签名」）。
-            "${TOOLS}apksigner" verify -v --min-sdk-version 24 "$APK" 2>&1 \
+            # 三种方案逐个确认。**不要传 --min-sdk-version**：传了 24 之后
+            # apksigner 会直接跳过 v1 校验并报 false，看不出 APK 里到底有没有 v1
+            # （之前的误判就是这么来的）。让它用 manifest 自己的 minSdk。
+            "${TOOLS}apksigner" verify -v "$APK" 2>&1 \
               | grep -E 'Verified using|Number of signers' | head -6 || echo "apksigner -v 失败"
+            # 直接看 zip 里的 v1 签名文件，比任何工具报告都硬。
+            echo "-- v1 签名文件（META-INF）:"
+            unzip -l "$APK" | grep -E 'META-INF/.*\.(SF|RSA|DSA|MF)' || echo "（none）"
             "${TOOLS}aapt2" dump badging "$APK" | head -2 || echo "aapt2 读取失败"
             # 自证：Psiphon 出口依赖这个资源，缺了就是用户看到的那条红字。
             if unzip -l "$APK" | grep -q 'assets/psiphon/client.config'; then
