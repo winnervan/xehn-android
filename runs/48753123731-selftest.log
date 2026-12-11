@@ -1,0 +1,22 @@
+### selftest.log
+=== RUN   TestClassifyProbeError
+--- PASS: TestClassifyProbeError (0.00s)
+=== RUN   TestClassifyProbeErrorKeepsNoKill
+--- PASS: TestClassifyProbeErrorKeepsNoKill (0.00s)
+=== RUN   TestSelfcheckVerdict
+--- PASS: TestSelfcheckVerdict (0.00s)
+=== RUN   TestSelfcheckKBPerSec
+--- PASS: TestSelfcheckKBPerSec (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine	0.013s
+=== RUN   TestHeuristicClassNeedsEvidence
+--- PASS: TestHeuristicClassNeedsEvidence (0.00s)
+=== RUN   TestResidentialASNIsNotDatacenter
+--- PASS: TestResidentialASNIsNotDatacenter (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/warp	0.007s
+=== RUN   TestAWGOptionOnlyEngineVerifiedKeys
+--- PASS: TestAWGOptionOnlyEngineVerifiedKeys (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/subout	0.009s
+
