@@ -54,6 +54,18 @@ const (
 
 	// nativeOpenVPNWarmupRetryGap 是两次预热请求的间隔。
 	nativeOpenVPNWarmupRetryGap = time.Second
+
+	// nativeEgressConfirmWindow / Try / Gap 是「数据面复核」的重试节奏（0.2.152）。
+	//
+	// 为什么要窗口而不是一次性：刚切完出口组时链路可能正在软重置
+	// （`OpenVPN link closed while reading packet … wait for soft reset`），
+	// 一次性探测命中重置窗口就判死一个健康中继 —— 真机 2026-12-11 20:5x 那批
+	// 「握手成功但数据不通」的候选里至少有一个，第二次连接跑到了 969 KB/s。
+	//
+	// 12s / 3s / 4s：窗口内最多 4 次探测，总代价比换一个中继（~30s）小得多。
+	nativeEgressConfirmWindow = 12 * time.Second
+	nativeEgressConfirmTry    = 4 * time.Second
+	nativeEgressConfirmGap    = 3 * time.Second
 )
 
 // egressProbeURLs 是「出口能不能过数据」的探测目标，**按顺序轮换**（0.2.150）。
@@ -287,6 +299,10 @@ func (b *warpBackend) warmupNativeViaAPI(
 	// 单次预算 15s：VPN Gate 的握手实测 4.8–12.5s（见 handshakeWindow 注释），
 	// 15s 能覆盖健康节点的长尾，又不会把一个死节点拖满整个窗口。
 	const perTry = 15 * time.Second
+	// 第二次起只给 7s（0.2.152）：第一次探测已经把「握手要多久」花掉了，
+	// 之后每一次都只是一次请求 —— 留 15s 反而让 32s 的窗口只够跑两次，
+	// 轮换的三个目标里有一个根本没机会被试到。7s 让窗口能覆盖全部三个目标。
+	const perTryAfterFirst = 7 * time.Second
 	deadline := time.Now().Add(nativeOpenVPNWarmupWindow)
 	started := time.Now()
 	tries := 0
@@ -297,7 +313,11 @@ func (b *warpBackend) warmupNativeViaAPI(
 		}
 		tries++
 		probeURL := egressProbeURL(tries - 1)
-		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(perTry/time.Millisecond))
+		budget := perTry
+		if tries > 1 {
+			budget = perTryAfterFirst
+		}
+		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(budget/time.Millisecond))
 		if derr != nil {
 			// 连不上控制器 / 没有这个 proxy：接口不可用，交给回落路径。
 			return derr, true
@@ -477,14 +497,34 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 				continue
 			}
 			report(fmt.Sprintf("OpenVPN 出口：中继 %s 预热通过（第 %d 个候选先到）", r.node, r.idx+1))
-			// 让出口组指向这个赢家，并把旧连接甩掉（组只影响新建连接）。
+			// 让出口组指向这个赢家（组只影响新建连接）。
 			if err := b.switchNativeEgressExit(apiPort, r.name); err != nil {
 				report(fmt.Sprintf("OpenVPN 出口：切到赢家出口「%s」失败（%v），继续等其它候选",
 					r.name, err))
 				lastErr = err
 				continue
 			}
-			subout.CloseAllConnections(apiPort)
+			// **这里绝不能再 DELETE /connections（0.2.152）**。
+			//
+			// 0.2.149 及之前的顺序是「切组 → CloseAllConnections → 复核数据面」，
+			// 真机 2026-12-11 20:5x 的日志把代价写得很清楚：
+			//
+			//	[OpenVPN](openvpn-exit~1) handshake complete: prefixes=[10.211.1.81/32]
+			//	OpenVPN 出口：中继 jp-138.64.97.146-21635 预热通过（第 2 个候选先到）
+			//	[OpenVPN](openvpn-exit~1) OpenVPN link closed while reading packet:
+			//	    read udp [::]:52568: use of closed network connection: wait for soft reset
+			//	OpenVPN 出口：中继 jp-138.64.97.146-21635 握手成功但数据不通
+			//	    （trace(IP) …: EOF；ipinfo.io: EOF；ip-api: HTTP 502；cdn-cgi/trace: EOF）
+			//
+			// 也就是说：**我们把刚验证通过的那条 openvpn 链路自己掐断了**，它要重新
+			// 握手（软重置），而复核恰好在重置窗口里，四个源全灭 —— 一个健康中继被
+			// 判死。同一个中继（jp-138.64.86.41）在第二次连接里就顺利通过并跑到
+			// 969 KB/s。
+			//
+			// reselectFrontByBandwidth 那边早就有这条禁令（0.2.86 真机根因，见
+			// subfront_guard_test.go）：DELETE /connections 会把出口载体那条长连接
+			// 一起断掉。这里犯的是同一个错。
+			//
 			// 预热通过 ≠ 真的在转发（0.2.136）：再要一次真实数据。
 			if derr := b.confirmEgressDataPlane(ctx, mixedPort, r.node, report); derr != nil {
 				lastErr = derr
@@ -613,51 +653,72 @@ func (b *warpBackend) warmupNativeOpenVPNQuiet(
 
 // confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。
 //
-// 判据：经 mixed-port 取一次 **Cloudflare trace**（0.2.150）。
+// 判据：经 mixed-port 反复取 **Cloudflare trace**（字面 IP，不碰 DNS），
+// 直到拿到数据或窗口用尽（0.2.152 改成「等」而不是「一次性判死」）。
 //
-// 换掉旧判据（`FetchEgressInfo` 的三个域名源 + 6s）的原因是真机日志：
+// 三次演进，每次都是真机日志推着改的：
 //
-//	中继 jp-… 握手成功但数据不通（cdn-cgi/trace: EOF；ip-api: HTTP 502；ipinfo.io: EOF）
+//	0.2.136  一次性 FetchEgressInfo（三个域名源，6s）。域名要 DNS，出口刚起来
+//	         时解析本身就可能失败 → 把「通」写成「不通」。
+//	0.2.150  先走字面 IP 的 trace（一次成功即可）。
+//	0.2.152  改成**窗口内重试**。原因：我们刚刚切了出口组、链路可能正在软重置
+//	         （`OpenVPN link closed while reading packet … wait for soft reset`），
+//	         一次性探测命中重置窗口就是全军覆没。真机 2026-12-11 20:5x：
+//	         同一个中继第一次被判「数据不通」，第二次连接跑出 969 KB/s。
 //
-// 三条全挂，但同一时刻 `/delay` 是通的。差别在**DNS**：那三个源都要先解析域名，
-// 而出口刚握完手、DNS 还没热的那一刻解析本身就会失败 —— 于是「通」被写成「不通」，
-// 一个健康中继被否掉，用户白等一轮。
-//
-// 现在先用字面 IP（https://1.1.1.1/cdn-cgi/trace）：一次 TLS 握手，没有任何
-// 名字要解析。它还能顺带回答一个更要紧的问题 —— trace 里的 `warp=on` 意味着
-// 这趟流量是从**前置 WARP** 出去的，也就是中继根本没在转发（回退了）。
+// 重试期间**不重连、不切组**：只重发应用层探测，链路自己会完成重置。
+// 拿到 trace 的 ip 还能顺带回答一个更要紧的问题 —— `warp=on` 意味着这趟流量是从
+// **前置 WARP** 出去的，也就是中继根本没在转发（回退了）。
 func (b *warpBackend) confirmEgressDataPlane(
 	ctx context.Context, mixedPort int, nodeID string, report func(string),
 ) error {
 	if mixedPort <= 0 {
 		return nil // 没有 mixed-port 就没法验，交给后面的出口信息任务
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	want := nodeIPFromID(nodeID)
-	trace, terr := subout.FetchTraceViaIP(mixedPort, 10*time.Second)
-	if terr == nil && trace.IP != "" {
-		if trace.Warp == "on" {
-			// 数据确实在流动，但出去的是前置 WARP —— 这不是「通」，是回退。
-			return fmt.Errorf("trace 报 warp=on（流量走了前置 WARP，中继没在转发）")
+	deadline := time.Now().Add(nativeEgressConfirmWindow)
+	var lastErr error
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if want != "" && trace.IP != want {
-			report(fmt.Sprintf(
-				"OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
-				trace.IP, want))
+		trace, terr := subout.FetchTraceViaIP(mixedPort, nativeEgressConfirmTry)
+		if terr == nil && trace.IP != "" {
+			if trace.Warp == "on" {
+				// 数据确实在流动，但出去的是前置 WARP —— 这不是「通」，是回退。
+				return fmt.Errorf("trace 报 warp=on（流量走了前置 WARP，中继没在转发）")
+			}
+			if want != "" && trace.IP != want {
+				report(fmt.Sprintf(
+					"OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
+					trace.IP, want))
+			}
+			if attempt > 1 {
+				report(fmt.Sprintf("OpenVPN 出口：数据面复核对上了（第 %d 次探测）", attempt))
+			}
+			return nil
 		}
-		return nil
+		lastErr = terr
+		if !time.Now().Before(deadline) {
+			break
+		}
+		report(fmt.Sprintf("OpenVPN 出口：链路还在重置（第 %d 次探测：%v），继续等",
+			attempt, terr))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(nativeEgressConfirmGap):
+		}
 	}
 	// 兜底：字面 IP 的 trace 也可能被中继拦（有的只放行特定端口/域名）。
-	// 这一步要 DNS，慢且脆，只在前一条失败时才走。
+	// 这一步要 DNS，慢且脆，只在窗口用尽时才走一次。
 	info, err := subout.FetchEgressInfo(mixedPort, 8*time.Second)
 	if err != nil || info.IP == "" {
 		if err == nil {
 			err = fmt.Errorf("出口信息为空")
 		}
-		if terr != nil {
-			err = fmt.Errorf("trace(IP) %v；%w", terr, err)
+		if lastErr != nil {
+			err = fmt.Errorf("trace(IP) %v；%w", lastErr, err)
 		}
 		return err
 	}
