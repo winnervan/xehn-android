@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        gomobile 产出的 engine.aar 声明 minSdkVersion 24（-androidapi 24），而我们
+        把本工程降到 23 只为让 AGP 生成 v1（JAR）签名块 —— 见 app/build.gradle.kts
+        里 minSdk 的注释（用户 2026-12-11 的「安装包没有签名文件」）。
+        真实设备是 Android 15，运行时不会走到 <24；这里只是放行 manifest 合并。
+    -->
+    <uses-sdk tools:overrideLibrary="go.engine.gojni" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
