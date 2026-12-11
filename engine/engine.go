@@ -1108,12 +1108,37 @@ func (e *Engine) MarkSubExitConnected(country string) {
 	e.refreshSubExitInfo()
 }
 
+// egressProbePort 返回「查出口信息应该经哪个本地代理」。
+//
+// 原生 OpenVPN 出口：用 warp 后端记下的 mixed-port（请求经隧道出去）。
+// 其它模式：0 —— 这时系统路由本身已把流量送进 tun，直连也等于经隧道。
+func (e *Engine) egressProbePort() int {
+	if wb := e.warpBackendOf(); wb != nil {
+		if p := wb.nativeEgressMixedPort(); p > 0 {
+			return p
+		}
+	}
+	return 0
+}
+
 // fetchExitMeta 补出口信息：运营商 / 线路类型 / 边缘节点，以及**缺失的 IP**。
 // proxyPort 为 0 时走系统栈（fd 模式下系统栈就是当前隧道）。
 //
 // 普通连接（WARP / Psiphon / OpenVPN）的自己已经有 ExitIP，但没人查过机房还是
 // 家宽、运营商是谁 —— 用户要的那行「机房 · 商网」信息因此一直空着。
 func (e *Engine) fetchExitMeta(proxyPort int) {
+	// 兜底护栏：原生 OpenVPN 出口却拿不到隧道内代理端口时，宁可**不写**出口信息，
+	// 也不要直连查回来一个「用户自己的 IP」冒充出口（0.2.149）。
+	//
+	// 真机证据：连着 jp-138.64.83.11，界面显示 `出口 116.18.91.65 (CN) Chinanet`，
+	// 而隧道实测 1.9 MB/s —— 那条 CN 地址就是本机宽带，全部来自这次直连查询。
+	if proxyPort <= 0 {
+		if snap := e.sess.snapshot(); snap.Egress == "openvpn" {
+			e.sess.logf("[engine] 出口信息跳过：拿不到隧道内代理端口，" +
+				"直连查回来的是本机 IP，不能当出口")
+			return
+		}
+	}
 	info, err := subout.FetchEgressInfo(proxyPort, 8*time.Second)
 	if err != nil {
 		e.sess.logf("[engine] 出口附加信息查询失败（不影响连接）：%v", err)
@@ -2154,7 +2179,14 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		} else {
 			e.sess.logf("[engine] 已连接，出口 %s (%s)", res.ExitIP, res.Country)
 		}
-		go e.fetchExitMeta(0)
+		// **必须经隧道查**（0.2.149）。
+		//
+		// 这里原来是 fetchExitMeta(0)：proxyPort=0 → http.Transport 不带代理 →
+		// 请求从本机直连出去 → 查到的是**用户自己的公网 IP**。于是每条 OpenVPN
+		// 连接都被写成「出口 116.18.91.65 (CN) Chinanet」，看起来像回退到直连，
+		// 实际隧道是好的（真机 2026-12-11 18:2x：jp-138.64.83.11，实测 1.9 MB/s）。
+		// 原生出口模式下真正的出口在 mixed-port 上。
+		go e.fetchExitMeta(e.egressProbePort())
 		// [selfcheck]：连上之后量两条路（上游 / 系统隧道）并给出结论，见 selfcheck.go。
 		//
 		// 取代了原来的「每进程一次」诊断：那个只报数字，判断还得我人去读日志做。

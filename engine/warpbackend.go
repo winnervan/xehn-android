@@ -1413,6 +1413,22 @@ const defaultHandshakeTimeout = 3 * time.Second
 // 所以把「通过出口验证」这件事落盘：不管速度达不达标，能过数据就是能过数据。
 // 下一轮直接把这一批排到候选最前面，省掉整池扫描；它们真失效了，后面的池子照试。
 
+// nativeEgressMixedPort 返回当前原生出口所用的 mixed-port（0 = 没有）。
+//
+// 用途：查「出口 IP / 运营商」必须**经隧道**发请求。以前 engine 里写的是
+// fetchExitMeta(0)，也就是不经代理直连 —— 于是查回来的永远是**本机真实 IP**：
+// 真机 2026-12-11 18:2x 连着 jp-138.64.83.11，界面却显示
+// `出口 IP 已补全：116.18.91.65 (CN) · Chinanet GD`，看起来像「回退到直连」，
+// 实际上是测量口径错了（隧道是好的，2 MB/s）。
+func (b *warpBackend) nativeEgressMixedPort() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.subPorts == nil {
+		return 0
+	}
+	return b.subPorts.mixed
+}
+
 // egressLeak 返回出口校验结果（空 = 正常）。
 func (b *warpBackend) egressLeak() string {
 	b.mu.Lock()
