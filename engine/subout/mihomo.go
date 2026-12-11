@@ -96,7 +96,9 @@ func Start(yamlText string) error {
 			}
 			caller = fmt.Sprintf("%s:%d", file, line)
 		}
-		log.Warnf("[内核] 已在运行，本次 Start 会整份替换配置（已建立的出口链路会被关闭）：%s", caller)
+		// mihomo 的 log 包只有 Infoln/Warnln/...（没有 Warnf），它们的 format 形参
+		// 其实是 Printf 风格，多传参数没问题。
+		log.Warnln("[内核] 已在运行，本次 Start 会整份替换配置（已建立的出口链路会被关闭）：%s", caller)
 	}
 	// **必须用 hub.ApplyConfig，不能用 executor.ApplyConfig**（2026-11-21 真机根因）：
 	// executor 的版本注释写明 "dispatch configure to all parts **without
