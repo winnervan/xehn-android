@@ -59,7 +59,15 @@ type openvpnWatch struct {
 
 	mu     sync.Mutex
 	byName map[string]string // 出口名（openvpn-exit~N）→ VPN Gate 节点 ID
-	dead   map[string]bool   // 已经记过的出口名（同一条只记一次，避免刷屏）
+	// dead 只记**真正落下失败记忆**的出口名（同一条只记一次，避免刷屏与重复计数）。
+	dead map[string]bool
+	// reported 只记「对不上节点、已经报过一行」的出口名。
+	//
+	// 必须与 dead 分开（0.2.160 的 CI 用例抓到的 bug）：以前两者共用一个 map，
+	// 于是 bind 之前到的那行死亡日志会把名字写进去，等 bind 之后同一条出口再死
+	// 就被当成「重复」直接跳过了 —— 失败记忆永远落不下去，映射建立那一刻的
+	// 第一次死亡恰好是最该记的那次。
+	reported map[string]bool
 }
 
 func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatch {
@@ -70,10 +78,11 @@ func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatc
 		mark = func(string) {}
 	}
 	return &openvpnWatch{
-		report: report,
-		mark:   mark,
-		byName: make(map[string]string, 3),
-		dead:   make(map[string]bool, 3),
+		report:   report,
+		mark:     mark,
+		byName:   make(map[string]string, 3),
+		dead:     make(map[string]bool, 3),
+		reported: make(map[string]bool, 3),
 	}
 }
 
@@ -110,15 +119,21 @@ func (w *openvpnWatch) observe(line string) {
 		w.mu.Unlock()
 		return
 	}
-	w.dead[name] = true
 	nodeID := w.byName[name]
-	w.mu.Unlock()
-
 	if nodeID == "" {
-		// 还没 bind（或者这条出口不归我们管）：只报，不记节点。
-		w.report(fmt.Sprintf("[出口] 内核自报出口 %s 已停止收包（还没对上节点，不记失败）", name))
+		// 还没 bind（或者这条出口不归我们管）：只报一次，**不写 dead** ——
+		// 等映射建立之后同一条出口再死，必须还能落下失败记忆。
+		first := !w.reported[name]
+		w.reported[name] = true
+		w.mu.Unlock()
+		if first {
+			w.report(fmt.Sprintf("[出口] 内核自报出口 %s 已停止收包（还没对上节点，先不记）", name))
+		}
 		return
 	}
+	w.dead[name] = true
+	w.mu.Unlock()
+
 	w.report(fmt.Sprintf("[出口] 内核自报出口 %s（节点 %s）已停止收包：%v 内不再选它",
 		name, nodeID, openvpnFailTTL))
 	w.mark(nodeID)
