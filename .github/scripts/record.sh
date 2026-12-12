@@ -40,9 +40,17 @@ for f in "$@"; do
 done
 
 # 一行状态，给手机侧快速判定用。
-printf '{"run":"%s","state":"%s","ref":"%s","sha":"%s","at":"%s"}\n' \
-  "$GITHUB_RUN_ID" "$state" "${GITHUB_REF_NAME:-?}" "$GITHUB_SHA" "$(date -u +%FT%TZ)" \
-  > "$tmp/runs/${GITHUB_RUN_ID}.json"
+#
+# RECORD_NO_STATE=1 表示「这个 job 只回写日志，不参与状态判定」（0.2.159 的前置
+# 复现台就是这种）：同一个 run 里 engine / apk 都会写同一个 <run>.json，后来者
+# 覆盖前者，多一个写者就会把「最终成功/失败」写成中间状态。
+if [ "${RECORD_NO_STATE:-0}" = "1" ]; then
+  echo "RECORD_NO_STATE=1：只回写日志，不写状态"
+else
+  printf '{"run":"%s","state":"%s","ref":"%s","sha":"%s","at":"%s"}\n' \
+    "$GITHUB_RUN_ID" "$state" "${GITHUB_REF_NAME:-?}" "$GITHUB_SHA" "$(date -u +%FT%TZ)" \
+    > "$tmp/runs/${GITHUB_RUN_ID}.json"
+fi
 
 # 只留最近 40 次运行：一个 run 会写 1 个 json + 2-4 个 log，
 # 不修剪的话这个分支会随推送次数线性膨胀，手机 fetch 也变慢。

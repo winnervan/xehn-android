@@ -83,7 +83,7 @@ jobs:
           # 两个包：根包的 [selfcheck]/探测分类，warp 包的节点分类（家宽判定）。
           # 0.2.151 起把 0.2.150 新增的探针目标/trace 解析用例也纳入硬门禁 ——
           # 它们之前只被 vet 类型检查过，没有真的执行（`-run` 不匹配就等于没跑）。
-          go test -run 'TestSelfcheck|TestClassifyProbeError|TestEgressProbeURL*|TestEgressProbeVerify*|TestWarpBaseNoDataPlane*|TestFrontProbeBudget*' -count=1 -v . 2>&1 | tee ../selftest.log
+          go test -run 'TestSelfcheck|TestClassifyProbeError|TestEgressProbeURL*|TestEgressProbeVerify*|TestWarpBaseNoDataPlane*|TestFrontProbeBudget*|TestFrontFlapDetector|TestFrontWatchSummary' -count=1 -v . 2>&1 | tee ../selftest.log
           go test -run 'TestHeuristicClass|TestResidentialASN|TestBuildWARPBaseParams*' -count=1 -v ./warp 2>&1 | tee -a ../selftest.log
           go test -run 'TestAWGOption|TestParseTrace*|TestTraceURLByIP*|TestWarpBaseKeepalive*|TestConfigFingerprint*|TestSkipIdenticalReload|TestProtectWindow*|TestProtectBlocksReload*' -count=1 -v ./subout 2>&1 | tee -a ../selftest.log
 
@@ -125,6 +125,45 @@ jobs:
         run: |
           case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
           bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log
+
+  # 前置 WARP 出站的实网复现台（0.2.159）。
+  #
+  # 真机上「前置握手成功 → 每 15 秒重握手 → 三个中继 32s 全 Timeout」这条故障，
+  # 每验证一次要一轮 CI + 用户装包 + 手工复现（0.2.150–0.2.158 已经这么烧了九轮）。
+  # 而坏的那一段恰好**不需要手机也不需要系统 tun**：它就是 mihomo 里 `warp-base`
+  # 那条 wireguard 出站。所以单独拎出来在 CI 里跑变体（MTU / keepalive / i1 /
+  # 同一把钥匙复跑），结果写进 ci-status 的 runs/<run>-frontlive.log 直接看。
+  #
+  # 不阻塞发布：continue-on-error，APK 该出照出；也不写状态（RECORD_NO_STATE=1），
+  # 免得把 engine/apk 已写好的 <run>.json 覆盖成中间态。
+  frontlive:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: 跑前置复现台
+        env:
+          XEHN_LIVE_FRONT: "1"
+        run: |
+          set -o pipefail
+          cd engine
+          go test -run TestLiveFrontFlap -count=1 -v -timeout 15m ./subout 2>&1 | tee ../frontlive.log
+
+      - name: 回写日志（不参与状态）
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECORD_NO_STATE: "1"
+        run: bash .github/scripts/record.sh frontlive frontlive.log
 
   apk:
     needs: engine

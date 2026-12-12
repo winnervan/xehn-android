@@ -4,9 +4,40 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// protectOK / protectFail 统计「创建 socket 那一刻把它排除出 VPN」这件事的成败。
+//
+// 为什么必须数（0.2.159）：VpnService.protect 返回 false 时以前是**彻底静默**的。
+// 而它的失败形态特别隐蔽 —— socket 照样能连、能握手、能跑几秒（那时系统 tun 还没
+// 把这条流抓走），等你发现时看到的是「握手成功、之后一个字节都收不到」。真机上
+// 前置 wireguard 那种「keepalive 有去无回、每 15 秒重握手」正是这一类的典型外观，
+// 所以这两个计数是排除/确认「自环进 tun」的唯一硬证据。
+var (
+	protectOK   atomic.Uint64
+	protectFail atomic.Uint64
+	protectWhy  atomic.Value // string：第一次失败时的地址，便于定位是哪条出站
+)
+
+// ProtectStats 返回（已排除出 VPN 的 socket 数，排除失败的 socket 数，首次失败地址）。
+func ProtectStats() (ok, fail uint64, why string) {
+	s, _ := protectWhy.Load().(string)
+	return protectOK.Load(), protectFail.Load(), s
+}
+
+// noteProtect 记一次保护结果；失败时把地址留一份（只留第一次，够定位就行）。
+func noteProtect(protected bool, address string) {
+	if protected {
+		protectOK.Add(1)
+		return
+	}
+	if n := protectFail.Add(1); n == 1 && address != "" {
+		protectWhy.Store(address)
+	}
+}
 
 func shouldProtectAddress(address string) bool {
 	if address != "" {
@@ -26,7 +57,7 @@ func ProtectControl(_, address string, c syscall.RawConn) error {
 	if !shouldProtectAddress(address) {
 		return nil
 	}
-	return protectControl(c)
+	return protectControl(c, address)
 }
 
 func protectControlFn(network, address string, c syscall.RawConn) error {

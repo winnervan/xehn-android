@@ -206,6 +206,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	// 必须在这里，而不是在 Start 里 —— 保护期要挡的正是「不是从连接入口进来的」
 	// 那些整份替换。
 	subout.NewAttempt()
+	// 前置旁证：内核自报的重握手 + 主动心跳（见 front_watch.go）。
+	// 只读，不参与决策；失败轮结束后会打一行小结。
+	fw := newFrontWatch(report)
 	if userSocksListen != "" && userSocksListen != bridgeListen {
 		report(fmt.Sprintf("本地代理监听 %s 在 WARP 前置就绪后另开（前置桥用 %s）",
 			userSocksListen, bridgeListen))
@@ -270,7 +273,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		baseEndpoint = baseSess.Endpoint
 		b.rememberEndpoint(req.Proto, baseEndpoint)
 
-		subout.SetLogf(func(s string) { report(s) })
+		subout.SetLogf(func(s string) {
+			fw.observe(s)
+			report(s)
+		})
 
 		// wg / awg 前置优先移交给 mihomo 内核原生 wireguard 出站（WARPBase）：
 		// 1. 预先关闭 netstack 的 baseSess，确保 Cloudflare 同一把私钥绝不同时存在两条会话互踢；
@@ -308,7 +314,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
 		warp.SetOpenVPNLocalAddr("198.18.0.1")
 		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(
-			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, report)
+			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, report)
+		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
 			break
@@ -399,7 +406,7 @@ func (b *warpBackend) connectNativeWARPOpenVPN(
 func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	ctx context.Context, spec *subout.EgressSpec, cands *nativeEgressCandidates,
 	tunFD int, iface, bridgeAddr string, warpBase *subout.WARPBase,
-	mtu int, report func(string),
+	mtu int, fw *frontWatch, report func(string),
 ) (apiPort, mixedPort int, err error) {
 	apiPort = freeLoopbackPort()
 	mixedPort = freeLoopbackPort()
@@ -513,6 +520,17 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if !waitController(apiPort, 5*time.Second) {
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
 	}
+	// 出站 socket 的「排除出系统 VPN」成败（0.2.159）。累计值：失败 > 0 就说明
+	// VpnService.protect 在我们手里是失效的，那时「握手成功但收不到回包」几乎
+	// 只剩这一种解释。放在验数据面**之前**打，才能和后面的探测结果对得上。
+	if ok, fail, why := warp.ProtectStats(); ok+fail > 0 {
+		if fail > 0 {
+			report(fmt.Sprintf("[protect] 出站 socket 排除出 VPN：成功 %d，失败 %d（首次失败 %s）",
+				ok, fail, why))
+		} else {
+			report(fmt.Sprintf("[protect] 出站 socket 排除出 VPN：成功 %d，失败 0", ok))
+		}
+	}
 	// **交接之后先验一次前置的数据面**（0.2.157）。
 	//
 	// 不验的代价是真机实测出来的：前置「握手成功但不转发」时，三个中继会各自
@@ -523,6 +541,9 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 		if perr := probeWarpBaseDataPlane(apiPort, report); perr != nil {
 			return apiPort, mixedPort, perr
 		}
+		// 交接验过之后开始心跳：出口预热这 32 秒里前置到底还活着没有，
+		// 是这一轮日志最需要回答的问题。
+		fw.startHeartbeat(ctx, apiPort)
 	}
 	if verr := b.verifyNativeOpenVPNEgress(ctx, apiPort, mixedPort, cands, report); verr != nil {
 		return apiPort, mixedPort, verr

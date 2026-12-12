@@ -10,13 +10,17 @@ import "syscall"
 // difference between working and not: an unprotected socket's first packet is
 // already routed back into our own tun, so the handshake goes nowhere and the
 // failure is invisible from the UI.
-func protectControl(c syscall.RawConn) error {
+//
+// 0.2.159：把 p.Protect 的返回值也记下来（noteProtect）。以前它被直接丢弃，
+// 于是「保护失败」和「保护成功」在日志里长得一模一样 —— 而这两种情况的故障
+// 外观都是「握手成功但收不到任何回包」。
+func protectControl(c syscall.RawConn, address string) error {
 	p := currentProtector()
 	if p == nil {
 		return nil
 	}
 	return c.Control(func(fd uintptr) {
-		p.Protect(int(fd))
+		noteProtect(p.Protect(int(fd)), address)
 	})
 }
 

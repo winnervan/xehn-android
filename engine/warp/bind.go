@@ -86,7 +86,7 @@ func (b *deviceBind) listenSocket(network, addr string) (*net.UDPConn, error) {
 				return err
 			}
 		}
-		return protectControl(c)
+		return protectControl(c, address)
 	}
 	pc, err := lc.ListenPacket(context.Background(), network, addr)
 	if err != nil {

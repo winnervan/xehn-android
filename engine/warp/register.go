@@ -263,7 +263,7 @@ func regTransport(proxy *url.URL) *http.Transport {
 	// too, even though the tunnel does not exist yet - VpnService routes
 	// everything the moment it is established, including these.
 	d.Control = func(network, address string, c syscall.RawConn) error {
-		if err := protectControl(c); err != nil {
+		if err := protectControl(c, address); err != nil {
 			return err
 		}
 		if scanInterface != "" {
