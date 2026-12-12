@@ -209,6 +209,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	// 前置旁证：内核自报的重握手 + 主动心跳（见 front_watch.go）。
 	// 只读，不参与决策；失败轮结束后会打一行小结。
 	fw := newFrontWatch(report)
+	// 中继死因（0.2.160）：内核自报某条出口 ping-restart 超时 = 它已经不转发，
+	// 立刻记进失败记忆，下一轮排序不再选它（见 openvpn_watch.go）。
+	ow := newOpenVPNWatch(report, b.markOpenVPNFailed)
 	if userSocksListen != "" && userSocksListen != bridgeListen {
 		report(fmt.Sprintf("本地代理监听 %s 在 WARP 前置就绪后另开（前置桥用 %s）",
 			userSocksListen, bridgeListen))
@@ -222,6 +225,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		return Result{}, err
 	}
 	spec := cands.Spec
+	// 候选渲染完成：现在才知道 openvpn-exit~1/2 分别是哪个节点。
+	ow.bind(cands)
 	// 中继候选在重试之间不变：换来换去只换**前置端点**。
 	//
 	// 见 errWarpBaseNoDataPlane / frontHandoffTries：交接之后前置可能「握手成功但
@@ -275,6 +280,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 
 		subout.SetLogf(func(s string) {
 			fw.observe(s)
+			ow.observe(s)
 			report(s)
 		})
 

@@ -40,10 +40,17 @@ import (
 )
 
 const (
-	// nativeOpenVPNWarmupWindow 是一个节点拿到多久去完成握手。
-	// = handshake-timeout + 2s 余量，与电脑版 openvpnWarmupWindow 同一口径：
-	// 出站自己在 handshake-timeout 之后就放弃了，等更久只是延迟换下一个。
-	nativeOpenVPNWarmupWindow = time.Duration(nativeOpenVPNHandshakeTimeout+2) * time.Second
+	// nativeOpenVPNWarmupWindow 是一个节点拿到多久去完成握手 + 转发第一个字节。
+	//
+	// 0.2.160：32s → 20s。依据是真机五轮日志（2026-12-12 12:0x）里的**成功**轮次：
+	// 从开始连接到「中继预热通过」最慢 15.7s，中继自己那一段通常 <10s；而所有
+	// 「32s 内没能开始转发」的中继，后来换掉之后**再也没通过过**（KR家宽59 两个中继
+	// 两次尝试都 32s 全灭）。也就是说 32s 里多出来的那 12 秒没有救活过任何一条中继，
+	// 只是让用户在失败轮多等 12 秒、并且把「换下一个节点」推迟 12 秒。
+	//
+	// 并行预热（0.2.137）之后，窗口就是整轮的**总等待上限**（候选同时跑），所以
+	// 缩窗直接省在用户身上：失败轮 39.5s → ≈27s。
+	nativeOpenVPNWarmupWindow = 20 * time.Second
 
 	// nativeOpenVPNWarmupReqTimeout 是单次预热请求的上限。
 	//
@@ -530,6 +537,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 				lastErr = derr
 				report(fmt.Sprintf("OpenVPN 出口：中继 %s 握手成功但数据不通（%v），继续等其它候选",
 					r.node, derr))
+				// **握手成功但不转发也必须记住**（0.2.160）。以前这里只 report：
+				// 真机第 2 轮两个 KR 中继就是这么各烧满预热窗口的，可下一轮排序
+				// 又把它们排回前面，用户再等 32 秒。
+				b.markOpenVPNFailed(r.node)
 				continue
 			}
 			wcancel() // 其余候选的预热没必要继续跑
