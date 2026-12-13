@@ -194,7 +194,7 @@ object VpnLog {
         // 注意：内核自己的日志会被包一层 `[mihomo] `（subout 的 log pump 统一加前缀），
         // 所以这里必须用 contains 而不是 startsWith —— 否则「免限流」根本命中不了，
         // 等于什么都没改。
-        line.contains("[内核]") || line.startsWith("[selfcheck]")
+        line.contains("[内核]") || line.startsWith("[selfcheck]") || line.contains("[出口]")
 
     private fun appendInternal(ctx: Context, line: String, urgent: Boolean) {
         // 诊断行与崩溃标记同级：免限流、免明细过滤（见 mustKeep）。
