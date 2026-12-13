@@ -21,43 +21,50 @@ import (
 // 都没产生。谁要是把这一档改回「一律等满 3 次」，这条用例立刻红。
 func TestFrontProbeEarlyVerdict(t *testing.T) {
 	cases := []struct {
-		name        string
-		flaps       int
-		heartbeatOK bool
-		want        frontProbeVerdict
-		why         string
+		name  string
+		flaps int
+		state frontProbeState
+		want  frontProbeVerdict
+		why   string
 	}{
 		{
-			name:        "内核已重握手",
-			flaps:       1,
-			heartbeatOK: true, // 心跳此刻居然还通，但会话已经断过
-			want:        frontProbeDeadFlaps,
-			why:         "会话断过就要判死：历史上这类会话自愈要 ~30s，等不起",
+			name:  "内核已重握手",
+			flaps: 1,
+			state: frontProbeOK, // 心跳此刻居然还通，但会话已经断过
+			want:  frontProbeDeadFlaps,
+			why:   "会话断过就要判死：历史上这类会话自愈要 ~30s，等不起",
 		},
 		{
-			name:        "内核重握手且心跳也不通",
-			flaps:       2,
-			heartbeatOK: false,
-			want:        frontProbeDeadFlaps,
-			why:         "flaps 档优先：它给的原因更具体（会话断），不要退化成泛泛的「链路抖」",
+			name:  "内核重握手且心跳也不通",
+			flaps: 2,
+			state: frontProbeDead,
+			want:  frontProbeDeadFlaps,
+			why:   "flaps 档优先：它给的原因更具体（会话断），不要退化成泛泛的「链路抖」",
 		},
 		{
-			name:        "内核没自报但心跳挂了",
-			flaps:       0,
-			heartbeatOK: false,
-			want:        frontProbeDeadHeartbeat,
-			why:         "整条链路在抖，再探测两次同样没有信息量",
+			name:  "内核没自报但心跳挂了",
+			flaps: 0,
+			state: frontProbeDead,
+			want:  frontProbeDeadHeartbeat,
+			why:   "整条链路在抖，再探测两次同样没有信息量",
 		},
 		{
-			name:        "内核没自报、心跳还通",
-			flaps:       0,
-			heartbeatOK: true,
-			want:        frontProbeKeepWaiting,
-			why:         "内核出站可能只是还没接管：这种情况是可能自己好的，必须给它剩下的探测",
+			name:  "内核没自报、心跳还通",
+			flaps: 0,
+			state: frontProbeOK,
+			want:  frontProbeKeepWaiting,
+			why:   "内核出站可能只是还没接管：这种情况是可能自己好的，必须给它剩下的探测",
+		},
+		{
+			name:  "心跳问不出来（控制器不可达）",
+			flaps: 0,
+			state: frontProbeUnknown,
+			want:  frontProbeKeepWaiting,
+			why:   "0.2.176 真机：端口换成 42059 而心跳还在敲 41667（connection refused）被读成「链路抖」，白等 59.7s",
 		},
 	}
 	for _, c := range cases {
-		if got := frontProbeVerdictOf(c.flaps, c.heartbeatOK); got != c.want {
+		if got := frontProbeVerdictOf(c.flaps, c.state); got != c.want {
 			t.Errorf("%s：判成 %v，应为 %v —— %s", c.name, got, c.want, c.why)
 		}
 	}

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/xhwarp/android-engine/warp"
@@ -186,6 +187,20 @@ func (e *Engine) logDNSDiagnosis() {
 			e.sess.logf("[selfcheck] DNS 自诊内部错误（已拦住）：%v", r)
 		}
 	}()
+	// **先确认链路还活着**（0.2.177）。真机 0.2.176 的原文：
+	//
+	//	[tunnel] [mihomo] Closing outdated proxy [openvpn-exit] / Device closed …
+	//	[selfcheck] DNS 自诊 查询 speed.cloudflare.com：198.18.0.2:53→无应答（超时） · … · 宿主栈→超时
+	//	[selfcheck] DNS 自诊判读：hijack 没接住 tun 网内 DNS（198.18.0.2:53 无应答）…
+	//
+	// 那一刻用户刚点了断开、mihomo 已经关了 —— 三条查询当然全超时。于是判读
+	// 把一个**已经不存在的前提**写成了结论，比不判更坏：下一版会去改 hijack。
+	// 字面 IP 不吃 DNS，先用它问一句「隧道还在不在」。
+	if !hostStackReachableInTunnel(selfcheckLivenessAddr, selfcheckLivenessTimeout) {
+		e.sess.logf("[selfcheck] DNS 自诊跳过：%s（字面 IP，不吃 DNS）此刻都不通，链路已停或没在转发 —— "+
+			"这时任何 DNS 查询都会超时，不能当 hijack 的结论", selfcheckLivenessAddr)
+		return
+	}
 	servers := []string{"198.18.0.2:53", "1.1.1.1:53", "8.8.8.8:53"}
 	probes := warp.ProbeDNSServers(context.Background(), servers,
 		warp.DNSProbeName, 2500*time.Millisecond)
@@ -195,6 +210,28 @@ func (e *Engine) logDNSDiagnosis() {
 		warp.FormatDNSDiagnosis(probes, warp.DNSProbeName, hostIPs, hostWhy))
 	e.sess.logf("[selfcheck] DNS 自诊判读：%s",
 		warp.DNSDiagnosisVerdict(probes, hostIPs, hostWhy))
+}
+
+// selfcheckLivenessAddr / selfcheckLivenessTimeout 是 DNS 自诊的前置问句（0.2.177）。
+//
+// 用字面 IP（1.1.1.1:443，真机日志里一行接一行全通的那个）而不是域名：
+// 要问的是「隧道还在不在」，问域名等于把要诊断的东西当成前提。
+const (
+	selfcheckLivenessAddr    = "1.1.1.1:443"
+	selfcheckLivenessTimeout = 2500 * time.Millisecond
+)
+
+// hostStackReachableInTunnel 用宿主栈（不 protect）拨一次字面 IP，判断隧道是否还在转发。
+//
+// 只建连不读字节：TCP 三次握手回来就说明「本进程 → 系统 tun → 内核 → 出口」
+// 这条路此刻是通的，够用来决定「要不要下 DNS 的结论」。
+func hostStackReachableInTunnel(addr string, timeout time.Duration) bool {
+	c, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着，且端点没换。

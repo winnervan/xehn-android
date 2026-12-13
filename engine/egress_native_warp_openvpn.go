@@ -197,11 +197,17 @@ const (
 //
 // 也就是说 flaps>0 这一档在真机上先命中；心跳那档兜的是「内核还没自报、
 // 但链路已经整体不通」的情况。
-func frontProbeVerdictOf(flaps int, heartbeatOK bool) frontProbeVerdict {
+func frontProbeVerdictOf(flaps int, state frontProbeState) frontProbeVerdict {
 	if flaps > 0 {
 		return frontProbeDeadFlaps
 	}
-	if !heartbeatOK {
+	// **只有「问到了、前置没让字节过去」才算死**（0.2.177）。
+	//
+	// 0.2.176 真机：换端点后新内核起在 42059，心跳却还在敲旧端口 41667 →
+	// `connect: connection refused` → 被这一档读成「整条链路在抖」→ 早判 →
+	// 连接在第 1 次探测就放弃，白等 59.7 秒。控制器取不到时我们什么都没测到，
+	// 不能拿它当证据，只能继续等剩下两次探测。
+	if state == frontProbeDead {
 		return frontProbeDeadHeartbeat
 	}
 	return frontProbeKeepWaiting
@@ -250,8 +256,11 @@ func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, report func(string)) er
 		// 只是内核出站还没接管），那它是可能自己好的：照旧等第 2、3 次。
 		if i == 1 && fw != nil {
 			flaps := fw.flapsNow()
-			heartbeatOK := flaps == 0 && fw.probeNow(apiPort)
-			switch frontProbeVerdictOf(flaps, heartbeatOK) {
+			state := frontProbeUnknown
+			if flaps == 0 {
+				state = fw.probeNow(apiPort)
+			}
+			switch frontProbeVerdictOf(flaps, state) {
 			case frontProbeDeadFlaps:
 				return fmt.Errorf(
 					"%w：第 1 次探测超时，内核已自报前置重握手 %d 次（会话已断，不再等剩余 %d 次）：%s",
@@ -652,6 +661,9 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	b.mu.Lock()
 	b.subPorts = &subPorts{api: apiPort, mixed: mixedPort, group: "订阅出口"}
 	b.mu.Unlock()
+	// 心跳与交接探测都按**当前**端口发请求（0.2.177）：每建一颗内核就更新一次，
+	// 否则上一个实例的端口会一直被敲（真机 0.2.176 的 59.7s 假失败就是这个）。
+	fw.setAPIPort(apiPort)
 	if !waitController(apiPort, 5*time.Second) {
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
 	}

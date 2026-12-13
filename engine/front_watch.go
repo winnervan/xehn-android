@@ -117,6 +117,31 @@ type frontWatch struct {
 	// 只回调一次：再回调也做同样的事（摘掉同一个端点），没有信息量。
 	onFlood    func(flaps int)
 	floodFired bool
+
+	// portOK / portFail 记「控制器本身取不到」的次数（0.2.177）。
+	//
+	// 单独计数、**不计入 ok/fail/streak**：控制器连不上是「问题问不出来」，
+	// 不是「前置答不上来」。把两者混在一起，0.2.163 的早判就会拿一条
+	// `connection refused` 当成「整条链路在抖」。
+	portOK   int
+	portFail int
+
+	// apiPort 是**当前**这颗 mihomo 内核的 REST 端口（0.2.177）。
+	//
+	// 真机 0.2.176 的原文（这就是这一版要修的东西）：
+	//
+	//	[tunnel] [mihomo] RESTful API listening at: 127.0.0.1:42059     ← 换端点后新内核
+	//	[tunnel] [front] 前置心跳 5 失败：控制器请求失败: Get "http://127.0.0.1:41667/…
+	//	                 connect: connection refused（连续 1 次）
+	//	[tunnel] 前置交接后数据面未通（第 1/3 次）：Timeout
+	//	[tunnel] [front] 前置心跳 6 失败：Timeout（连续 2 次）
+	//	[engine] 连接失败: 前置交接后数据面不通：第 1 次探测超时且前置心跳也不通
+	//	[diag]   连接结束（成功=false） … 耗时=59.7s
+	//
+	// 41667 是**上一个**内核实例的端口：换端点重来会重建 mihomo，端口每次都不一样，
+	// 而心跳 goroutine 是建内核时带着端口起来的，没人去更新它 —— 于是它一直敲
+	// 一个已经关掉的端口，把「前置坏」写进结论。
+	apiPort int
 }
 
 func newFrontWatch(report func(string)) *frontWatch {
@@ -160,7 +185,34 @@ func (w *frontWatch) setFloodHook(fn func(flaps int)) {
 	w.onFlood = fn
 }
 
+// setAPIPort 记下当前内核的 REST 端口（0.2.177）。
+//
+// 每建一颗新内核都要调：端口是内核起的、每次都不一样，而心跳与交接探测都按
+// 「当前端口」发请求。不更新就等于拿上一个内核的端口问这一个内核的事。
+func (w *frontWatch) setAPIPort(port int) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.apiPort = port
+	w.mu.Unlock()
+}
+
+// currentAPIPort 取当前内核的 REST 端口（没设置过返回 0）。
+func (w *frontWatch) currentAPIPort() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.apiPort
+}
+
 // startHeartbeat 起一个 10 秒一拍、最多 120 秒的心跳，返回前不阻塞。
+//
+// 端口每拍**重新读一次**（0.2.177）：内核实例换掉之后，起内核时那一个端口就作废了。
+// 读到别的端口说明这颗内核已经不是本 goroutine 服务的那颗 —— 直接退场，把位置让给
+// 新实例起来的那个心跳，别在这里刷「connection refused」。
 //
 // 用连接自己的 ctx：用户点断开、看门狗重连都会把它取消，心跳跟着停。
 func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
@@ -180,8 +232,16 @@ func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
 			if time.Now().After(deadline) {
 				return
 			}
+			port := w.currentAPIPort()
+			if port <= 0 {
+				return
+			}
+			if port != apiPort {
+				// 内核换了一颗：本 goroutine 服务的端口已经不存在。
+				return
+			}
 			msg, ms, err := subout.ProbeProxyDelay(
-				apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
+				port, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
 			w.note(ms, msg, err)
 		}
 	}()
@@ -235,22 +295,88 @@ func (w *frontWatch) flapsNow() int {
 	return w.flaps
 }
 
-// probeNow 立刻打一次心跳，返回「前置此刻能不能转发字节」（0.2.163）。
+// frontProbeState 是「这一次心跳问出了什么」的三态（0.2.177）。
+//
+// 三态而不是 bool：`unknown`（控制器本身取不到）**不许**被读成「前置不通」。
+// 0.2.176 真机就是这样被读错的 —— 见 frontWatch.apiPort 的注释。
+type frontProbeState int
+
+const (
+	frontProbeUnknown frontProbeState = iota // 问不出来：控制器不可达 / 端口已换
+	frontProbeOK                             // 前置此刻能过字节
+	frontProbeDead                           // 问得到，但前置没让字节过去
+)
+
+// frontControllerDown 判断这次失败是不是「控制器本人都没接上」。
+//
+// 逐字对照真机 0.2.176 那一行：
+//
+//	前置心跳 5 失败：控制器请求失败: Get "http://127.0.0.1:41667/proxies/warp-base/delay…
+//	                 dial tcp 127.0.0.1:41667: connect: connection refused
+//
+// 命中这些词就说明「问题没问出去」，与前置好坏无关。
+func frontControllerDown(msg string, err error) bool {
+	for _, m := range []string{
+		"控制器请求失败",
+		"connection refused",
+		"Server closed",
+		"use of closed network connection",
+		"connect: network is unreachable",
+	} {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	if err != nil {
+		for _, m := range []string{"connection refused", "Server closed",
+			"use of closed network connection"} {
+			if strings.Contains(err.Error(), m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// probeNow 立刻打一次心跳，返回「前置此刻能不能转发字节」（0.2.163 / 0.2.177）。
 //
 // 与后台心跳的分工：后台那个每 10 秒一拍、结果只进日志；这个由交接探测在
 // 第 1 次超时之后主动调用，用来判定「到底是整条链路抖，还是内核出站这条腿坏」。
 //
 // 结果照样进 note()，计数与后台心跳共用一套，小结里的 3/3 不会因为多打两次
 // 就变成 5/5 看不出含义。
-func (w *frontWatch) probeNow(apiPort int) bool {
+//
+// **返回三态**：控制器取不到时给 frontProbeUnknown，调用方据此继续等，
+// 而不是判死（0.2.177）。
+func (w *frontWatch) probeNow(apiPort int) frontProbeState {
 	if w == nil || apiPort <= 0 {
-		return false
+		return frontProbeUnknown
 	}
 	msg, ms, err := subout.ProbeProxyDelay(
 		apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
+	if frontControllerDown(msg, err) {
+		w.notePortDown(msg, err)
+		return frontProbeUnknown
+	}
 	ok := err == nil && ms > 0
 	w.note(ms, msg, err)
-	return ok
+	if ok {
+		return frontProbeOK
+	}
+	return frontProbeDead
+}
+
+// notePortDown 记一次「控制器不可达」：单独一行、**不计入心跳成败**。
+func (w *frontWatch) notePortDown(msg string, err error) {
+	if msg == "" && err != nil {
+		msg = err.Error()
+	}
+	w.mu.Lock()
+	w.portFail++
+	n := w.portFail
+	w.mu.Unlock()
+	w.report(fmt.Sprintf(
+		"[front] 前置心跳未取到（第 %d 次）：%s —— 控制器不可达，不计入心跳成败（0.2.177）", n, msg))
 }
 
 // note 记一次心跳结果并打一行日志。
@@ -301,8 +427,13 @@ func (w *frontWatch) summary() string {
 	if w.rounds == 0 && w.flaps == 0 {
 		return ""
 	}
-	return fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次",
+	base := fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次",
 		w.ok, w.ok+w.fail, w.worst, w.flaps)
+	if w.portFail > 0 {
+		// 有端口失效时**必须写出来**：否则「心跳 4/6 通」会被读成「前置有两次不通」。
+		base += fmt.Sprintf("；另有 %d 次没问到（控制器不可达，不计）", w.portFail)
+	}
+	return base
 }
 
 // logSummary 把 summary 打出去（空则什么都不打）。
