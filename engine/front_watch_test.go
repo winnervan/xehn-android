@@ -12,7 +12,6 @@ import (
 // 这里会先失败，而不是等下一轮真机日志里「心跳全是通的、重握手 0 次」再回头查。
 func TestFrontFlapDetector(t *testing.T) {
 	flaps := []string{
-		"[mihomo] [WG](warp-base) peer(...) - Retrying handshake because we stopped hearing back after 15 seconds",
 		"[WG](warp-base) peer(abc) - Handshake did not complete after 5 seconds, retrying (try 2)",
 		// mihomo 把 (try N) 的 N 越加越大时会换行写，前缀一样就算。
 		"Handshake did not complete after 5 seconds, retrying (try 18)",
@@ -23,6 +22,9 @@ func TestFrontFlapDetector(t *testing.T) {
 		}
 	}
 	healthy := []string{
+		// 0.2.179：这句是**正常空闲维护**（§6 第 1 条已证伪它当故障用）。
+		// 真机上它一边刷、链路一边在 336KB/s 传字节，数进来就会摘掉健康端点。
+		"[mihomo] [WG](warp-base) peer(...) - Retrying handshake because we stopped hearing back after 15 seconds",
 		"[WG](warp-base) peer(...) - Sending keepalive packet",
 		"[WG](warp-base) peer(...) - Received handshake response",
 		"[WG](warp-base) peer(...) - Sending handshake initiation",

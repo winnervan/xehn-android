@@ -49,18 +49,37 @@ const (
 	frontLaggyMs = 500
 )
 
-// frontFlapMarkers 是内核自报「这条 wireguard 会话断了」的原话。
+// frontFlapMarkers 是内核自报「这条 wireguard 会话**确实**断了」的原话。
 //
-// 逐字取自真机日志（2026-12-11/12 多轮）：
+// 0.2.179 起只留一句：`Handshake did not complete after 5 seconds` —— 它表示
+// 握手**没完成**，会话确实不成立。
+//
+// 删掉的另一句是本文件原来的第二项：
 //
 //	[WG](warp-base) peer(…) - Retrying handshake because we stopped hearing back after 15 seconds
-//	[WG](warp-base) peer(…) - Handshake did not complete after 5 seconds, retrying (try 2)
 //
-// 只认这两句：其它 `Received handshake response` / `Sending keepalive packet` 是
-// 正常链路维护，数进来就会把「健康」误判成「抖动」。
+// §6 第 1 条早就把它判成**正常空闲行为**（45 秒窗口里探针 10/10 全绿时它照样出现；
+// keepalive 不引发回包，15s 计时器看的是「有没有收到任何入站包」）。可 frontFlapMarkers
+// 一直把它算成「会话断了」，于是 frontFlapFlood 数到 6 就把一条**健康**端点摘掉。
+//
+// 真机 0.2.178 的原文（同一轮里心跳一直通、链路一直在传字节）：
+//
+//	[front] 前置心跳 1：239 ms / 心跳 2：173 ms
+//	[mihomo] [WG](warp-base) peer(…) - Retrying handshake because we stopped hearing back after 15 seconds
+//	[selfcheck] ep=8.6.112.219:2408 … tunnel=336KB/s            ← 这条链路是好的
+//
+// 0.2.177 更直接：`心跳 5/6 通（最长连续失败 1 次）` 的同时
+// `前置重握手 6 次（阈值 6）：这条会话已失效，摘掉端点 8.6.112.231:2408`。
+// 也就是说：**一边说链路通，一边把它扔进垃圾桶。**
 var frontFlapMarkers = []string{
-	"Retrying handshake because we stopped hearing back",
 	"Handshake did not complete after",
+}
+
+// frontIdleMarkers 是「内核在重试，但这是已知的正常空闲行为」的原话（0.2.179）。
+//
+// 只打一行提示、**不计数**：它出现的频率完全取决于空闲时长，不是健康度指标。
+var frontIdleMarkers = []string{
+	"Retrying handshake because we stopped hearing back",
 }
 
 // frontFlapFlood 是「前置这条会话已经不能用了」的重握手次数阈值（0.2.167）。
@@ -94,6 +113,18 @@ func frontFlapLine(line string) bool {
 	return false
 }
 
+// frontIdleLine 判断这一行是不是「已知的正常空闲重握手」（0.2.179）。
+//
+// 判成它就有两个后果：不计入 flaps、不触发摘端点。
+func frontIdleLine(line string) bool {
+	for _, m := range frontIdleMarkers {
+		if strings.Contains(line, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // frontWatch 汇总前置的两类旁证。
 type frontWatch struct {
 	report func(string)
@@ -117,6 +148,9 @@ type frontWatch struct {
 	// 只回调一次：再回调也做同样的事（摘掉同一个端点），没有信息量。
 	onFlood    func(flaps int)
 	floodFired bool
+
+	// idleReported 让「正常空闲重握手」只报一次（0.2.179）。
+	idleReported bool
 
 	// portOK / portFail 记「控制器本身取不到」的次数（0.2.177）。
 	//
@@ -155,7 +189,25 @@ func newFrontWatch(report func(string)) *frontWatch {
 //
 // 只在**命中**时打日志：正常连接下这些行一条都不会出现，所以不会刷屏。
 func (w *frontWatch) observe(line string) {
-	if w == nil || !frontFlapLine(line) {
+	if w == nil {
+		return
+	}
+	// 正常空闲重握手：只报第一次，之后一律不计数（0.2.179）。
+	//
+	// 为什么还要报一次：现场看日志的人需要知道「内核确实在重握手」，
+	// 否则会以为链路一条重握手都没有；但它在健康链路上也会定期出现，
+	// 所以只打一行、带一句说明，别让它冒充故障。
+	if frontIdleLine(line) {
+		w.mu.Lock()
+		first := !w.idleReported
+		w.idleReported = true
+		w.mu.Unlock()
+		if first {
+			w.report("[front] 内核在重试握手（空闲超时触发，属正常维护；不计入「会话断了」）")
+		}
+		return
+	}
+	if !frontFlapLine(line) {
 		return
 	}
 	w.mu.Lock()
