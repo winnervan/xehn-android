@@ -65,6 +65,10 @@ func selfcheckRetryWorth(why string) bool {
 		"宿主栈解析域名超时",
 		"lookup ",
 		"no such host",
+		// 真机 0.2.181 原文（同一份日志里出现了 6 次）：
+		//   [vpn] 测速流中断：Unable to resolve host "speed.cloudflare.com":
+		//         No address associated with hostname
+		"No address associated with",
 	} {
 		if strings.Contains(why, m) {
 			return true
