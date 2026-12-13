@@ -1,0 +1,6 @@
+### selftest.log
+# github.com/xhwarp/android-engine [github.com/xhwarp/android-engine.test]
+./front_ready_test.go:16:2: "context" imported and not used
+FAIL	github.com/xhwarp/android-engine [build failed]
+FAIL
+
