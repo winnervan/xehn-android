@@ -15,6 +15,7 @@ package engine
 // 「目标自己跳转」被判死。这就是本文件守的东西。
 
 import (
+	"net"
 	"net/url"
 	"strings"
 	"testing"
@@ -70,4 +71,69 @@ func TestEgressProbeURLRotates(t *testing.T) {
 	if egressProbeURL(-1) == "" {
 		t.Fatalf("负数尝试不该返回空目标")
 	}
+}
+
+// TestEgressProbeURLsSpanMultipleASN 是 0.2.168 的**行为合同**。
+//
+// 真机 0.2.167 连续三轮、每轮三个中继同时全灭，而证据是：
+//
+//	[front] 前置心跳 2/2 通，内核自报重握手 0 次        ← 前置没问题
+//	[OpenVPN](openvpn-exit) handshake complete          ← 中继握手也成了
+//	中继 … 未能起来（20s 内没能开始转发: Timeout → https://1.1.1.1/）
+//
+// 三个探针目标（trace / https://1.1.1.1/ / http://1.1.1.1/）**是同一台服务器**。
+// 节点只要拦掉 1.1.1.1，健康中继就被一起判死 —— 这是 VPN Gate 家宽节点的常态
+// 策略（家长控制 / 运营商 QoS / 本地 DNS 劫持），不是罕见情况。
+//
+// 更关键的是**窗口根本轮不到第三个目标**：满窗 20s = 15s + 7s，只跑两次；
+// 短窗 8s 只跑一次。所以「换 ASN」必须出现在前两位，否则写了也等于没写。
+func TestEgressProbeURLsSpanMultipleASN(t *testing.T) {
+	// 前两个目标必须是不同 /8 —— 否则窗口只够跑两次时，等于还是一个 ASN 单点。
+	first := egressProbeURLs[0]
+	second := egressProbeURLs[1]
+
+	h1 := probeHostOf(t, first)
+	h2 := probeHostOf(t, second)
+	if h1[:strings.IndexByte(h1, '.')] == h2[:strings.IndexByte(h2, '.')] {
+		t.Fatalf("前两个探针目标落在同一个 /8（%s 与 %s）："+
+			"满窗只够跑两次、短窗只够跑一次，换 ASN 写在第三个位置等于没写", h1, h2)
+	}
+
+	// 整张表至少要覆盖 3 个不同 /8，才谈得上「抗单点封锁」。
+	slash8 := map[string]bool{}
+	for _, raw := range egressProbeURLs {
+		h := probeHostOf(t, raw)
+		slash8[h[:strings.IndexByte(h, '.')]] = true
+	}
+	if len(slash8) < 3 {
+		t.Fatalf("探针只覆盖 %d 个 /8（%v）：单一服务商被拦时整批中继会一起误判",
+			len(slash8), slash8)
+	}
+}
+
+// TestEgressProbeURLSecondIsNotCloudflare 明确钉住：第二个目标不能再是 1.1.1.1 段。
+//
+// 留着这条是因为它太容易回退 —— 只要有人「顺手」把 https://1.1.1.1/ 挪回第二位，
+// 满窗两次尝试就又全压在 Cloudflare 上了，而这正是 0.2.167 连挂三轮的原因。
+func TestEgressProbeURLSecondIsNotCloudflare(t *testing.T) {
+	if strings.Contains(egressProbeURL(1), "1.1.1.1") {
+		t.Fatalf("第 2 次探测又回到了 1.1.1.1（%q）：满窗只够跑两次，这会退回 0.2.167 的全灭", egressProbeURL(1))
+	}
+}
+
+// probeHostOf 取探针目标的字面 IP，顺便断言它真的是 IP（不是域名）。
+func probeHostOf(t *testing.T, raw string) string {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("探针目标 %q 解析失败：%v", raw, err)
+	}
+	host := u.Hostname()
+	if host == "" {
+		t.Fatalf("探针目标 %q 没有 host", raw)
+	}
+	if net.ParseIP(host) == nil {
+		t.Fatalf("探针 host 必须是字面 IP，实际 %q", host)
+	}
+	return host
 }
