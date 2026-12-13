@@ -69,10 +69,65 @@ func ProbeSystemTunnelBps(ctx context.Context, streams int) int64 {
 // 受 diagSystemOnce 限制：0.2.110 起 fd 模式连上之后用它给端点打分——这是用户
 // 真实在走的那条路，比进程内 netstack 的预扫描更可信（0.2.108 真机两份口径
 // 差 8 倍）。测不到返回 0。
+// tunnelProbeTargets 是「宿主栈经系统 tun」测速的目标，**按顺序回退**（0.2.170）。
+//
+// 真机 0.2.169 三轮里有两轮是 `tunnel=n/a`：
+//
+//	[vpn] 测速流中断：failed to connect to speed.cloudflare.com/172.66.0.218 (port 443)
+//	      from /198.18.0.1 after 5000ms
+//	[selfcheck] egress=openvpn(未测速) tunnel=n/a verdict=tunnel_unreachable
+//
+// 而同一份日志里 `1.1.1.1:443` 的连接一行接一行全是通的 —— 说明隧道在转发，
+// 只是 **speed.cloudflare.com 那两个 IP（172.66.0.218 / 162.159.140.220）
+// 这一轮连不上**。用一个目标量吞吐，目标一抖就整份诊断失真。
+//
+// 顺序有讲究：
+//
+//	① speed.cloudflare.com（现有，带回退任意播 IP）：一次 TLS + 连续下载，
+//	   最快也最省，而且 0.2.169 第一轮它确实跑出过 1071 KB/s；
+//	② proof.ovh.net：0.2.110 真机实测同一条订阅下单流跑过 3.4 MB/s，
+//	   且它在 speedURLs 里被排在第一位（唯一被真机证明能出数据的源）；
+//	③ cachefly：兜底，明文 HTTP 大文件。
+//
+// 后两个要 DNS。宿主栈 DNS 有时能有时不能 —— 所以放在 Cloudflare 之后：
+// 只有在直连 IP 失败时才去试需要解析的目标。
+var tunnelProbeTargets = []struct {
+	host string
+	path string
+}{
+	{"speed.cloudflare.com", "/__down?bytes=20000000"},
+	{"proof.ovh.net", "/files/10Mb.dat"},
+	{"cachefly.cachefly.net", "/10mb.test"},
+}
+
 func measureSystemTunnelBps(ctx context.Context, streams int) int64 {
-	ip := lookupProbeSpeedIP()
+	// 每条目标各自一份预算：第一条 12s 是历史值（单次拨号 5s + 预热 600ms +
+	// 采样 1200ms 留够余量），后面两条只给 8s —— 到那时候已经是兜底，
+	// 不该再让整份 [selfcheck] 拖过 30 秒。
+	for i, target := range tunnelProbeTargets {
+		budget := 12 * time.Second
+		if i > 0 {
+			budget = 8 * time.Second
+		}
+		if bps := systemTunnelBpsVia(ctx, target.host, target.path, streams, budget); bps > 0 {
+			return bps
+		}
+		if err := ctx.Err(); err != nil {
+			return 0
+		}
+	}
+	return 0
+}
+
+// systemTunnelBpsVia 用指定目标量一次，测不到返回 0。
+func systemTunnelBpsVia(ctx context.Context, host, path string, streams int, budget time.Duration) int64 {
+	// 只有 speed.cloudflare.com 有「已验证的字面 IP」这条快路；其它目标必须走 DNS。
+	ip := ""
+	if host == probeSpeedHost {
+		ip = lookupProbeSpeedIP()
+	}
 	open := func(d context.Context) (net.Conn, error) {
-		addr := net.JoinHostPort(probeSpeedHost, "443")
+		addr := net.JoinHostPort(host, "443")
 		if ip != "" {
 			addr = net.JoinHostPort(ip, "443")
 		}
@@ -82,12 +137,12 @@ func measureSystemTunnelBps(ctx context.Context, streams int) int64 {
 		dl := &net.Dialer{Timeout: 3 * time.Second}
 		return dl.DialContext(d, "tcp", addr)
 	}
-	// 预算必须留够：speedProbeVia 内部单次拨号超时 5s，再加预热 600ms 与
-	// 采样窗口 1200ms。0.2.108 给了 6s，4 条流连拨号都没跑完，于是永远
-	// 打印「测不出来」（真机 21:30 日志 line 33），等于白测一次。
-	dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	bps, _ := speedProbeVia(dctx, open, probeSpeedHost, streams,
-		600*time.Millisecond, 1200*time.Millisecond)
+	// 用带 path 的那一版：不同源的大文件路径不一样（`/__down?bytes=`、
+	// `/files/10Mb.dat`、`/10mb.test`），复用 speedProbeVia 会一律去要
+	// `/__down?bytes=...`，proof.ovh 和 cachefly 上就是 404。
+	bps, _ := speedProbePathViaTO(dctx, open, host, path, streams,
+		600*time.Millisecond, 1200*time.Millisecond, speedProbeConnectTO)
 	return bps
 }
