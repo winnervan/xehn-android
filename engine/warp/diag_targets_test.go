@@ -18,6 +18,13 @@ func TestTunnelProbeTargetsFallBack(t *testing.T) {
 		t.Fatalf("测速目标只有 %d 个：单一目标一抖就是 n/a（真机 0.2.169 两轮如此）",
 			len(tunnelProbeTargets))
 	}
+	// 反过来也不能留「从来没成过」的目标：每多一个就多拖 8 秒预算。
+	// 0.2.171 真机 cachefly 在 DNS 上就 i/o timeout，已移除。
+	for _, tgt := range tunnelProbeTargets {
+		if tgt.host == "cachefly.cachefly.net" {
+			t.Error("cachefly 在真机上从来没有成过（DNS 超时），留着只拖时间")
+		}
+	}
 
 	// 第一条必须保留现有的 Cloudflare 快路：它有已验证的字面 IP，
 	// 0.2.169 第一轮正是它跑出 1071 KB/s。换成需要 DNS 的目标会把快路丢掉。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -97,7 +98,9 @@ var tunnelProbeTargets = []struct {
 }{
 	{"speed.cloudflare.com", "/__down?bytes=20000000"},
 	{"proof.ovh.net", "/files/10Mb.dat"},
-	{"cachefly.cachefly.net", "/10mb.test"},
+	// cachefly 已移除（0.2.172）：0.2.171 真机它在 DNS 上就 i/o timeout，
+	// 而它每轮要白占 8 秒预算。两个源失败时第三个几乎不可能翻盘，
+	// 留着一个「从来没成过」的目标只会拖长 [selfcheck]。
 }
 
 // measureSystemTunnelBpsWithReason 是带失败原因的那一版（0.2.171）。
@@ -134,6 +137,20 @@ func measureSystemTunnelBpsWithReason(ctx context.Context, streams int) (int64, 
 	}
 	if lastWhy == "" {
 		lastWhy = "所有测速目标都没拿到字节（没有具体错误）"
+	}
+	// 把「DNS 超时」单独标出来（0.2.172）。
+	//
+	// 0.2.171 真机那行原文是：
+	//
+	//	隧道测速失败原因：cachefly.cachefly.net → 没有收到数据（连接: dial tcp: lookup cachefly.cachefly.net: i/o timeout）
+	//
+	// `lookup … i/o timeout` 是**宿主栈域名解析超时**，和「IP 通不通」「隧道转不转发」
+	// 完全是三件事。它同时意味着所有「用域名」的功能都坏（预注册、应用内的域名），
+	// 而不只是测速。原样带出去会被读成又一次「链路慢」。
+	if strings.Contains(lastWhy, "lookup ") || strings.Contains(lastWhy, "no such host") ||
+		strings.Contains(lastWhy, "i/o timeout") {
+		lastWhy += "（DNS：宿主栈解析域名超时 —— 这条坏了时所有「用域名」的功能都会失败，" +
+			"不只是测速；先用 1.1.1.1:443 这类字面 IP 验证隧道是否在转发）"
 	}
 	return 0, lastWhy
 }
