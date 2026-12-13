@@ -396,6 +396,22 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
+			// 出口死了就切走（0.2.165）。内核起来之后才有 apiPort，所以装在
+			// 这里而不是创建 ow 的地方；切换只做一次，见 openvpnWatch.switched。
+			ow.setSwitch(kapi, func(deadName string) {
+				next := pickNextEgress(cands, ow.deadSet(), deadName)
+				if next == "" {
+					report(fmt.Sprintf(
+						"[出口] %s 已停止收包，且没有还活着的备选出入口可切（本轮先保持）", deadName))
+					return
+				}
+				if err := b.switchNativeEgressExit(kapi, next); err != nil {
+					report(fmt.Sprintf("[出口] %s 已停止收包，切到 %s 失败（%v）", deadName, next, err))
+					return
+				}
+				report(fmt.Sprintf("[出口] %s 已停止收包，出口组已切到 %s（新连接走它）",
+					deadName, next))
+			})
 			break
 		}
 		warp.SetOpenVPNLocalAddr("")

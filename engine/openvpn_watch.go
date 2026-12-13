@@ -61,6 +61,13 @@ type openvpnWatch struct {
 	byName map[string]string // 出口名（openvpn-exit~N）→ VPN Gate 节点 ID
 	// dead 只记**真正落下失败记忆**的出口名（同一条只记一次，避免刷屏与重复计数）。
 	dead map[string]bool
+	// apiPort 是内核 REST 端口，切出口要用它（0.2.165）。0 = 还没就绪。
+	apiPort int
+	// onDead 在**某条出口第一次被判死**时回调一次，用来把流量切到还活着的备选。
+	// 只回调一次（switched）：反复切只会把仅剩的好出口也折腾死。
+	onDead   func(deadName string)
+	switched bool
+
 	// reported 只记「对不上节点、已经报过一行」的出口名。
 	//
 	// 必须与 dead 分开（0.2.160 的 CI 用例抓到的 bug）：以前两者共用一个 map，
@@ -84,6 +91,41 @@ func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatc
 		dead:     make(map[string]bool, 3),
 		reported: make(map[string]bool, 3),
 	}
+}
+
+// setSwitch 装上「出口死了就切走」的能力（0.2.165）。
+//
+// 必须在内核起来之后调用（那时才有 apiPort），bind 之前或之后都行。
+func (w *openvpnWatch) setSwitch(apiPort int, fn func(deadName string)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.apiPort = apiPort
+	w.onDead = fn
+}
+
+// pickNextEgress 返回「从 from 切过去」的出口名；没有可切的就返回空串。
+//
+// 判据只有两条：**不是刚死的这条**、**没被内核判死过**。特意不看「实测速度」——
+// 眼下这条已经不再转发，只要能换到一条内核还在收包的，就比原地挂着强。
+// 按候选顺序取第一个，保证同一轮里选择是确定的（便于用例钉住）。
+func pickNextEgress(cands *nativeEgressCandidates, dead map[string]bool, from string) string {
+	if cands == nil {
+		return ""
+	}
+	for i := range cands.NodeIDs {
+		name, ok := cands.AltName(i)
+		if !ok || name == "" || name == from {
+			continue
+		}
+		if dead != nil && dead[name] {
+			continue
+		}
+		return name
+	}
+	return ""
 }
 
 // bind 记录本次渲染出来的「出口名 → 节点 ID」映射。
@@ -137,6 +179,44 @@ func (w *openvpnWatch) observe(line string) {
 	w.report(fmt.Sprintf("[出口] 内核自报出口 %s（节点 %s）已停止收包：%v 内不再选它",
 		name, nodeID, openvpnFailTTL))
 	w.mark(nodeID)
+
+	// **当前连接要当场切走**（0.2.165）。
+	//
+	// 0.2.160 只记了失败记忆，下一轮排序不再选它 —— 可是用户此刻正连着，
+	// 出口已经不转发，界面却还是「已连接」。0.2.164 真机原文：
+	//
+	//	[出口] 内核自报出口 openvpn-exit~2（节点 kr-125.131.224.62-1771）已停止收包：10m0s 内不再选它
+	//	[mihomo] [OpenVPN](openvpn-exit~2) ping-restart timeout: no packet received for 1m17s
+	//	（此后 openvpn-exit~1 还在 "sent ping packet after 20s idle"，活着但没在用）
+	//
+	// 1 分 17 秒里用户对着一条死链路。这里切成「还活着的备选」。
+	w.mu.Lock()
+	shouldSwitch := w.onDead != nil && w.apiPort > 0 && !w.switched
+	if shouldSwitch {
+		w.switched = true
+	}
+	fn := w.onDead
+	w.mu.Unlock()
+	if shouldSwitch {
+		fn(name)
+	}
+}
+
+// deadSet 返回这一轮里被内核判死的出口名（切换出口时用来避开它们）。
+func (w *openvpnWatch) deadSet() map[string]bool {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.dead) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(w.dead))
+	for name := range w.dead {
+		out[name] = true
+	}
+	return out
 }
 
 // deadNames 返回这一轮里被内核判死的出口名（诊断用）。
@@ -144,10 +224,9 @@ func (w *openvpnWatch) deadNames() []string {
 	if w == nil {
 		return nil
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	out := make([]string, 0, len(w.dead))
-	for name := range w.dead {
+	set := w.deadSet()
+	out := make([]string, 0, len(set))
+	for name := range set {
 		out = append(out, name)
 	}
 	return out
