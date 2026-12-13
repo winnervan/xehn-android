@@ -117,6 +117,10 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 			"此时量到的是直连速度，不能当隧道吞吐")
 		return
 	}
+	// DNS 自诊放在测速**之前**（0.2.176）：它只要 2.5 秒（三台并发），而且
+	// 测速那 12 秒里最容易挂的就是 DNS —— 先问一遍，测速失败时旁边就已经有
+	// 答案了，不用再等一轮真机。
+	e.logDNSDiagnosis()
 	tunnelBps, tunnelWhy := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
 	if tunnelBps <= 0 && tunnelWhy != "" {
 		// 带上原因：`tunnel=n/a` 本身分不出「DNS 挂 / IP 不通 / TLS 被拦 / 真没转发」，
@@ -154,6 +158,43 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 		e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
 			endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
 	}
+}
+
+// logDNSDiagnosis 打一行 DNS 自诊 + 一行判读（0.2.176）。
+//
+// 为什么单独做一件事而不是继续加后缀：0.2.171/0.2.172 把「DNS 超时」这个词补进了
+// 失败原因，可**为什么超时**始终没有证据 —— 唯一能回答这个问题的行
+//
+//	[mihomo] [UDP] 198.18.0.1:13836 --> 198.18.0.2:53 match Match using 订阅出口
+//
+// 是 mihomo 明细，被 VpnLog 的「已省略 N 行 mihomo 明细（DNS/规则/超时连接）」
+// 过滤掉了。0.2.175 就是在「判据看不见」的状态下发版、再等一轮真机的。
+// 这里自己发查询（普通 UDP，**故意不 protect**），走免限流的 `[selfcheck]` 通道。
+//
+// 问三台是为了分开三条路：
+//
+//	198.18.0.2:53  tun 网内地址 —— 真机 0.2.174 抓到宿主栈就打这里（0.2.175 才加进 hijack）
+//	1.1.1.1:53     下发给应用的第一个 DNS
+//	8.8.8.8:53     下发给应用的第二个
+//
+// 再加一项 HostStackResolve（Go 自己的解析器 → Android getaddrinfo → netd）：
+// 它和 198.18.0.2 那一项本该给同一个答案，不一致就说明宿主栈没走 tun DNS。
+func (e *Engine) logDNSDiagnosis() {
+	defer func() {
+		// 自检整体已经有 recover；这里再包一层，因为 DNS 自诊是本版新代码。
+		if r := recover(); r != nil {
+			e.sess.logf("[selfcheck] DNS 自诊内部错误（已拦住）：%v", r)
+		}
+	}()
+	servers := []string{"198.18.0.2:53", "1.1.1.1:53", "8.8.8.8:53"}
+	probes := warp.ProbeDNSServers(context.Background(), servers,
+		warp.DNSProbeName, 2500*time.Millisecond)
+	hostIPs, hostWhy := warp.HostStackResolve(context.Background(),
+		warp.DNSProbeName, 4*time.Second)
+	e.sess.logf("[selfcheck] DNS 自诊 %s",
+		warp.FormatDNSDiagnosis(probes, warp.DNSProbeName, hostIPs, hostWhy))
+	e.sess.logf("[selfcheck] DNS 自诊判读：%s",
+		warp.DNSDiagnosisVerdict(probes, hostIPs, hostWhy))
 }
 
 // selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着，且端点没换。
