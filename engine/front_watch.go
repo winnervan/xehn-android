@@ -590,7 +590,9 @@ func (w *frontWatch) summary() string {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.rounds == 0 && w.flaps == 0 {
+	// 只有自愈次数、没有任何心跳和存活计数时**也要打**（0.2.180）：
+	// 「重握手 0 次、另有 3 次自愈」是一个结论，不能因为 flaps 为 0 就整行消失。
+	if w.rounds == 0 && w.flaps == 0 && w.healedFlaps == 0 {
 		return ""
 	}
 	base := fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次",
