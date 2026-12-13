@@ -127,3 +127,93 @@ func TestProtectControlProtectsOutboundAndSkipsLoopback(t *testing.T) {
 		t.Fatalf("expected 2 Protect calls on Android, got %d", len(spy.fds))
 	}
 }
+
+// TestSeedProbeSpeedIPRejectsFakeIPPool 是 0.2.166 的**行为合同**。
+//
+// 0.2.165 真机原文（每一轮都出现）：
+//
+//	[vpn] 测速流中断：failed to connect to speed.cloudflare.com/198.19.0.5 (port 443)
+//	      from /198.18.0.1 after 5000ms
+//	[selfcheck] egress=openvpn(未测速) tunnel=n/a verdict=tunnel_unreachable
+//
+// 198.19.0.5 是内核 fake-ip 模式给域名分配的假地址，落在 198.18.0.0/15 里。
+// 而 Go 的 net.IP.IsPrivate **不**把这一段算私有（它是 RFC 2544 基准测试段），
+// 于是旧校验放它过关、写进缓存，之后每次自检都打在同一个假地址上。
+//
+// 谁要是把 fake-ip 池这一条删掉，这条用例立刻红 —— 因为那等于让
+// 「隧道=n/a」永远无法被真正测出来。
+func TestSeedProbeSpeedIPRejectsFakeIPPool(t *testing.T) {
+	prev, _ := probeSpeedIP.Load().(string)
+	probeSpeedIP.Store("")
+	t.Cleanup(func() { probeSpeedIP.Store(prev) })
+
+	for _, bad := range []string{
+		"198.19.0.5",     // 真机那一例
+		"198.18.0.1",     // 内层 tun 自己的地址
+		"198.18.255.254", // 池的末尾
+		"198.19.255.255", // 池的末尾
+	} {
+		if got := seedProbeSpeedIP(bad); got != "" {
+			t.Fatalf("seedProbeSpeedIP(%q) = %q，fake-ip 池里的地址不能当测速目标", bad, got)
+		}
+	}
+
+	// 池外的地址必须照旧放行：真机里能用的解析结果是 162.159.140.x / 172.66.0.x。
+	for _, good := range []string{"162.159.140.220", "172.66.0.218", "104.16.132.229"} {
+		probeSpeedIP.Store("")
+		if got := seedProbeSpeedIP(good); got != good {
+			t.Fatalf("seedProbeSpeedIP(%q) = %q，池外地址不该被拒", good, got)
+		}
+	}
+}
+
+// TestCachedProbeSpeedIPSelfHeals 守「缓存里已经是坏值也要能自愈」。
+//
+// 升级前写进去的假地址不该让人重启 App 才能修好诊断；读到就扔，
+// 下一次解析会重新走 resolveProbeSpeedIP 或回落任播地址。
+func TestCachedProbeSpeedIPSelfHeals(t *testing.T) {
+	prev, _ := probeSpeedIP.Load().(string)
+	t.Cleanup(func() { probeSpeedIP.Store(prev) })
+
+	probeSpeedIP.Store("198.19.0.5")
+	if got := cachedProbeSpeedIP(); got != "" {
+		t.Fatalf("坏缓存应被读成空（并清掉），实际 %q", got)
+	}
+	if v, _ := probeSpeedIP.Load().(string); v != "" {
+		t.Fatalf("坏值应已清空，实际缓存里还是 %q", v)
+	}
+
+	probeSpeedIP.Store("162.159.140.220")
+	if got := cachedProbeSpeedIP(); got != "162.159.140.220" {
+		t.Fatalf("好缓存应原样返回，实际 %q", got)
+	}
+}
+
+// TestUnusableProbeIPv4 逐条钉住拒绝表：每一条都对应一种真机上必然超时的地址。
+func TestUnusableProbeIPv4(t *testing.T) {
+	bad := []string{
+		"127.0.0.1",       // 回环
+		"10.0.0.1",        // 私网
+		"192.168.1.1",     // 私网
+		"172.16.0.1",      // 私网
+		"0.0.0.0",         // 未指定
+		"169.254.1.1",     // 链路本地
+		"198.19.0.5",      // fake-ip 池
+		"240.0.0.1",       // 保留段
+		"255.255.255.255", // 广播
+	}
+	for _, s := range bad {
+		if !unusableProbeIPv4(net.ParseIP(s).To4()) {
+			t.Errorf("%s 应判为不可用", s)
+		}
+	}
+	for _, s := range []string{"162.159.140.220", "172.66.0.218", "1.1.1.1", "8.8.8.8"} {
+		if unusableProbeIPv4(net.ParseIP(s).To4()) {
+			t.Errorf("%s 不该判为不可用", s)
+		}
+	}
+	// IPv6 传进来（To4 为 nil）也必须判不可用，不能 panic。
+	if !unusableProbeIPv4(net.ParseIP("2606:4700::1").To4()) {
+		t.Error("IPv6 经 To4() 得 nil，应判不可用")
+	}
+}

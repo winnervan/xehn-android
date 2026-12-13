@@ -1571,13 +1571,52 @@ const probeSpeedFallbackIPv4 = "162.159.140.220"
 // 永久锁死整个进程的测速探测。
 var probeSpeedIP atomic.Value
 
+// fakeIPPool 是内核 fake-ip 模式分配域名地址的网段（198.18.0.0/15）。
+//
+// 这不是「保留地址」那么学术的问题：0.2.165 真机把 speed.cloudflare.com
+// 解析成了 **198.19.0.5** —— 就在这段里 —— 然后拿它当测速目标去 dial，
+// 于是每一份日志都只有：
+//
+//	[vpn] 测速流中断：failed to connect to speed.cloudflare.com/198.19.0.5 (port 443) from /198.18.0.1 after 5000ms
+//	[selfcheck] egress=openvpn(未测速) tunnel=n/a verdict=tunnel_unreachable
+//
+// `198.18.0.0/15` 在 Go 的 net.IP.IsPrivate 里**不算私有**（那是 RFC 2544 基准
+// 测试段），所以旧校验放它过关，随即被写进 probeSpeedIP 缓存 —— 一次坏解析会
+// 污染整个进程生命周期，后面每次自检都打在同一个假地址上。
+var fakeIPPool = &net.IPNet{IP: net.IPv4(198, 18, 0, 0).To4(), Mask: net.CIDRMask(15, 32)}
+
+// unusableProbeIPv4 判断一个 IPv4 能不能当测速目标。
+//
+// 拒绝的东西分三类，各有各的真机理由：
+//
+//	回环 / 未指定 / 私网   本机或局域网，根本不是 Cloudflare
+//	fake-ip 池 198.18/15   **本版主修**：内核给域名分配的假地址
+//	链路本地 169.254/16    连上去必然是超时
+//	保留段 240/4           同上
+//
+// 抽成纯函数是为了能被用例逐条钉住 —— 值错一次，整份日志的隧道测速就废了。
+func unusableProbeIPv4(v4 net.IP) bool {
+	if v4 == nil || v4.IsLoopback() || v4.IsPrivate() || v4.IsUnspecified() ||
+		v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() {
+		return true
+	}
+	if fakeIPPool.Contains(v4) {
+		return true
+	}
+	// 240.0.0.0/4：保留段（含 255.255.255.255 广播）。
+	if v4[0] >= 240 {
+		return true
+	}
+	return false
+}
+
 func seedProbeSpeedIP(raw string) string {
 	ip := net.ParseIP(strings.TrimSpace(raw))
 	if ip == nil {
 		return ""
 	}
 	v4 := ip.To4()
-	if v4 == nil || v4.IsLoopback() || v4.IsPrivate() || v4.IsUnspecified() {
+	if unusableProbeIPv4(v4) {
 		return ""
 	}
 	s := v4.String()
@@ -1585,8 +1624,25 @@ func seedProbeSpeedIP(raw string) string {
 	return s
 }
 
-func resolveProbeSpeedIP(ctx context.Context, st *ipStack) string {
+// cachedProbeSpeedIP 读缓存，顺手把坏值清掉。
+//
+// 为什么要自愈而不是只依赖写入侧校验：缓存是进程级的 atomic.Value，一旦被写进
+// 一个假地址（比如升级前的老代码写过、或哪条新路径漏校验），本进程之后每一次
+// 测速都会打在同一条假地址上 —— 用户不会重启 App 来「修好诊断」。读到就扔，
+// 下一次 resolve 会重新解析或回落任播地址。
+func cachedProbeSpeedIP() string {
 	if v, ok := probeSpeedIP.Load().(string); ok && v != "" {
+		if v4 := net.ParseIP(v).To4(); unusableProbeIPv4(v4) {
+			probeSpeedIP.Store("")
+			return ""
+		}
+		return v
+	}
+	return ""
+}
+
+func resolveProbeSpeedIP(ctx context.Context, st *ipStack) string {
+	if v := cachedProbeSpeedIP(); v != "" {
 		return v
 	}
 	if st != nil && st.tnet != nil {
@@ -1608,7 +1664,7 @@ func resolveProbeSpeedIP(ctx context.Context, st *ipStack) string {
 // 当系统 tunFD 已开启但宿主路由可能尚无对端或受污染时，优先使用隧道内解析缓存，
 // 宿主解析失败时回退至任播地址。
 func lookupProbeSpeedIP() string {
-	if v, ok := probeSpeedIP.Load().(string); ok && v != "" {
+	if v := cachedProbeSpeedIP(); v != "" {
 		return v
 	}
 	if tunFD <= 0 {
@@ -1617,7 +1673,9 @@ func lookupProbeSpeedIP() string {
 		cancel()
 		if err == nil {
 			for _, ip := range ips {
-				if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsPrivate() && !v4.IsUnspecified() {
+				// 同一条拒绝表（0.2.166）：宿主解析在 fake-ip 模式下同样会拿到
+				// 198.18/15 的假地址，不能因为「这条分支不写缓存」就放行。
+				if v4 := ip.To4(); !unusableProbeIPv4(v4) {
 					return v4.String()
 				}
 			}
