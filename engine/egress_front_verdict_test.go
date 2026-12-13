@@ -146,7 +146,8 @@ func TestFrontWatchFloodFiresOnce(t *testing.T) {
 func TestFrontWatchNoFloodHookIsSafe(t *testing.T) {
 	w := newFrontWatch(func(string) {})
 	for i := 0; i < 10; i++ {
-		w.observe("[mihomo] [WG](warp-base) peer(…) - Retrying handshake because we stopped hearing back after 15 seconds")
+		// 用「握手没完成」——那才是会话真断了（0.2.179：空闲重握手不再计数）。
+		w.observe("[mihomo] [WG](warp-base) peer(…) - Handshake did not complete after 5 seconds, retrying (try 2)")
 	}
 	if got := w.flapsNow(); got != 10 {
 		t.Fatalf("计数应照常，实际 %d", got)
@@ -174,11 +175,17 @@ func TestFrontWatchFlapsNow(t *testing.T) {
 	if got := w.flapsNow(); got != 0 {
 		t.Fatalf("正常维护行被算成重握手了（%d 次）：每次连接都会误换端点", got)
 	}
-	// 真机原文，必须算。
+	// 真机原文（握手没完成 = 会话真的断了），必须算。
+	w.observe("[mihomo] [WG](warp-base) peer(bmXO…fgyo) - " +
+		"Handshake did not complete after 5 seconds, retrying (try 2)")
+	if got := w.flapsNow(); got != 1 {
+		t.Fatalf("真机那句重握手没被计数，实际 %d", got)
+	}
+	// 而空闲那句（§6 第 1 条：正常维护）不许算 —— 0.2.179 的判据就在这条线上。
 	w.observe("[mihomo] [WG](warp-base) peer(bmXO…fgyo) - " +
 		"Retrying handshake because we stopped hearing back after 15 seconds")
 	if got := w.flapsNow(); got != 1 {
-		t.Fatalf("真机那句重握手没被计数，实际 %d", got)
+		t.Fatalf("空闲重握手被算成断线了（%d 次）：会把健康端点摘掉", got)
 	}
 }
 
