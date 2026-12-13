@@ -117,7 +117,12 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 			"此时量到的是直连速度，不能当隧道吞吐")
 		return
 	}
-	tunnelBps := warp.ProbeSystemTunnelBps(context.Background(), 4)
+	tunnelBps, tunnelWhy := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
+	if tunnelBps <= 0 && tunnelWhy != "" {
+		// 带上原因：`tunnel=n/a` 本身分不出「DNS 挂 / IP 不通 / TLS 被拦 / 真没转发」，
+		// 而这四种的下一刀完全不同（0.2.171 真机两轮 n/a 就是这么白丢的）。
+		e.sess.logf("[selfcheck] 隧道测速失败原因：%s", tunnelWhy)
+	}
 	// 探测本身要十几秒，期间用户可能已经断开或换了节点：结论必须挂在**当前**会话上，
 	// 否则会把上一轮的慢摊到新连接头上。
 	if !e.selfcheckStillOn(endpoint) {

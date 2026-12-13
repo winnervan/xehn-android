@@ -100,7 +100,19 @@ var tunnelProbeTargets = []struct {
 	{"cachefly.cachefly.net", "/10mb.test"},
 }
 
-func measureSystemTunnelBps(ctx context.Context, streams int) int64 {
+// measureSystemTunnelBpsWithReason 是带失败原因的那一版（0.2.171）。
+//
+// 真机 0.2.170 只打了 `tunnel=n/a`，可是那一轮「为什么测不出」有四种完全不同的
+// 答案，日志里一个字都没有：
+//
+//	① 宿主栈 DNS 挂了      → `Unable to resolve host "speed.cloudflare.com"`（本该由内核 fake-ip 应答）
+//	② 字面 IP 这一轮不通    → `failed to connect to speed.cloudflare.com/162.159.140.220`
+//	③ TLS 握手被拦          → 证书 / handshake 类错误
+//	④ 隧道真的没转发        → 目标连上但读不到字节
+//
+// 四种的下一刀完全不同（修 DNS / 换 IP / 换目标 / 修转发）。所以把原因带出来。
+func measureSystemTunnelBpsWithReason(ctx context.Context, streams int) (int64, string) {
+	var lastWhy string
 	// 每条目标各自一份预算：第一条 12s 是历史值（单次拨号 5s + 预热 600ms +
 	// 采样 1200ms 留够余量），后面两条只给 8s —— 到那时候已经是兜底，
 	// 不该再让整份 [selfcheck] 拖过 30 秒。
@@ -109,18 +121,30 @@ func measureSystemTunnelBps(ctx context.Context, streams int) int64 {
 		if i > 0 {
 			budget = 8 * time.Second
 		}
-		if bps := systemTunnelBpsVia(ctx, target.host, target.path, streams, budget); bps > 0 {
-			return bps
+		bps, why := systemTunnelBpsVia(ctx, target.host, target.path, streams, budget)
+		if bps > 0 {
+			return bps, ""
+		}
+		if why != "" {
+			lastWhy = target.host + " → " + why
 		}
 		if err := ctx.Err(); err != nil {
-			return 0
+			return 0, "整体超时：" + lastWhy
 		}
 	}
-	return 0
+	if lastWhy == "" {
+		lastWhy = "所有测速目标都没拿到字节（没有具体错误）"
+	}
+	return 0, lastWhy
 }
 
-// systemTunnelBpsVia 用指定目标量一次，测不到返回 0。
-func systemTunnelBpsVia(ctx context.Context, host, path string, streams int, budget time.Duration) int64 {
+func measureSystemTunnelBps(ctx context.Context, streams int) int64 {
+	bps, _ := measureSystemTunnelBpsWithReason(ctx, streams)
+	return bps
+}
+
+// systemTunnelBpsVia 用指定目标量一次，测不到返回 (0, 原因)。
+func systemTunnelBpsVia(ctx context.Context, host, path string, streams int, budget time.Duration) (int64, string) {
 	// 只有 speed.cloudflare.com 有「已验证的字面 IP」这条快路；其它目标必须走 DNS。
 	ip := ""
 	if host == probeSpeedHost {
@@ -142,7 +166,11 @@ func systemTunnelBpsVia(ctx context.Context, host, path string, streams int, bud
 	// 用带 path 的那一版：不同源的大文件路径不一样（`/__down?bytes=`、
 	// `/files/10Mb.dat`、`/10mb.test`），复用 speedProbeVia 会一律去要
 	// `/__down?bytes=...`，proof.ovh 和 cachefly 上就是 404。
-	bps, _ := speedProbePathViaTO(dctx, open, host, path, streams,
+	return speedProbePathViaTO(dctx, open, host, path, streams,
 		600*time.Millisecond, 1200*time.Millisecond, speedProbeConnectTO)
-	return bps
+}
+
+// ProbeSystemTunnelBpsWithReason 是 measureSystemTunnelBpsWithReason 的导出壳（0.2.171）。
+func ProbeSystemTunnelBpsWithReason(ctx context.Context, streams int) (int64, string) {
+	return measureSystemTunnelBpsWithReason(ctx, streams)
 }
