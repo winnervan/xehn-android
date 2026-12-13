@@ -638,6 +638,39 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有尝试任何节点")
 	}
+	// **并行预热全灭之后，再用 mixed-port 串行验一次**（0.2.174）。
+	//
+	// 真机 0.2.173 原文，同一轮里两组互相矛盾的事实：
+	//
+	//	[tunnel] [mihomo] [OpenVPN](openvpn-exit~1) handshake complete: prefixes=[10.211.1.241/32]
+	//	[tunnel] [mihomo] [OpenVPN](openvpn-exit~1) sent ping packet after 10s idle
+	//	[tunnel] OpenVPN 出口：中继 jp-183.76.241.248-1219 未能起来（20s 内… Timeout → http://208.67.222.222/）
+	//	[tunnel] OpenVPN 出口：中继 jp-138.64.213.195-56621 未能起来（20s 内… Timeout → https://8.8.8.8/）
+	//
+	// **OpenVPN 层明明握手成功、在发 keepalive（`sent ping packet`），而三条
+	// `/proxies/{name}/delay` 探测全超时。** 也就是说坏的可能不是中继，而是
+	// 「delay 这个接口在这条链路上就是测不出来」。
+	//
+	// 两条路本来就完全不同：delay 让内核**按出口名**拨一次；mixed-port 是走
+	// **出口组**的完整用户路径。前者坏了不代表后者坏。全灭时花最多一个候选的
+	// 窗口去试后者，比让用户整轮重来便宜得多。
+	if mixedPort > 0 && len(cands.NodeIDs) > 0 {
+		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
+		// 组此时仍指向首选；用首选那一条做代表。
+		if next, ok := cands.AltName(0); ok {
+			if err := b.switchNativeEgressExit(apiPort, next); err == nil {
+				if b.warmupNativeViaMixedPort(ctx, mixedPort, cands.NodeIDs[0],
+					nativeOpenVPNWarmupWindow, report) == nil {
+					if derr := b.confirmEgressDataPlane(ctx, mixedPort, cands.NodeIDs[0], report); derr == nil {
+						report(fmt.Sprintf(
+							"mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", cands.NodeIDs[0]))
+						b.markNativeEgressReady(cands.NodeIDs[0])
+						return nil
+					}
+				}
+			}
+		}
+	}
 	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
 		len(cands.NodeIDs), lastErr)
 }

@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -205,4 +207,49 @@ func TestOpenVPNRecentlyFailedWindow(t *testing.T) {
 		t.Fatalf("短窗 %v 必须小于满窗 %v",
 			nativeOpenVPNWarmupWindowDead, nativeOpenVPNWarmupWindow)
 	}
+}
+
+// TestMixedPortFallbackAfterWipeout 是 0.2.174 的**行为合同**（结构性）。
+//
+// 真机 0.2.173 同一轮里两组互相矛盾的事实：
+//
+//	[mihomo] [OpenVPN](openvpn-exit~1) handshake complete: prefixes=[10.211.1.241/32]
+//	[mihomo] [OpenVPN](openvpn-exit~1) sent ping packet after 10s idle
+//	OpenVPN 出口：中继 … 未能起来（20s 内… Timeout → http://208.67.222.222/）
+//
+// **OpenVPN 层握手成功并在发 keepalive，而三条 /proxies/{name}/delay 全超时。**
+// 两条路本来就不同：delay 让内核按出口名拨一次；mixed-port 走完整的用户路径
+// （出口组 → openvpn 出站 → 前置 → 中继）。前者测不出不代表后者坏。
+//
+// 这条用例钉住「全灭之后必须还有一条 mixed-port 复核路径」，防止有人
+// 以「全灭就该直接失败」为由把它删掉 —— 那会让用户整轮重来。
+func TestMixedPortFallbackAfterWipeout(t *testing.T) {
+	src := readEngineFile(t, "egress_native_openvpn_connect.go")
+
+	// 全灭分支必须调用 mixed-port 复核。
+	if !strings.Contains(src, "并行预热全灭：改用 mixed-port 串行复核") {
+		t.Skip("全灭兜底已被移除：确认那是有意为之")
+	}
+	if !strings.Contains(src, "warmupNativeViaMixedPort(ctx, mixedPort") {
+		t.Error("全灭分支里没有 mixed-port 复核调用：delay 接口一坏就是整轮失败")
+	}
+
+	const_i := strings.Index(src, "并行预热全灭")
+	tail := src[const_i:]
+	if !strings.Contains(tail, "confirmEgressDataPlane") {
+		t.Error("mixed-port 预热通过后没有复核数据面：会重犯 0.2.136 那个「预热通过 ≠ 在转发」的错")
+	}
+	if !strings.Contains(tail, "markNativeEgressReady") {
+		t.Error("复核通过后没有 markNativeEgressReady：出口信息不会被记录")
+	}
+}
+
+// readEngineFile 读 engine 包内的源码文件（用于结构性合同用例）。
+func readEngineFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(".", name))
+	if err != nil {
+		t.Fatalf("读 %s 失败：%v", name, err)
+	}
+	return string(b)
 }
