@@ -118,3 +118,50 @@ func TestPickV4First(t *testing.T) {
 		}
 	}
 }
+
+// TestDNSHijackCoversTunSelfAddress 是 0.2.175 的**行为合同**。
+//
+// 真机 0.2.174 抓到的原话：
+//
+//	[mihomo] [UDP] 198.18.0.1:13836 --> 198.18.0.2:53 match Match using 订阅出口[openvpn-exit]
+//	[selfcheck] 隧道测速失败原因：… lookup cachefly.cachefly.net: i/o timeout
+//	[acct] 前置专用账号不可用：… lookup api.cloudflareclient.com: no such host
+//
+// **宿主栈的 DNS 查询发往 198.18.0.2:53，而 dns-hijack 只配了 1.1.1.1/8.8.8.8。**
+// 没被 fake-ip 中间件接住 → 被当普通 UDP 转发进出口 → 出口不放行 UDP:53 → 解析超时。
+//
+// 谁把这一条删掉，「连上了但用域名的东西全挂」就会立刻回来。
+func TestDNSHijackCoversTunSelfAddress(t *testing.T) {
+	addrs := hijackAddrs()
+	want := tunSelfDNS + ":53"
+
+	found := false
+	for _, a := range addrs {
+		if a == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("dns-hijack 里没有 %q（真机 DNS 就是打在这里）：%v", want, addrs)
+	}
+
+	// 原来的两个公网地址也必须还在（应用侧仍用它们）。
+	for _, ip := range hijackDNS {
+		ok := false
+		for _, a := range addrs {
+			if a == ip+":53" {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("dns-hijack 丢了 %s:53（应用下发的 DNS 还在用它）", ip)
+		}
+	}
+
+	// tun 网内地址**不能**进下发给应用的列表：它不是给应用用的 DNS。
+	for _, ip := range hijackDNS {
+		if ip == tunSelfDNS {
+			t.Fatalf("%s 不该出现在 hijackDNS（下发给应用）里", tunSelfDNS)
+		}
+	}
+}

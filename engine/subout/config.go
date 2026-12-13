@@ -762,18 +762,40 @@ var overseasResolverDNS = []string{
 	"9.9.9.9", // Quad9
 }
 
-// hijackDNS 是**下发给应用**的那两个地址，也是 dns-hijack 的唯一目标。
+// hijackDNS 是**下发给应用**的那两个地址（VpnService 的 addDnsServer）。
 //
 // 不能写 any:53：那会把内核自己的上游查询也接住（见 overseasResolverDNS）。
 var hijackDNS = []string{"1.1.1.1", "8.8.8.8"}
 
-// hijackAddrs 把 hijackDNS 展开成 dns-hijack 要的 "ip:53" 形式。
+// tunSelfDNS 是**系统 tun 网内的地址**，也是 dns-hijack 必须额外接住的出口名（0.2.175）。
+//
+// 真机 0.2.174 抓到的原话：
+//
+//	[tunnel] [mihomo] [UDP] 198.18.0.1:13836 --> 198.18.0.2:53 match Match using 订阅出口[openvpn-exit]
+//	[tunnel] [mihomo] [UDP] 198.18.0.1:36274 --> 198.18.0.2:53 match Match using 订阅出口[openvpn-exit]
+//
+// **宿主栈的 DNS 查询根本不是发往 1.1.1.1 或 8.8.8.8，而是发往 198.18.0.2:53**
+// （tun 是 198.18.0.1/30，.2 是网内另一个地址；Android 在部分 ROM 上会把 tun
+// 对端当默认 DNS）。而 dns-hijack 只配了那两个公网地址 —— 于是这些查询**没被
+// fake-ip 中间件接住**，被当成普通 UDP 转发进出口，出口又不放行 UDP:53：
+//
+//	[selfcheck] 隧道测速失败原因：… lookup cachefly.cachefly.net: i/o timeout
+//	[acct] 前置专用账号不可用：… dial tcp: lookup api.cloudflareclient.com: no such host
+//
+// 这就是「连上了但用域名的东西全挂」的根因。0.2.166 只修了「测速目标别用
+// fake-ip」，没修「DNS 查询有没有进 fake-ip 中间件」。
+const tunSelfDNS = "198.18.0.2"
+
+// hijackAddrs 把「下发给应用的地址 + tun 网内地址」展开成 dns-hijack 的 "ip:53"。
+//
+// tunSelfDNS 只进 hijack 表、不进 hijackDNS：它不是给应用用的 DNS，只是
+// 「这条查询也得由内核自己回答」。
 func hijackAddrs() []string {
-	out := make([]string, 0, len(hijackDNS))
+	out := make([]string, 0, len(hijackDNS)+1)
 	for _, ip := range hijackDNS {
 		out = append(out, ip+":53")
 	}
-	return out
+	return append(out, tunSelfDNS+":53")
 }
 
 // mtuOrDefault 归一化 tun MTU。
