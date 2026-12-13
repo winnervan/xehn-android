@@ -529,7 +529,7 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 // 2 个备选的代价接近零，却能做到「不重建配置就换中继」。
 func (b *warpBackend) verifyNativeOpenVPNEgress(
 	ctx context.Context, apiPort, mixedPort int, cands *nativeEgressCandidates,
-	report func(string),
+	ow *openvpnWatch, report func(string),
 ) error {
 	if cands == nil || len(cands.NodeIDs) == 0 {
 		return fmt.Errorf("没有可用的 OpenVPN 节点")
@@ -654,7 +654,26 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	// 两条路本来就完全不同：delay 让内核**按出口名**拨一次；mixed-port 是走
 	// **出口组**的完整用户路径。前者坏了不代表后者坏。全灭时花最多一个候选的
 	// 窗口去试后者，比让用户整轮重来便宜得多。
-	if mixedPort > 0 && len(cands.NodeIDs) > 0 {
+	// **复核前先看有没有「握手过」的证据**（0.2.181）。
+	//
+	// 0.2.174 引入复核的依据是「OpenVPN 层握手成功、保活一直在发，而三条 /delay
+	// 全超时」—— 那是 delay 接口测不出，复核值得花一个窗口。可 0.2.180 真机两轮
+	// 都长这样：
+	//
+	//	[tunnel] [front] 前置小结：心跳 4/4 通（最长连续失败 0 次），内核自报重握手 0 次
+	//	[tunnel] OpenVPN 出口：中继 jp-126.47.113.94-1982 未能起来（20s… Timeout）
+	//	[tunnel] OpenVPN 出口：中继 jp-175.177.44.198-1836 未能起来（20s… Timeout）
+	//	[tunnel] OpenVPN 出口：中继 jp-131.147.41.6-1195 未能起来（20s… Timeout）
+	//	[tunnel] 并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）
+	//	[tunnel] OpenVPN 出口握手中…（17s，第 3 次）
+	//	[engine] 连接失败: 试了 3 个 OpenVPN 中继都没能开始转发 … 耗时=51.5s
+	//
+	// 整轮里**一条 `handshake complete` 都没有**：出口压根没握上手，delay 没有
+	// 误判，复核只能再等 17 秒然后得出同一个结论。51.5s 里 17s 是这样白烧的。
+	//
+	// ow == nil 的路径（订阅模式，0.2.181 还没接线）没有观察口 → 保持 0.2.174 旧行为。
+	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook()) &&
+		mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
 		// 组此时仍指向首选；用首选那一条做代表。
 		if next, ok := cands.AltName(0); ok {
@@ -671,8 +690,24 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			}
 		}
 	}
+	if ow != nil && !ow.everHandshook() && mixedPort > 0 && len(cands.NodeIDs) > 0 {
+		report("并行预热全灭，且本轮没有任何出口完成过握手：跳过 mixed-port 复核（0.2.174 的复核只救「握手成功但 delay 测不出」）")
+	}
 	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
 		len(cands.NodeIDs), lastErr)
+}
+
+// egressMixedPortConfirmAllowed 决定「并行预热全灭之后要不要再花一个窗口做
+// mixed-port 复核」。纯函数，便于用例钉住。
+//
+//	knowsEvidence=false（没有观察口，如订阅模式）→ 保持 0.2.174 旧行为：做
+//	sawHandshake=true（本次连接见过握手/保活）   → 做（这是 delay 误判的形状）
+//	sawHandshake=false（一条都没握上）           → 不做（复核救不了，白烧一个窗口）
+func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake bool) bool {
+	if !knowsEvidence {
+		return true
+	}
+	return sawHandshake
 }
 
 // markNativeEgressReady 记录「原生出口已经真的在转发」，并刷新出口信息。

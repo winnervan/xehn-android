@@ -26,6 +26,7 @@ package engine
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -48,6 +49,34 @@ func openvpnDeadExitName(line string) (string, bool) {
 		return "", false
 	}
 	return m[1], true
+}
+
+// openvpnHandshakeLine 报告这一行是不是「某条出口完成过握手 / 还在保活」的证据。
+// 纯函数，便于用例钉住。
+//
+// 逐字取自真机日志：
+//
+//	[mihomo] [OpenVPN](openvpn-exit~2) handshake complete: prefixes=[10.211.1.45/32] routes=[] …
+//	[mihomo] [OpenVPN](openvpn-exit~1) sent ping packet after 20s idle
+//
+// 两句含义不同（一句是刚握上、一句是这条隧道还活着在发保活），但对「delay 接口
+// 有没有可能测不出这条链路」这个问题的答案是一样的：隧道确实是活的。
+func openvpnHandshakeLine(line string) bool {
+	if !strings.Contains(line, "[OpenVPN](") {
+		return false
+	}
+	return strings.Contains(line, "handshake complete") ||
+		strings.Contains(line, "sent ping packet after")
+}
+
+// everHandshook 报告本次连接里是否见过「出口真的握过手」的证据（0.2.181）。
+func (w *openvpnWatch) everHandshook() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.handshakeSeen
 }
 
 // openvpnWatch 把「出口名 → 节点 ID」的映射与内核日志里的死亡行对上。
@@ -75,6 +104,15 @@ type openvpnWatch struct {
 	// 就被当成「重复」直接跳过了 —— 失败记忆永远落不下去，映射建立那一刻的
 	// 第一次死亡恰好是最该记的那次。
 	reported map[string]bool
+
+	// handshakeSeen 记「本次连接里至少有一条出口真的完成过握手」（0.2.181）。
+	//
+	// 它只服务一件事：并行预热全灭之后要不要再花一个窗口做 mixed-port 复核。
+	// 0.2.174 引入那次复核的依据是「OpenVPN 层明明握手成功、`sent ping packet`
+	// 一直在发，而三条 /delay 全超时」—— 那是 **delay 接口测不出**，复核值得。
+	// 若一条出口连握手都没完成，复核救不了任何东西，只是白烧 17 秒
+	// （0.2.180 真机两轮各烧一次，见 verifyNativeOpenVPNEgress 的注释）。
+	handshakeSeen bool
 }
 
 func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatch {
@@ -150,6 +188,13 @@ func (w *openvpnWatch) bind(cands *nativeEgressCandidates) {
 // observe 看一行内核日志；命中「出口死了」就记一次并把中继标记为失败过。
 func (w *openvpnWatch) observe(line string) {
 	if w == nil {
+		return
+	}
+	// 先记「握手过 / 在保活」这个证据（0.2.181），再做死亡判定。
+	if openvpnHandshakeLine(line) {
+		w.mu.Lock()
+		w.handshakeSeen = true
+		w.mu.Unlock()
 		return
 	}
 	name, ok := openvpnDeadExitName(line)

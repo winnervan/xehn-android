@@ -2926,8 +2926,10 @@ func (b *warpBackend) StartSubMode(
 		//
 		// **必须换节点重试**：VPN Gate 只有约四成节点能完成握手，选中一个
 		// 握不上的就整次连接失败，等于把网络质量的随机性甩给用户。
+		// ow 传 nil：订阅模式这条路径还没接出口观察器（必读 §7 第 5 条），
+		// 「没有观察口就保持 0.2.174 的旧行为」，见 egressMixedPortConfirmAllowed。
 		if err := b.verifyNativeOpenVPNEgress(
-			upCtx, apiPort, mixedPort, nativeCands, report); err != nil {
+			upCtx, apiPort, mixedPort, nativeCands, nil, report); err != nil {
 			return fail(err)
 		}
 		// 数据面已通：进入替换保护期，别让任何后台路径在接下来几十秒里把这份
