@@ -437,10 +437,31 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		warp.SetOpenVPNLocalAddr("")
 		subout.Stop()
 		activeSess.Close()
-		// 只有「前置不转发」这一种才值得换端点重来；其它失败（tun fd 失效、
-		// 配置渲染失败、中继全挂）换端点也没用，直接返回。
+		// **中继全灭但前置在抖 ⇒ 当成「换端点」重来，不要换节点**（0.2.169）。
+		//
+		// 真机 0.2.168 的对照太清楚了，同一个中继 `jp-39.111.147.54-1195`：
+		//
+		//	失败轮  [front] 前置心跳 1：893 ms
+		//	        中继 … 未能起来（出口在 20s 内没能开始转发: Timeout → https://8.8.8.8/）
+		//	成功轮  [front] 前置心跳 1：170 ms
+		//	        中继 … 预热通过（第 2 个候选先到）
+		//
+		// 那三个「同时全灭」不是节点的结论，是**前置抖动时 20s 窗口根本不够中继
+		// 完成握手**。而旧逻辑会把它当成「这个节点不行」，让 Kotlin 换下一个节点 ——
+		// 可换节点要重新建前置，代价远大于换一个前置端点，而且下个节点还要再赌一次。
+		//
+		// 判据只认「前置确实抖过」（frontLaggyVerdict：有成功心跳且最大延迟 ≥ 500ms），
+		// 前置健康时中继全灭仍然是节点的结论，照旧返回让上层换节点。
+		if !errors.Is(kerr, errWarpBaseNoDataPlane) && fw.laggy() {
+			report(fmt.Sprintf(
+				"中继全灭但前置一直在抖（最大心跳 %d ms ≥ %d ms）：这轮不是节点的结论，"+
+					"换端点重来而不是换节点", fw.maxLatencyMs(), frontLaggyMs))
+			kerr = fmt.Errorf("%w：前置抖动导致中继预热窗不够（%v）", errWarpBaseNoDataPlane, kerr)
+		}
+		// 只有「前置不转发 / 前置抖动导致假死」这两种才值得换端点重来；其它失败
+		// （tun fd 失效、配置渲染失败）换端点也没用，直接返回。
 		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < frontHandoffTries {
-			report(fmt.Sprintf("前置 %s 交接后不转发（第 %d/%d 次）：换端点重来",
+			report(fmt.Sprintf("前置 %s 本轮不成立（第 %d/%d 次）：换端点重来",
 				baseEndpoint, try, frontHandoffTries))
 			// 把这条坏端点从「已验证」里摘掉，下一轮 Dial 就会排到另一个端点。
 			b.forgetVerifiedEndpoint(req.Proto, baseEndpoint)

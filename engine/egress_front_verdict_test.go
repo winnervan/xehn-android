@@ -174,3 +174,69 @@ func TestFrontWatchFlapsNow(t *testing.T) {
 		t.Fatalf("真机那句重握手没被计数，实际 %d", got)
 	}
 }
+
+// TestFrontLaggyVerdict 是 0.2.169 的**行为合同**。
+//
+// 真机 0.2.168 同一份日志里，同一个中继 `jp-39.111.147.54-1195` 两轮两种结果：
+//
+//	失败轮  [front] 前置心跳 1：893 ms（内核自报重握手 1 次）
+//	        中继 … 未能起来（出口在 20s 内没能开始转发: Timeout → https://8.8.8.8/）
+//	成功轮  [front] 前置心跳 1：170 ms
+//	        中继 … 预热通过（第 2 个候选先到）
+//
+// 所以「3 个中继同时全灭」不一定是节点的结论 —— 前置抖的时候 20s 窗口根本不够。
+// 这条判据决定了那种轮次是「换端点重来」还是「换节点」，直接影响用户多等多久。
+func TestFrontLaggyVerdict(t *testing.T) {
+	cases := []struct {
+		name    string
+		okCount int
+		maxMs   int
+		want    bool
+		why     string
+	}{
+		{"健康轮（真机 170ms）", 2, 170, false, "健康前置稳定在 160–180ms，不该拿来解释中继超时"},
+		{"抖动轮（真机 893ms）", 1, 893, true, "这正是 0.2.168 里 3 中继全灭的那一轮"},
+		{"刚好到门槛", 1, frontLaggyMs, true, "边界应算抖"},
+		{"门槛差 1ms", 1, frontLaggyMs - 1, false, "没到门槛就只能是链路慢"},
+		{"一次都没成功", 0, 9999, false, "前置压根没通是另一个问题，不能算「抖」"},
+		{"多次都很快", 5, 200, false, "全部健康"},
+		{"一次慢一次快", 2, 900, true, "只要抖过就够 —— 中继恰好撞在抖的那一刻"},
+	}
+	for _, c := range cases {
+		if got := frontLaggyVerdict(c.okCount, c.maxMs); got != c.want {
+			t.Errorf("%s（ok=%d max=%dms）判成 %v，应为 %v —— %s",
+				c.name, c.okCount, c.maxMs, got, c.want, c.why)
+		}
+	}
+}
+
+// TestFrontWatchTracksLatency 钉住 frontWatch 真的在记延迟。
+//
+// 判据再对，没有数字也没用：maxLatencyMs / laggy 必须真的被 note() 更新。
+func TestFrontWatchTracksLatency(t *testing.T) {
+	w := newFrontWatch(func(string) {})
+	if w.laggy() {
+		t.Fatal("一次心跳都没打过就判抖：会把「还没测」当成「在抖」")
+	}
+	if got := w.maxLatencyMs(); got != 0 {
+		t.Fatalf("初始 maxLatencyMs 应为 0，实际 %d", got)
+	}
+
+	w.note(170, "", nil)
+	if w.laggy() {
+		t.Fatal("170ms 被判成抖：健康前置就是这个量级")
+	}
+	w.note(893, "", nil)
+	if !w.laggy() {
+		t.Fatal("893ms 没被判成抖：真机那一轮 3 中继全灭正是这时候")
+	}
+	if got := w.maxLatencyMs(); got != 893 {
+		t.Fatalf("maxLatencyMs 应为 893，实际 %d", got)
+	}
+
+	// nil 不能 panic（订阅模式那条路径不起 watch）。
+	var nilW *frontWatch
+	if nilW.laggy() || nilW.maxLatencyMs() != 0 {
+		t.Fatal("nil watch 应安全返回 false / 0")
+	}
+}

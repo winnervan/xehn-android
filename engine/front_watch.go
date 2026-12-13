@@ -31,6 +31,22 @@ const (
 	frontHeartbeatEvery   = 10 * time.Second
 	frontHeartbeatBudget  = 120 * time.Second
 	frontHeartbeatTimeout = 2500 // 毫秒，与交接后的首次验证同一个预算
+
+	// frontLaggyMs 是「前置在抖」的延迟门槛（0.2.169）。
+	//
+	// 真机 0.2.168 同一轮里出现了两组对照：
+	//
+	//	失败轮  [front] 前置心跳 1：893 ms（内核自报重握手 1 次）
+	//	        中继 jp-39.111.147.54-1195 未能起来（20s 内没能开始转发: Timeout → https://8.8.8.8/）
+	//	成功轮  [front] 前置心跳 1：170 ms
+	//	        中继 jp-39.111.147.54-1195 预热通过（第 2 个候选先到）
+	//
+	// **同一个中继**：在前置 893ms 的那一轮被判死，在前置 170ms 的那一轮顺利通过。
+	// 也就是说那三个「同时全灭」不是节点的结论，是**前置在抖时 20s 窗口不够用**。
+	//
+	// 健康前置的心跳稳定在 160–180ms（本文件与 §5 的多轮真机都是这个量级）。
+	// 500ms 留了近三倍余量：低于它只能是链路本身慢，不该拿来解释中继超时。
+	frontLaggyMs = 500
 )
 
 // frontFlapMarkers 是内核自报「这条 wireguard 会话断了」的原话。
@@ -89,6 +105,13 @@ type frontWatch struct {
 	streak int // 当前连续失败次数
 	worst  int // 连续失败的最大值
 	rounds int // 心跳轮次
+	// lastMs / maxMs 记成功心跳的延迟（0.2.169）。
+	//
+	// 只用来回答一个问题：这轮中继全灭时，前置是在抖还是好的。
+	// 真机 0.2.168 的对照组说明「前置 893ms 的那一轮 3 中继全灭、170ms 的那一轮
+	// 同一个中继立刻通过」—— 没有这个数字就只能靠人肉对比两份日志。
+	lastMs int
+	maxMs  int
 
 	// onFlood 在 flaps 第一次达到 frontFlapFlood 时回调一次（0.2.167）。
 	// 只回调一次：再回调也做同样的事（摘掉同一个端点），没有信息量。
@@ -164,6 +187,41 @@ func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
 	}()
 }
 
+// frontLaggyVerdict 判断「这轮中继全灭，能不能归因到前置在抖」。
+//
+// 纯函数，便于用例钉住。判据只有两条，都必须成立：
+//
+//	① 至少有一次成功心跳（没成功就是另一个问题：前置压根没通）
+//	② 观测到的最大延迟达到 frontLaggyMs
+//
+// 真机 0.2.168 那一轮是 893ms，健康轮是 170ms。
+func frontLaggyVerdict(okCount, maxMs int) bool {
+	if okCount <= 0 {
+		return false
+	}
+	return maxMs >= frontLaggyMs
+}
+
+// laggy 报告这一轮前置是否一直在抖（判定口径见 frontLaggyVerdict）。
+func (w *frontWatch) laggy() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return frontLaggyVerdict(w.ok, w.maxMs)
+}
+
+// maxLatencyMs 返回这一轮观测到的最大成功心跳延迟（没有成功心跳则为 0）。
+func (w *frontWatch) maxLatencyMs() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.maxMs
+}
+
 // flapsNow 返回内核到目前为止自报了几次前置重握手（0.2.163）。
 //
 // 交接探测靠它下判断：内核**正在**重握手 = 这条 wireguard 会话已经断了，
@@ -203,6 +261,10 @@ func (w *frontWatch) note(ms int, msg string, err error) {
 	if err == nil && ms > 0 {
 		w.ok++
 		w.streak = 0
+		w.lastMs = ms
+		if ms > w.maxMs {
+			w.maxMs = ms
+		}
 	} else {
 		w.fail++
 		w.streak++
