@@ -443,7 +443,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
 		warp.SetOpenVPNLocalAddr("198.18.0.1")
 		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(
-			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, report)
+			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, ow, report)
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
@@ -572,7 +572,7 @@ func (b *warpBackend) connectNativeWARPOpenVPN(
 func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	ctx context.Context, spec *subout.EgressSpec, cands *nativeEgressCandidates,
 	tunFD int, iface, bridgeAddr string, warpBase *subout.WARPBase,
-	mtu int, fw *frontWatch, report func(string),
+	mtu int, fw *frontWatch, ow *openvpnWatch, report func(string),
 ) (apiPort, mixedPort int, err error) {
 	apiPort = freeLoopbackPort()
 	mixedPort = freeLoopbackPort()
