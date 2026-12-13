@@ -171,11 +171,47 @@ const (
 // 必须能被 errors.Is 认出来：调用方靠它决定「换端点重来」还是「这次连接直接失败」。
 var errWarpBaseNoDataPlane = errors.New("前置交接后数据面不通")
 
+// frontProbeVerdict 是「第 1 次交接探测就超时」之后的结论（0.2.163）。
+type frontProbeVerdict int
+
+const (
+	// frontProbeKeepWaiting：内核没重握手、心跳还通 —— 可能只是内核出站还没接管。
+	frontProbeKeepWaiting frontProbeVerdict = iota
+	// frontProbeDeadFlaps：内核已自报重握手，会话真的断了。
+	frontProbeDeadFlaps
+	// frontProbeDeadHeartbeat：心跳也不通，整条链路在抖。
+	frontProbeDeadHeartbeat
+)
+
+// frontProbeVerdictOf 是那段判据的**纯函数形态**，专门为了能被用例钉住。
+//
+// 它决定的事很小但很贵：第 1 次探测超时之后，是再花 5 秒（剩下 2 次 × 2.5s）
+// 还是立刻换端点。抽出来是因为 probeWarpBaseDataPlane 本身要吃一个真实
+// apiPort，单测里跑不了，而这段判据恰恰是用户能感知到的那 5 秒。
+//
+// 两档判据都来自真机原文（0.2.162 第 3 轮）：
+//
+//	前置心跳 1：651 ms（内核自报重握手 1 次）   ← flaps 已经 >0
+//	第 1/3 次 Timeout
+//	[WG](warp-base) … Sending handshake initiation  ← 内核正在重握手
+//
+// 也就是说 flaps>0 这一档在真机上先命中；心跳那档兜的是「内核还没自报、
+// 但链路已经整体不通」的情况。
+func frontProbeVerdictOf(flaps int, heartbeatOK bool) frontProbeVerdict {
+	if flaps > 0 {
+		return frontProbeDeadFlaps
+	}
+	if !heartbeatOK {
+		return frontProbeDeadHeartbeat
+	}
+	return frontProbeKeepWaiting
+}
+
 // probeWarpBaseDataPlane 用内核自己的 REST 接口验证「前置真的在转发字节」。
 //
 // 为什么不用本引擎的 socket 直接测：本进程在隧道内，直连测的是「这条链路」，而
 // 不是「内核里那条 wireguard 出站」。只有让内核去拨，才能证明对流量的那条路是通的。
-func probeWarpBaseDataPlane(apiPort int, report func(string)) error {
+func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, report func(string)) error {
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
 		msg, ms, err := subout.ProbeProxyDelay(
@@ -191,6 +227,42 @@ func probeWarpBaseDataPlane(apiPort int, report func(string)) error {
 		}
 		lastMsg = msg
 		report(fmt.Sprintf("前置交接后数据面未通（第 %d/%d 次）：%s", i, frontProbeTries, msg))
+
+		// **第 1 次就超时：先问一句「是整条链路抖，还是内核出站这条腿断了」**（0.2.163）。
+		//
+		// 不改的话这里会把 3 次探测一次不落地烧完（2.5s × 3 = 7.5s），然后才换端点。
+		// 真机 0.2.162 第 3 轮的原文顺序是：
+		//
+		//	[tunnel] [front] 前置心跳 1：651 ms（内核自报重握手 1 次）
+		//	[tunnel] 前置交接后数据面未通（第 1/3 次）：Timeout
+		//	[tunnel] [mihomo] [WG](warp-base) peer(…) - Sending handshake initiation
+		//	[tunnel] 前置交接后数据面未通（第 2/3 次）：Timeout
+		//	[tunnel] 前置交接后数据面未通（第 3/3 次）：Timeout
+		//	[tunnel] 前置 8.6.112.238:2408 交接后不转发（第 1/2 次）：换端点重来
+		//
+		// 两个判据，都不需要猜：
+		//
+		//	① 内核已经自报重握手（flaps > 0）—— 会话确实断了。历史上这类会话
+		//	   自愈要 ~30 秒，远超过探测窗口，等下去只是把 5 秒白送。
+		//	② 主动心跳也挂 —— 整条链路都在抖，继续探测同样没有信息量。
+		//
+		// 反过来，若内核**没**重握手、心跳还通（自研能在同一条链路上过字节，
+		// 只是内核出站还没接管），那它是可能自己好的：照旧等第 2、3 次。
+		if i == 1 && fw != nil {
+			flaps := fw.flapsNow()
+			heartbeatOK := flaps == 0 && fw.probeNow(apiPort)
+			switch frontProbeVerdictOf(flaps, heartbeatOK) {
+			case frontProbeDeadFlaps:
+				return fmt.Errorf(
+					"%w：第 1 次探测超时，内核已自报前置重握手 %d 次（会话已断，不再等剩余 %d 次）：%s",
+					errWarpBaseNoDataPlane, flaps, frontProbeTries-i, lastMsg)
+			case frontProbeDeadHeartbeat:
+				return fmt.Errorf(
+					"%w：第 1 次探测超时且前置心跳也不通（整条链路在抖，不再等剩余 %d 次）：%s",
+					errWarpBaseNoDataPlane, frontProbeTries-i, lastMsg)
+			}
+			report("前置心跳仍通、内核未重握手：内核出站可能还在接管，继续等剩余探测")
+		}
 	}
 	return fmt.Errorf("%w：%s", errWarpBaseNoDataPlane, lastMsg)
 }
@@ -544,7 +616,7 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	// 30 秒后才重握手恢复。这里 2.5 秒 × 3 次就能把这条坏会话挑出来，交给上层
 	// 换端点重来。
 	if warpBase != nil {
-		if perr := probeWarpBaseDataPlane(apiPort, report); perr != nil {
+		if perr := probeWarpBaseDataPlane(apiPort, fw, report); perr != nil {
 			return apiPort, mixedPort, perr
 		}
 		// 交接验过之后开始心跳：出口预热这 32 秒里前置到底还活着没有，

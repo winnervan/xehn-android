@@ -118,6 +118,37 @@ func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
 	}()
 }
 
+// flapsNow 返回内核到目前为止自报了几次前置重握手（0.2.163）。
+//
+// 交接探测靠它下判断：内核**正在**重握手 = 这条 wireguard 会话已经断了，
+// 再等 2 次探测（5 秒）也只是把时间送给同一个死法。
+func (w *frontWatch) flapsNow() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.flaps
+}
+
+// probeNow 立刻打一次心跳，返回「前置此刻能不能转发字节」（0.2.163）。
+//
+// 与后台心跳的分工：后台那个每 10 秒一拍、结果只进日志；这个由交接探测在
+// 第 1 次超时之后主动调用，用来判定「到底是整条链路抖，还是内核出站这条腿坏」。
+//
+// 结果照样进 note()，计数与后台心跳共用一套，小结里的 3/3 不会因为多打两次
+// 就变成 5/5 看不出含义。
+func (w *frontWatch) probeNow(apiPort int) bool {
+	if w == nil || apiPort <= 0 {
+		return false
+	}
+	msg, ms, err := subout.ProbeProxyDelay(
+		apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
+	ok := err == nil && ms > 0
+	w.note(ms, msg, err)
+	return ok
+}
+
 // note 记一次心跳结果并打一行日志。
 func (w *frontWatch) note(ms int, msg string, err error) {
 	w.mu.Lock()
