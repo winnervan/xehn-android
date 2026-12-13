@@ -374,6 +374,27 @@ class WarpVpnService : VpnService() {
     private var leakWatchJob: Job? = null
 
     /**
+     * 本次会话是否已经因「出口回退」熔断过（0.2.164）。
+     *
+     * 0.2.163 真机日志里同一条回退把收尾跑了两遍：
+     *
+     *	[vpn] 出口校验失败，已断熔（持续监控）：出口 IP … 与节点 … 不一致
+     *	[vpn] 出口回退（…）：为避免暴露真实出口，已断开连接；关闭系统 VPN
+     *	[vpn] 出口校验失败，已断熔（持续监控）：出口 IP … 与节点 … 不一致   ← 又来一次
+     *	[vpn] 出口回退（…）：为避免暴露真实出口，已断开连接；关闭系统 VPN
+     *	[engine] Disconnect: session: 状态 stopping 不能转到 stopping
+     *	[engine] 状态收敛失败: session: 状态 idle 不能转到 idle
+     *
+     * 两个入口都会碰它：连上时同步查一次（`egressLeak`），持续监控再收一次
+     * 状态流。而 teardown 是异步的：第一遍还在收尾时 state 仍是 connected，
+     * 第二遍于是又跑了一次收尾 —— 状态机就打出那两句「不能转到」。
+     *
+     * 幂等收尾本身没错，错的是重复触发；这里用一个只置不清的闩锁挡住，
+     * 下一次连接开始时（[allowTunEstablish] 之前）由 startLeakWatch 复位。
+     */
+    private val egressFused = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
      * 收尾是否已经开始。
      *
      * [onRevoke] 和 [onDestroy] 在系统撤销授权时**都会**被调用，真机日志里
@@ -1398,7 +1419,7 @@ class WarpVpnService : VpnService() {
             // 用途里，这比慢严重得多：顶着家宽的名字、实际是中国电信，用户
             // 毫不知情地去登录/下单。所以这里不做「提示后继续」，直接断开。
             val leak = EngineBridge.state.value.egressLeak
-            if (leak.isNotEmpty()) {
+            if (leak.isNotEmpty() && egressFused.compareAndSet(false, true)) {
                 EngineBridge.note("[vpn] 出口校验失败，已断熔：$leak")
                 teardownAfterFailure("出口回退（$leak）：为避免暴露真实出口，已断开连接")
                 return
@@ -1600,11 +1621,15 @@ class WarpVpnService : VpnService() {
 
     /** 连上后持续监听出口泄漏：egressLeak 一出现就断开（0.2.138）。 */
     private fun startLeakWatch() {
+        // 新会话开始盯泄漏：上一次的熔断闩锁必须复位，否则这一轮真回退也断不掉。
+        egressFused.set(false)
         leakWatchJob?.cancel()
         leakWatchJob = cleanupScope.launch {
             try {
                 EngineBridge.state.collect { st ->
-                    if (st.state == "connected" && st.egressLeak.isNotEmpty()) {
+                    if (st.state == "connected" && st.egressLeak.isNotEmpty() &&
+                        egressFused.compareAndSet(false, true)
+                    ) {
                         EngineBridge.note(
                             "[vpn] 出口校验失败，已断熔（持续监控）：${st.egressLeak}"
                         )

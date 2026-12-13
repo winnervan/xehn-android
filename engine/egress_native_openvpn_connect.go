@@ -647,8 +647,9 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 	// WARP / 直连的会话会顶着节点名字继续跑（真机 2026-12-11：节点是
 	// jp-118.240.250.95，出口查回 116.18.91.65 (CN) Chinanet，界面照旧显示
 	// 「JP家宽17 · 6.6 MB/s」）。
-	wantIP := nodeIPFromID(nodeID)
-	go func(mixed int, want string) {
+	// 校验要用整个 id（egressLeakFor 还要取国家代码），不只是 IP；
+	// 传进 goroutine 避免闭包外层的 nodeID 在重连时被改指。
+	go func(mixed int, nodeID string) {
 		// 写入用同一个闭包：两段式（0.2.150）里第一段先把结果落盘，第二段只是补细节。
 		apply := func(ip, country, leak string) {
 			if ip == "" {
@@ -661,9 +662,14 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 				if country != "" {
 					b.subEgressCountry = country
 				}
-				if want != "" && ip != want {
-					b.subEgressLeak = fmt.Sprintf(
-						"出口 IP %s 与节点 %s 不一致（疑似回退到 WARP/直连）", ip, want)
+				// 回退判据统一走 egressLeakFor（0.2.164）。
+				//
+				// 旧写法是 `ip != want` 严格比对，0.2.163 真机上把
+				// 125.139.176.169（节点）→ 125.139.176.170（出口）判成了回退，
+				// 熔断把一条完全正常的家宽链路掐了三次。现在只认「国家不同」，
+				// 同一 /24 与同国不同段都放行。
+				if leek := egressLeakFor(ip, country, nodeID); leek != "" {
+					b.subEgressLeak = leek
 				} else {
 					b.subEgressLeak = leak
 				}
@@ -686,7 +692,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 		if rich, err := subout.FetchEgressInfo(mixed, 10*time.Second); err == nil && rich.IP != "" {
 			apply(rich.IP, rich.Country, "")
 		}
-	}(ports.mixed, wantIP)
+	}(ports.mixed, nodeID)
 }
 
 // nodeIPFromID 从节点 id 里取 IP（id 形如 "jp-118.240.250.95-1343"）。
@@ -762,9 +768,13 @@ func (b *warpBackend) confirmEgressDataPlane(
 				// 数据确实在流动，但出去的是前置 WARP —— 这不是「通」，是回退。
 				return fmt.Errorf("trace 报 warp=on（流量走了前置 WARP，中继没在转发）")
 			}
-			if want != "" && trace.IP != want {
+			// 回退判据统一在 egress_leak.go（0.2.164）：这里只负责把「同一 /24 的
+			// 家宽相邻地址」放过去，别再把正常节点喊成回退。
+			if leek := egressLeakFor(trace.IP, trace.Country, nodeID); leek != "" {
+				report(fmt.Sprintf("OpenVPN 出口：数据已通但 %s", leek))
+			} else if want != "" && trace.IP != want {
 				report(fmt.Sprintf(
-					"OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
+					"OpenVPN 出口：出口 IP %s 与节点 %s 不同网段但在同一国家，按正常处理",
 					trace.IP, want))
 			}
 			if attempt > 1 {
@@ -796,11 +806,13 @@ func (b *warpBackend) confirmEgressDataPlane(
 		}
 		return err
 	}
-	if want != "" && info.IP != want {
-		// 数据能通，但出口不是这个节点 —— 属于「回退」，交给上层熔断处理，
-		// 这里只报告（让 verify 继续下一个中继没有意义：换中继也不解决前置回退）。
-		report(fmt.Sprintf("OpenVPN 出口：数据已通但出口 IP %s 与节点 %s 不一致（疑似回退）",
-			info.IP, want))
+	if leek := egressLeakFor(info.IP, info.Country, nodeID); leek != "" {
+		// 数据能通，但出口不是这个节点所在国家 —— 属于回退，交给上层熔断处理，
+		// 这里只报告（换中继也不解决前置回退）。
+		report(fmt.Sprintf("OpenVPN 出口：数据已通但 %s", leek))
+	} else if want != "" && info.IP != want {
+		report(fmt.Sprintf(
+			"OpenVPN 出口：出口 IP %s 与节点 %s 不同网段但在同一国家，按正常处理", info.IP, want))
 	}
 	return nil
 }
