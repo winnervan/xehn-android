@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/xhwarp/android-engine/warp"
@@ -25,14 +26,54 @@ import (
 const (
 	// selfcheckDelay 等隧道进入稳态：首包、DNS、TLS 慢启动都在这段时间里。
 	// 太早量会量到慢启动（0.2.110 已经把「512 KB 短测 ≠ 稳态」写进坑表）。
-	selfcheckDelay = 8 * time.Second
+	//
+	// 0.2.182：8s → 15s（必读 §7 第 4 条，从 0.2.176 起一直被别的事挤掉）。
+	// 真机 0.2.181 原文：连接 8.9s 成功，紧接着自检就在第 2 秒跑掉了 ——
+	//
+	//	[selfcheck] DNS 自诊跳过：1.1.1.1:443（字面 IP，不吃 DNS）此刻都不通，链路已停或没在转发
+	//	[vpn] 测速流中断：Unable to resolve host "speed.cloudflare.com": No address associated with hostname
+	//	[selfcheck] ep=8.6.112.173:2408 … egress=openvpn(未测速) tunnel=n/a verdict=tunnel_unreachable
+	//	[vpn] 出口实测速度 ≈1.9 MB/s（JP家宽40）
+	//
+	// 同一条连接，第 2 秒判「隧道不通」，第 30 秒量到 1.9 MB/s。15s 之后宿主栈的
+	// DNS 才切进隧道，那时才有东西可测。
+	selfcheckDelay = 15 * time.Second
+
+	// selfcheckRetryDelay 是「首测没拿到数据、且原因是宿主栈 DNS 还没就绪」时
+	// 等的那一拍（0.2.182）。不重测就会把「DNS 还没切过来」写成 tunnel_unreachable。
+	selfcheckRetryDelay = 6 * time.Second
 
 	// selfcheckGoodBps 是「够快」的地板：1 MB/s ≈ 8 Mbps。
 	// 低于它的链路，浏览器体感已经是转圈；高于它就不再是「慢」的问题。
 	selfcheckGoodBps = 1024 * 1024
 )
 
-// selfcheckVerdict 把数字压成一个结论 + 一句人话。
+// selfcheckRetryWorth 判断「首测没拿到数据」值不值得等一拍重测（0.2.182）。
+// 纯函数，便于用例钉住。
+//
+// 只对**DNS 形状**的失败重测：刚刚连上时宿主栈的解析器还在切进隧道，
+// `lookup proof.ovh.net: i/o timeout`、`No address associated with hostname`
+// 都是「问不到名字」，不是「隧道不转发」。
+//
+// 反过来 `dial tcp 1.1.1.1:443: i/o timeout`（字面 IP 拨不通）**不重测** ——
+// 那是隧道真没转发，再等一拍只会把正确的结论推后 18 秒。
+func selfcheckRetryWorth(why string) bool {
+	if why == "" {
+		return false
+	}
+	for _, m := range []string{
+		"宿主栈解析域名超时",
+		"lookup ",
+		"no such host",
+	} {
+		if strings.Contains(why, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// selfcheckVerdict 把数字压成一个结论 + 一句人话。// selfcheckVerdict 把数字压成一个结论 + 一句人话。
 // 纯函数，方便单测（selfcheck_test.go）。
 //
 // egressBps > 0 表示这条会话叠了第二跳出口，并且出口自己量到过速度。那时
@@ -123,6 +164,17 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	// 答案了，不用再等一轮真机。
 	e.logDNSDiagnosis()
 	tunnelBps, tunnelWhy := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
+	// 首测被 DNS 拖住时不下判据，等一拍再量（0.2.182）。
+	if tunnelBps <= 0 && selfcheckRetryWorth(tunnelWhy) {
+		e.sess.logf(
+			"[selfcheck] 首测没拿到数据，原因是宿主栈 DNS 还没切进隧道（刚连上）：%d 秒后重测一次，本轮先不下判据",
+			int(selfcheckRetryDelay/time.Second))
+		time.Sleep(selfcheckRetryDelay)
+		if !e.selfcheckStillOn(endpoint) {
+			return
+		}
+		tunnelBps, tunnelWhy = warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
+	}
 	if tunnelBps <= 0 && tunnelWhy != "" {
 		// 带上原因：`tunnel=n/a` 本身分不出「DNS 挂 / IP 不通 / TLS 被拦 / 真没转发」，
 		// 而这四种的下一刀完全不同（0.2.171 真机两轮 n/a 就是这么白丢的）。

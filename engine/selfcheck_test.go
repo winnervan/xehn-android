@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestSelfcheckVerdict 钉住 [selfcheck] 的四条结论。
 //
@@ -53,5 +56,56 @@ func TestSelfcheckKBPerSec(t *testing.T) {
 	}
 	if got := kbPerSec(2048 * 1024); got != "2048KB/s" {
 		t.Fatalf("2048 KB/s 写成 %q", got)
+	}
+}
+
+// ── 0.2.182：首测被 DNS 拖住时不下判据 ─────────────────────────────────────
+
+// TestSelfcheckRetryWorth 钉住「哪种首测失败值得等一拍重测」。
+//
+// 真机 0.2.181 原文（连接 8.9s 成功，自检在第 2 秒就跑了）：
+//
+//	[selfcheck] 隧道测速失败原因：proof.ovh.net → 没有收到数据（连接: dial tcp: lookup proof.ovh.net: i/o timeout）
+//	             （DNS：宿主栈解析域名超时 —— 这条坏了时所有「用域名」的功能都会失败…）
+//	[selfcheck] ep=8.6.112.173:2408 … tunnel=n/a verdict=tunnel_unreachable
+//	[vpn] 出口实测速度 ≈1.9 MB/s（JP家宽40）        ← 同一条连接，30 秒后
+func TestSelfcheckRetryWorth(t *testing.T) {
+	yes := []string{
+		"proof.ovh.net → 没有收到数据（连接: dial tcp: lookup proof.ovh.net: i/o timeout）（DNS：宿主栈解析域名超时 —— 这条坏了时所有「用域名」的功能都会失败，不只是测速；先用 1.1.1.1:443 这类字面 IP 验证隧道是否在转发）",
+		"speed.cloudflare.com → lookup speed.cloudflare.com: i/o timeout",
+		`Unable to resolve host "speed.cloudflare.com": No address associated with hostname`,
+	}
+	for _, why := range yes {
+		if !selfcheckRetryWorth(why) {
+			t.Errorf("DNS 形状的首测失败应该重测一次：%q", why)
+		}
+	}
+	no := []string{
+		// 字面 IP 拨不通 = 隧道真没转发，重测只会把正确结论推后 18 秒。
+		"1.1.1.1 → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）",
+		"proof.ovh.net → TLS 握手失败: remote error: tls: handshake failure",
+		"",
+	}
+	for _, why := range no {
+		if selfcheckRetryWorth(why) {
+			t.Errorf("这不是 DNS 没就绪，不该重测：%q", why)
+		}
+	}
+}
+
+// TestSelfcheckDelayIsLongEnough 守「自检不许在刚连上那几秒跑」。
+//
+// 必读 §7 第 4 条从 0.2.176 起一直没做，代价就是 0.2.181 那一行
+// `verdict=tunnel_unreachable` 旁边的 `出口实测速度 ≈1.9 MB/s`。
+// 15 秒是「宿主机 DNS 切进隧道 + 首包 + TLS 慢启动」都过去的时间量级。
+func TestSelfcheckDelayIsLongEnough(t *testing.T) {
+	if selfcheckDelay < 15*time.Second {
+		t.Fatalf("selfcheckDelay=%v 太短：刚连上时宿主栈 DNS 还没切进隧道，"+
+			"会量出 tunnel_unreachable 的假阴性（0.2.181 真机 2s 判死、30s 量到 1.9MB/s）",
+			selfcheckDelay)
+	}
+	if selfcheckRetryDelay <= 0 || selfcheckRetryDelay > 15*time.Second {
+		t.Fatalf("selfcheckRetryDelay=%v 不合理：重测那一拍要够 DNS 切过来，又不能把结论拖太久",
+			selfcheckRetryDelay)
 	}
 }
