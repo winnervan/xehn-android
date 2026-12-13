@@ -1,0 +1,6 @@
+### selftest.log
+# github.com/xhwarp/android-engine [github.com/xhwarp/android-engine.test]
+./egress_native_warp_openvpn.go:719:73: undefined: ow
+FAIL	github.com/xhwarp/android-engine [build failed]
+FAIL
+
