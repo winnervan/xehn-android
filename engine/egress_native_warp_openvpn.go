@@ -217,7 +217,27 @@ func frontProbeVerdictOf(flaps int, state frontProbeState) frontProbeVerdict {
 //
 // 为什么不用本引擎的 socket 直接测：本进程在隧道内，直连测的是「这条链路」，而
 // 不是「内核里那条 wireguard 出站」。只有让内核去拨，才能证明对流量的那条路是通的。
-func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, report func(string)) error {
+func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, waitReady func(), report func(string)) error {
+	// **先等内核里那条 wireguard 出站真的能过字节**（0.2.178）。
+	//
+	// 真机 0.2.177 的四次尝试，每一次的原文都是同一个形状：
+	//
+	//	[tunnel] WARP 前置移交内核 wireguard 出站（8.6.112.39:2408，MTU 1280…）
+	//	[tunnel] [mihomo] [WG](warp-base) UDP bind has been updated / Interface state … now Up
+	//	[tunnel] 前置交接后数据面未通（第 1/3 次）：Timeout
+	//	[tunnel] [front] 前置心跳 1 失败：Timeout（连续 1 次，内核自报重握手 0 次）
+	//	[tunnel] 前置 8.6.112.39:2408 本轮不成立（第 1/2 次）：换端点重来
+	//
+	// 内核刚 `Interface state … now Up`、握手响应还没回来（下一行才是
+	// `Received handshake response`），我们就拿 2.5 秒去问它「能不能转发」——
+	// 这是在测「内核起没起来」，不是在测「前置好不好」。判据再准也救不了问错的问题。
+	//
+	// `waitWarpBaseReady` 本来就是为这件事写的（0.2.150 起就用于出口预热），
+	// 只是它一直排在交接探测**之后**。这一版把它提到前面：先等就绪，再判数据面。
+	// 就绪等待最多 10 秒；就绪不了的那条链路，本来也该换端点。
+	if waitReady != nil {
+		waitReady()
+	}
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
 		msg, ms, err := subout.ProbeProxyDelay(
@@ -685,7 +705,9 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	// 30 秒后才重握手恢复。这里 2.5 秒 × 3 次就能把这条坏会话挑出来，交给上层
 	// 换端点重来。
 	if warpBase != nil {
-		if perr := probeWarpBaseDataPlane(apiPort, fw, report); perr != nil {
+		if perr := probeWarpBaseDataPlane(apiPort, fw, func() {
+			b.waitWarpBaseReady(ctx, apiPort, report)
+		}, report); perr != nil {
 			return apiPort, mixedPort, perr
 		}
 		// 交接验过之后开始心跳：出口预热这 32 秒里前置到底还活着没有，
