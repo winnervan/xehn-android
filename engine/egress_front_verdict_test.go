@@ -85,6 +85,67 @@ func TestFrontProbeEarlyVerdictOnlyAppliesToFirstTry(t *testing.T) {
 	}
 }
 
+// TestFrontFlapFloodThreshold 是 0.2.167 的**行为合同**。
+//
+// 真机 0.2.166 第 3 轮：`内核自报前置重握手` 数到 **22 次**，中间连着
+// `Handshake did not complete after 5 seconds, retrying (try 2…19)` ——
+// wireguard 一直在握不上手。可心跳那几次偏偏通（170ms），于是这条端点既没被
+// 判死也没被遗忘，下一轮又从缓存排到最前（实测 2081 → 1511 → 571 KB/s 一路掉）。
+//
+// 判据必须**在健康轮次不误触发**：健康时 flaps 是 0–1 次。
+func TestFrontFlapFloodThreshold(t *testing.T) {
+	if frontFlapVerdict(0) || frontFlapVerdict(1) || frontFlapVerdict(2) {
+		t.Fatal("0~2 次重握手属于正常抖动/空闲重握手，不该判坏")
+	}
+	if !frontFlapVerdict(frontFlapFlood) {
+		t.Fatalf("%d 次（阈值）必须判坏", frontFlapFlood)
+	}
+	if !frontFlapVerdict(22) {
+		t.Fatal("真机那 22 次必须判坏 —— 这正是这一版要抓的")
+	}
+	// 阈值不能低到把已知的正常行为（§6 第 1 条）算进去。
+	if frontFlapFlood < 3 {
+		t.Fatalf("阈值 %d 太低：会把正常空闲重握手误判成坏会话", frontFlapFlood)
+	}
+}
+
+// TestFrontWatchFloodFiresOnce 钉住「只回调一次」。
+//
+// 陆续数到 22 次时如果每次都回调，就会反复摘同一个端点、反复打日志；
+// 而摘除动作本身没有累积效果（第一次就摘干净了）。
+func TestFrontWatchFloodFiresOnce(t *testing.T) {
+	var calls []int
+	w := newFrontWatch(func(string) {})
+	w.setFloodHook(func(flaps int) { calls = append(calls, flaps) })
+
+	line := "[mihomo] [WG](warp-base) peer(…) - " +
+		"Handshake did not complete after 5 seconds, retrying (try 2)"
+	for i := 0; i < 22; i++ {
+		w.observe(line)
+	}
+
+	if len(calls) != 1 {
+		t.Fatalf("回调应只发生一次，实际 %d 次：%v", len(calls), calls)
+	}
+	if calls[0] != frontFlapFlood {
+		t.Fatalf("回调应在第 %d 次时触发，实际第 %d 次", frontFlapFlood, calls[0])
+	}
+	if got := w.flapsNow(); got != 22 {
+		t.Fatalf("flaps 应照常数到 22，实际 %d", got)
+	}
+}
+
+// TestFrontWatchNoFloodHookIsSafe 守「没装回调时不许 panic」。
+func TestFrontWatchNoFloodHookIsSafe(t *testing.T) {
+	w := newFrontWatch(func(string) {})
+	for i := 0; i < 10; i++ {
+		w.observe("[mihomo] [WG](warp-base) peer(…) - Retrying handshake because we stopped hearing back after 15 seconds")
+	}
+	if got := w.flapsNow(); got != 10 {
+		t.Fatalf("计数应照常，实际 %d", got)
+	}
+}
+
 // TestFrontWatchFlapsNow 钉住 flapsNow 的读法：nil 安全、计数与 observe 一致。
 //
 // 交接探测会在网络坏掉的时刻调用它，那一刻最容易出问题的就是「fw 还是 nil」

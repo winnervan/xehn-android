@@ -281,6 +281,27 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	// 前置旁证：内核自报的重握手 + 主动心跳（见 front_watch.go）。
 	// 只读，不参与决策；失败轮结束后会打一行小结。
 	fw := newFrontWatch(report)
+	// 前置重握手超标 → 把这条端点从「已验证」里摘掉（0.2.167）。
+	//
+	// 真机 0.2.166：8.6.112.117 连续三轮被缓存排到最前，每轮的上游实测都在掉
+	// （2081 → 1511 → 571 KB/s），最后一轮 `交接后不转发`；而同一轮里
+	// `内核自报前置重握手` 数到 22 次、连续 `Handshake did not complete after
+	// 5 seconds (try 2…19)`。那点残余流量让心跳还能通 170ms，于是它既不算死、
+	// 也不被遗忘 —— 下次又排最前。
+	//
+	// 这里不等它彻底死：flaps 过阈值就摘。endpoint 是外层循环变量，用闭包捕获
+	// 当前的 baseEndpoint 即可（每轮都会重新设置一次）。
+	fw.setFloodHook(func(flaps int) {
+		ep := baseEndpoint
+		if ep == "" {
+			return
+		}
+		report(fmt.Sprintf(
+			"[front] 前置重握手 %d 次（阈值 %d）：这条会话已失效，摘掉端点 %s，下次不再优先选它",
+			flaps, frontFlapFlood, ep))
+		b.forgetVerifiedEndpoint(req.Proto, ep)
+		b.forgetEndpointIf(req.Proto, ep)
+	})
 	// 中继死因（0.2.160）：内核自报某条出口 ping-restart 超时 = 它已经不转发，
 	// 立刻记进失败记忆，下一轮排序不再选它（见 openvpn_watch.go）。
 	ow := newOpenVPNWatch(report, b.markOpenVPNFailed)

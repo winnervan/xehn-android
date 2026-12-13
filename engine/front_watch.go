@@ -47,6 +47,27 @@ var frontFlapMarkers = []string{
 	"Handshake did not complete after",
 }
 
+// frontFlapFlood 是「前置这条会话已经不能用了」的重握手次数阈值（0.2.167）。
+//
+// 真机 0.2.166 第 3 轮：`内核自报前置重握手` 一路数到 **22 次**，中间夹着
+// 连续 `Handshake did not complete after 5 seconds, retrying (try 2…19)` ——
+// 也就是 wireguard 一直在握不上手。可 `fw` 心跳那几次偏偏是通的（170ms），
+// 于是这条端点既没被判死、也没被遗忘，下一次连接又从缓存里排到最前。
+//
+// 6 次取值依据：健康轮次里 flaps 是 0–1 次（`Retrying handshake because we
+// stopped hearing back` 是已知的正常空闲行为，见 §6）。6 次意味着至少三个
+// 完整的 5s/15s 周期都没握上，那时候会话已经不是「抖」而是「坏」。
+//
+// 刻意**不做**的事：不在超标时断开重连 —— 用户可能正靠那点残余流量在用；
+// 只把这条端点从「已验证」池里摘掉，下一轮换一个。
+const frontFlapFlood = 6
+
+// frontFlapVerdict 判断这条前置会话是不是已经坏到该从缓存里摘掉。
+// 纯函数，便于用例把阈值钉住。
+func frontFlapVerdict(flaps int) bool {
+	return flaps >= frontFlapFlood
+}
+
 // frontFlapLine 报告这一行内核日志是否代表「前置会话断了」。纯函数，便于用例钉住。
 func frontFlapLine(line string) bool {
 	for _, m := range frontFlapMarkers {
@@ -68,6 +89,11 @@ type frontWatch struct {
 	streak int // 当前连续失败次数
 	worst  int // 连续失败的最大值
 	rounds int // 心跳轮次
+
+	// onFlood 在 flaps 第一次达到 frontFlapFlood 时回调一次（0.2.167）。
+	// 只回调一次：再回调也做同样的事（摘掉同一个端点），没有信息量。
+	onFlood    func(flaps int)
+	floodFired bool
 }
 
 func newFrontWatch(report func(string)) *frontWatch {
@@ -87,8 +113,28 @@ func (w *frontWatch) observe(line string) {
 	w.mu.Lock()
 	w.flaps++
 	n := w.flaps
+	// 越过阈值时只触发一次（0.2.167）：这条会话已经坏到该被摘掉，
+	// 再触发也只是重复摘同一个端点。
+	var fire func(int)
+	if w.onFlood != nil && !w.floodFired && frontFlapVerdict(n) {
+		w.floodFired = true
+		fire = w.onFlood
+	}
 	w.mu.Unlock()
 	w.report(fmt.Sprintf("[front] 内核自报前置重握手（第 %d 次）：%s", n, strings.TrimSpace(line)))
+	if fire != nil {
+		fire(n)
+	}
+}
+
+// setFloodHook 装上「重握手超标就把这条端点摘掉」的回调。
+func (w *frontWatch) setFloodHook(fn func(flaps int)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onFlood = fn
 }
 
 // startHeartbeat 起一个 10 秒一拍、最多 120 秒的心跳，返回前不阻塞。
