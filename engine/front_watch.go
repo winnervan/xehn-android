@@ -71,6 +71,11 @@ const (
 // 0.2.177 更直接：`心跳 5/6 通（最长连续失败 1 次）` 的同时
 // `前置重握手 6 次（阈值 6）：这条会话已失效，摘掉端点 8.6.112.231:2408`。
 // 也就是说：**一边说链路通，一边把它扔进垃圾桶。**
+//
+// 0.2.180 再收紧一档：这一句只表示「**这一次** initiation 没在 5 秒内被应答」，
+// 而 awg 的垃圾包/i1 会把应答推后。所以它只记账，**等后续应答来销账**——
+// 之后收到 `Received handshake response` / `transport packet lined up` 就退回
+// （见 frontHealMarkers 与 observe）。真断的会话没有人销账，阈值照旧会到。
 var frontFlapMarkers = []string{
 	"Handshake did not complete after",
 }
@@ -80,6 +85,28 @@ var frontFlapMarkers = []string{
 // 只打一行提示、**不计数**：它出现的频率完全取决于空闲时长，不是健康度指标。
 var frontIdleMarkers = []string{
 	"Retrying handshake because we stopped hearing back",
+}
+
+// frontHealMarkers 是「这只 peer 其实又握上了、而且链路在过字节」的原话（0.2.180）。
+//
+// 为什么单靠 `Handshake did not complete after` 还不够：0.2.179 真机同一轮里，
+// 它在**数据面已经通了**的情况下照样出现，紧接着下一行就是握手应答：
+//
+//	[tunnel] 前置就绪（warp-base 可过数据，1s）
+//	[tunnel] 前置交接后数据面已通：167 ms（第 1/3 次）      ← 这条链路是好的
+//	[tunnel] [front] 内核自报前置重握手（第 4 次）：… Handshake did not complete after 5 seconds, retrying (try 3)
+//	[tunnel] [mihomo] [WG](warp-base) peer(…) - Received handshake response   ← 同一秒就握上了
+//	[tunnel] [front] 内核自报前置重握手（第 5 次）：… retrying (try 4)
+//	[tunnel] [front] 前置小结：心跳 0/0 通（最长连续失败 0 次），内核自报重握手 5 次
+//
+// 而那一轮 `[selfcheck] … egress=775KB/s tunnel=802KB/s`。
+//
+// 机制：awg 的 `jc/jmin/jmax` 垃圾包与 `i1` 会把握手应答推后，wireguard 那个 5 秒
+// 定时器会在**应答到达之前**到期；到期后它会再发一次 initiation 并打印这句话 ——
+// 也就是「这一次尝试超时」，不是「这条会话断了」。判据必须等「之后有没有应答」。
+var frontHealMarkers = []string{
+	"Received handshake response",
+	"transport packet lined up with another msg type",
 }
 
 // frontFlapFlood 是「前置这条会话已经不能用了」的重握手次数阈值（0.2.167）。
@@ -125,6 +152,19 @@ func frontIdleLine(line string) bool {
 	return false
 }
 
+// frontHealLine 判断这一行是不是「其实又握上了 / 链路在过字节」的证据（0.2.180）。
+//
+// 它不是「断线判据」，而是**撤回**上一次断线判据的依据：命中它就把还没被应答的
+// 那一次重握手计数退回（见 observe）。
+func frontHealLine(line string) bool {
+	for _, m := range frontHealMarkers {
+		if strings.Contains(line, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // frontWatch 汇总前置的两类旁证。
 type frontWatch struct {
 	report func(string)
@@ -151,6 +191,28 @@ type frontWatch struct {
 
 	// idleReported 让「正常空闲重握手」只报一次（0.2.179）。
 	idleReported bool
+
+	// unresolved / healedFlaps 记「数了一次重握手，之后到底有没有再握上」（0.2.180）。
+	//
+	// unresolved=true 表示最近那次计数还没有握手应答来销账。任何一句 frontHealMarkers
+	// 命中就把它退回一次（flaps--）、healedFlaps++ —— 也就是说：
+	//
+	//	真断会话：initiation 一直没应答 → 没人销账 → 计数一路涨到阈值 → 摘端点（照旧）
+	//	健康会话：每次超时之后紧接着 `Received handshake response` → 退回 → 计数停在 0
+	//
+	// 这正是 0.2.179 真机里「数据面已通、egress=775KB/s，flaps 却在爬」的解法：
+	// 那句话只说明**这一次尝试**超时，不说明会话不成立。
+	unresolved  bool
+	healedFlaps int
+
+	// endpoint 是这份账记在哪个前置端点上（0.2.180）。
+	//
+	// 0.2.179 真机暴露的两笔账串了：同一轮里换端点重来时，`fw` 不重建，
+	// 于是新端点（8.6.112.106，刚实测 577KB/s 达标）一上来就继承了上一个端点的
+	// 5 次重握手，第 6 次一到就被摘掉 —— 它自己一次都没失败过。
+	//
+	// 换端点 = 换会话，账必须清零（见 noteEndpoint）。
+	endpoint string
 
 	// portOK / portFail 记「控制器本身取不到」的次数（0.2.177）。
 	//
@@ -207,11 +269,33 @@ func (w *frontWatch) observe(line string) {
 		}
 		return
 	}
+	// 「又握上了」：把最近那次还没销账的重握手计数退回（0.2.180）。
+	if frontHealLine(line) {
+		w.mu.Lock()
+		retract := w.unresolved
+		var n, healed int
+		if retract {
+			w.unresolved = false
+			if w.flaps > 0 {
+				w.flaps--
+			}
+			w.healedFlaps++
+			n, healed = w.flaps, w.healedFlaps
+		}
+		w.mu.Unlock()
+		if retract {
+			w.report(fmt.Sprintf(
+				"[front] 重握手之后又收到握手应答（自愈）：重握手计数退回 %d 次（累计已自愈 %d 次，不计入会话失效）",
+				n, healed))
+		}
+		return
+	}
 	if !frontFlapLine(line) {
 		return
 	}
 	w.mu.Lock()
 	w.flaps++
+	w.unresolved = true
 	n := w.flaps
 	// 越过阈值时只触发一次（0.2.167）：这条会话已经坏到该被摘掉，
 	// 再触发也只是重复摘同一个端点。
@@ -235,6 +319,36 @@ func (w *frontWatch) setFloodHook(fn func(flaps int)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.onFlood = fn
+}
+
+// noteEndpoint 记下这份账现在记在哪个前置端点上；换端点就把计数清零（0.2.180）。
+//
+// 真机 0.2.179 的原文（这就是要修的东西）：一轮里换端点重来之后，
+//
+//	[tunnel] [front] 内核自报前置重握手（第 6 次）：… Handshake did not complete after 5 seconds, retrying (try 2)
+//	[tunnel] [front] 前置重握手 6 次（阈值 6）：这条会话已失效，摘掉端点 8.6.112.106:2408
+//
+// 而 8.6.112.106 是**刚换上的新端点**，上游实测 577KB/s 达标，它自己还没失败过一次 ——
+// 那 6 次里有 5 次属于上一个端点。计数不归零 = 让新端点替旧端点背锅。
+func (w *frontWatch) noteEndpoint(ep string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if ep == w.endpoint {
+		w.mu.Unlock()
+		return
+	}
+	prev := w.endpoint
+	w.endpoint = ep
+	w.flaps = 0
+	w.unresolved = false
+	w.floodFired = false
+	w.mu.Unlock()
+	if prev != "" && ep != "" {
+		w.report(fmt.Sprintf(
+			"[front] 换了前置端点（%s → %s）：重握手计数清零，新会话自己重新记账", prev, ep))
+	}
 }
 
 // setAPIPort 记下当前内核的 REST 端口（0.2.177）。
@@ -481,6 +595,11 @@ func (w *frontWatch) summary() string {
 	}
 	base := fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次",
 		w.ok, w.ok+w.fail, w.worst, w.flaps)
+	if w.healedFlaps > 0 {
+		// 必须写出来（0.2.180）：否则「重握手 0 次」会被读成「内核一次没重握手」，
+		// 而实际是重握手之后每次都被应答销账了 —— 这两种情况的下一刀完全不同。
+		base += fmt.Sprintf("；另有 %d 次重握手后自愈（已销账，不计）", w.healedFlaps)
+	}
 	if w.portFail > 0 {
 		// 有端口失效时**必须写出来**：否则「心跳 4/6 通」会被读成「前置有两次不通」。
 		base += fmt.Sprintf("；另有 %d 次没问到（控制器不可达，不计）", w.portFail)

@@ -194,7 +194,12 @@ object VpnLog {
         // 注意：内核自己的日志会被包一层 `[mihomo] `（subout 的 log pump 统一加前缀），
         // 所以这里必须用 contains 而不是 startsWith —— 否则「免限流」根本命中不了，
         // 等于什么都没改。
-        line.contains("[内核]") || line.startsWith("[selfcheck]") || line.contains("[出口]")
+        // 0.2.180 起把 `[front]` 也加进来：这一版的判据就是「重握手之后有没有应答销账」，
+        // 而它恰恰在**坏会话**（连续 try 2…19，一次 [front] 一行）里最需要被看见 ——
+        // 旧白名单里没有它，那种轮次上手写二十来行正好撞进「同类 3 行/秒」，
+        // 等于把判据本身喂给了限流（0.2.161 给 `[出口]` 加白名单是同一个教训）。
+        line.contains("[内核]") || line.startsWith("[selfcheck]") ||
+            line.contains("[出口]") || line.contains("[front]")
 
     private fun appendInternal(ctx: Context, line: String, urgent: Boolean) {
         // 诊断行与崩溃标记同级：免限流、免明细过滤（见 mustKeep）。

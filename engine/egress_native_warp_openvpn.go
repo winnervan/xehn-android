@@ -398,6 +398,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 		baseEndpoint = baseSess.Endpoint
 		b.rememberEndpoint(req.Proto, baseEndpoint)
+		// 换端点 = 换会话：重握手计数不许从上一条继承（0.2.180）。
+		fw.noteEndpoint(baseEndpoint)
 
 		subout.SetLogf(func(s string) {
 			fw.observe(s)
