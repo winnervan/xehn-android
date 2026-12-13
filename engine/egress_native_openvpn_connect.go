@@ -52,6 +52,19 @@ const (
 	// 缩窗直接省在用户身上：失败轮 39.5s → ≈27s。
 	nativeOpenVPNWarmupWindow = 20 * time.Second
 
+	// nativeOpenVPNWarmupWindowDead 是**最近失败过**的候选的预热窗口（0.2.162）。
+	//
+	// 依据是 0.2.160 真机的失败轮：3 中继 31.6s、2 中继 38.4s，而那批候选正是
+	// 上一轮刚烧满窗口、已经记进失败记忆的同一批。它们的失败形态是「窗口到了
+	// 也没开始转发」，不是「这次运气差」，再给满 20s 只是把同样的死法重放一遍。
+	//
+	// 8s 的取值下限来自**成功轮**的实测：开始连接到「中继预热通过」最快 6.5s，
+	// 中继自己那一段通常 <10s。也就是说 8s 足够任何一条健康中继在最顺的情况下
+	// 自证；给不够就说明它本来也要靠运气。
+	//
+	// 效果：失败轮从 ≈31s 压到 ≈12s（列表都不健康时），而健康候选仍享满窗口。
+	nativeOpenVPNWarmupWindowDead = 8 * time.Second
+
 	// nativeOpenVPNWarmupReqTimeout 是单次预热请求的上限。
 	//
 	// 必须**大于**出站自己的握手上限才有效：4s 会让每次请求都在握手中间被取消，
@@ -235,6 +248,21 @@ func (b *warpBackend) warmupNativeOpenVPN(
 	ctx context.Context, apiPort, mixedPort int, exitName, label string,
 	report func(string),
 ) error {
+	return b.warmupNativeOpenVPNWindow(ctx, apiPort, mixedPort, exitName, label,
+		nativeOpenVPNWarmupWindow, report)
+}
+
+// warmupNativeOpenVPNWindow 是 warmupNativeOpenVPN 的显式窗口版本（0.2.162）。
+//
+// 窗口是可变量：最近失败过的候选只给 nativeOpenVPNWarmupWindowDead。
+// 并行预热时窗口就是**每个候选各自**的等待上限，缩窗直接省在用户的失败轮上。
+func (b *warpBackend) warmupNativeOpenVPNWindow(
+	ctx context.Context, apiPort, mixedPort int, exitName, label string,
+	window time.Duration, report func(string),
+) error {
+	if window <= 0 {
+		window = nativeOpenVPNWarmupWindow
+	}
 	// 先等**前置**（warp-base）真的能过数据，再去拉 OpenVPN 出口（0.2.132）。
 	//
 	// 真机证据（2026-12-10 22:5x，0.2.131）：同一个节点 jp-122.222.94.18
@@ -244,7 +272,7 @@ func (b *warpBackend) warmupNativeOpenVPN(
 	// 所以先把前置等通，再让出口拨号 —— 这一步最多花 10s，但能省掉整轮 32s + 换节点。
 	b.waitWarpBaseReady(ctx, apiPort, report)
 	if apiPort > 0 && exitName != "" {
-		err, unavailable := b.warmupNativeViaAPI(ctx, apiPort, exitName, label, report)
+		err, unavailable := b.warmupNativeViaAPI(ctx, apiPort, exitName, label, window, report)
 		if err == nil {
 			return nil
 		}
@@ -253,7 +281,7 @@ func (b *warpBackend) warmupNativeOpenVPN(
 		}
 		report("出口 delay API 不可用，改用 mixed-port 探测…")
 	}
-	return b.warmupNativeViaMixedPort(ctx, mixedPort, label, report)
+	return b.warmupNativeViaMixedPort(ctx, mixedPort, label, window, report)
 }
 
 // warpBaseProxyName 是 mihomo 配置里前置出站的名字（与 subout/config.go 的
@@ -301,8 +329,12 @@ func (b *warpBackend) waitWarpBaseReady(ctx context.Context, apiPort int, report
 // 返回值 unavailable=true 表示「这个接口用不了」（连不上/404），调用方应该
 // 回落到 mixed-port；否则 err 就是这次出口的真实失败原因。
 func (b *warpBackend) warmupNativeViaAPI(
-	ctx context.Context, apiPort int, exitName, label string, report func(string),
+	ctx context.Context, apiPort int, exitName, label string, window time.Duration,
+	report func(string),
 ) (err error, unavailable bool) {
+	if window <= 0 {
+		window = nativeOpenVPNWarmupWindow
+	}
 	// 单次预算 15s：VPN Gate 的握手实测 4.8–12.5s（见 handshakeWindow 注释），
 	// 15s 能覆盖健康节点的长尾，又不会把一个死节点拖满整个窗口。
 	const perTry = 15 * time.Second
@@ -310,7 +342,7 @@ func (b *warpBackend) warmupNativeViaAPI(
 	// 之后每一次都只是一次请求 —— 留 15s 反而让 32s 的窗口只够跑两次，
 	// 轮换的三个目标里有一个根本没机会被试到。7s 让窗口能覆盖全部三个目标。
 	const perTryAfterFirst = 7 * time.Second
-	deadline := time.Now().Add(nativeOpenVPNWarmupWindow)
+	deadline := time.Now().Add(window)
 	started := time.Now()
 	tries := 0
 	var lastMsg string
@@ -323,6 +355,16 @@ func (b *warpBackend) warmupNativeViaAPI(
 		budget := perTry
 		if tries > 1 {
 			budget = perTryAfterFirst
+		}
+		// 探测预算不得超过窗口剩余（0.2.162）。
+		//
+		// 没有这一条，短窗就是摆设：窗口 8s 而第一次探测给 15s，实际会等 15s
+		// 才回到循环条件 —— 失败轮省下来的 12 秒又被吃回去了。
+		if rest := time.Until(deadline); rest < budget {
+			budget = rest
+		}
+		if budget < time.Second {
+			budget = time.Second
 		}
 		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(budget/time.Millisecond))
 		if derr != nil {
@@ -349,7 +391,7 @@ func (b *warpBackend) warmupNativeViaAPI(
 	if lastMsg == "" {
 		lastMsg = "窗口内没有一次探测完成"
 	}
-	return fmt.Errorf("出口在 %s 内没能开始转发: %s", nativeOpenVPNWarmupWindow, lastMsg), false
+	return fmt.Errorf("出口在 %s 内没能开始转发: %s", window, lastMsg), false
 }
 
 // tailMsg 截短内核返回的错误，避免一行日志被证书/路径刷满。
@@ -369,8 +411,12 @@ func tailMsg(s string) string {
 // 保留它只作为 API 不可用时的兜底。它的致命限制见 warmupNativeOpenVPN 的注释：
 // 入站的 5s 上限 + retry(10 次) 会把「握手需要更久」误判成「节点死了」。
 func (b *warpBackend) warmupNativeViaMixedPort(
-	ctx context.Context, mixedPort int, label string, report func(string),
+	ctx context.Context, mixedPort int, label string, window time.Duration,
+	report func(string),
 ) error {
+	if window <= 0 {
+		window = nativeOpenVPNWarmupWindow
+	}
 	if mixedPort <= 0 {
 		return fmt.Errorf("内核 mixed-port 未就绪，无法预热出口")
 	}
@@ -378,8 +424,13 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 	if err != nil {
 		return err
 	}
+	// 请求上限也要压在窗口内（0.2.162）：短窗下给 12s 会直接越过窗口。
+	reqTimeout := nativeOpenVPNWarmupReqTimeout
+	if window < reqTimeout {
+		reqTimeout = window
+	}
 	cli := &http.Client{
-		Timeout: nativeOpenVPNWarmupReqTimeout,
+		Timeout: reqTimeout,
 		Transport: &http.Transport{
 			Proxy:             http.ProxyURL(proxyURL),
 			DisableKeepAlives: true,
@@ -389,7 +440,7 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 		},
 	}
 
-	deadline := time.Now().Add(nativeOpenVPNWarmupWindow)
+	deadline := time.Now().Add(window)
 	started := time.Now()
 	attempts := 0
 	var lastErr error
@@ -427,7 +478,7 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 	if lastErr == nil {
 		lastErr = fmt.Errorf("窗口内没有任何请求完成")
 	}
-	return fmt.Errorf("出口在 %s 内没能开始转发: %w", nativeOpenVPNWarmupWindow, lastErr)
+	return fmt.Errorf("出口在 %s 内没能开始转发: %w", window, lastErr)
 }
 
 // verifyNativeOpenVPNEgress 在连接期把出口真正拉起来，必要时换中继。
@@ -479,11 +530,20 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			continue
 		}
 		spawned++
-		go func(i int, exitName, nodeID string) {
+		// 窗口按候选给（0.2.162）：刚失败过的只给短窗。
+		//
+		// 并行预热下「窗口」= 每个候选各自的等待上限，所以这里缩的是**失败轮**
+		// 的总时长：三个候选全都刚死过时，整轮从 ≈31s 压到 ≈12s，而只要有
+		// 一个新的/健康的候选，它照旧享受满窗。
+		window := nativeOpenVPNWarmupWindow
+		if b.openVPNRecentlyFailed(nodeID) {
+			window = nativeOpenVPNWarmupWindowDead
+		}
+		go func(i int, exitName, nodeID string, window time.Duration) {
 			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
-			err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, exitName, nodeID)
+			err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, exitName, nodeID, window)
 			results <- warmResult{idx: i, name: exitName, node: nodeID, err: err}
-		}(i, exitName, nodeID)
+		}(i, exitName, nodeID, window)
 	}
 
 	if spawned == 0 {
@@ -656,10 +716,13 @@ func nodeIPFromID(id string) string {
 // 主循环只报「谁先到 / 谁失败」，细节留给失败分支的错误信息。
 // mixedPort 传 0：并行阶段只能按出口名探测，绝不能用混合端口（那是走组的，
 // 会把别的候选的流量算到这个候选头上）。
+//
+// 0.2.162 起多一个 window 参数：最近失败过的候选只给短窗（见
+// nativeOpenVPNWarmupWindowDead），未知/健康的候选给满窗。
 func (b *warpBackend) warmupNativeOpenVPNQuiet(
-	ctx context.Context, apiPort int, exitName, nodeID string,
+	ctx context.Context, apiPort int, exitName, nodeID string, window time.Duration,
 ) error {
-	return b.warmupNativeOpenVPN(ctx, apiPort, 0, exitName, nodeID, func(string) {})
+	return b.warmupNativeOpenVPNWindow(ctx, apiPort, 0, exitName, nodeID, window, func(string) {})
 }
 
 // confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。

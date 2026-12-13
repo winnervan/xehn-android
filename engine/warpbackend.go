@@ -803,10 +803,21 @@ func (b *warpBackend) recentFailedOpenVPNIDs() map[string]bool {
 	return out
 }
 
-// freshOpenVPNIDs 过滤掉 openvpnFailTTL 内失败过的节点。
+// freshOpenVPNIDs 把 openvpnFailTTL 内失败过的节点**排到候选末尾**。
 //
-// 全都失败过时（例如用户刚切到一个整体不可用的国家）清空记忆、原样返回：
-// 宁可再试一遍，也不要让「再点一次连接」变成永远没有候选。
+// 0.2.162 换口径。以前「全都失败过」时整体清空记忆、原样返回（口径：宁可再试
+// 一遍也不要没有候选）—— 真机 0.2.160 的代价写得很清楚：3 中继 31.6s、
+// 2 中继 38.4s，而那批候选正是上一轮刚烧满窗口的同一批，清空记忆等于把同样的
+// 死法按同样顺序重放一遍，用户白等 30 秒。
+//
+// 现在的分工：
+//
+//	记忆只用于「排序 + 窗口」，**不再删除候选**；
+//	失败过的垫到最后（宁可最后才试，也不让它们占住开头）；
+//	它们的预热窗口由 nativeOpenVPNWarmupWindowDead 缩短（见那里）。
+//
+// 保留候选是底线：用户可能刚切到一个整体不可用/整体抖动的国家，直接扔掉候选
+// 会让「再点一次连接」变成永远没东西可试。
 func (b *warpBackend) freshOpenVPNIDs(ids []string, report func(string)) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -815,23 +826,46 @@ func (b *warpBackend) freshOpenVPNIDs(ids []string, report func(string)) []strin
 	}
 	now := time.Now()
 	fresh := make([]string, 0, len(ids))
-	skipped := 0
+	stale := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if at, ok := b.ovpnFailed[id]; ok && now.Sub(at) < openvpnFailTTL {
-			skipped++
+			stale = append(stale, id)
 			continue
 		}
 		fresh = append(fresh, id)
 	}
-	if len(fresh) == 0 {
-		report(fmt.Sprintf("全部 %d 个候选都在 %v 内失败过，清空失败记忆后重试", len(ids), openvpnFailTTL))
-		b.ovpnFailed = make(map[string]time.Time, 8)
+	if len(stale) == 0 {
 		return ids
 	}
-	if skipped > 0 {
-		report(fmt.Sprintf("跳过 %d 个最近失败过的节点（%v 内不重试）", skipped, openvpnFailTTL))
+	out := make([]string, 0, len(ids))
+	out = append(out, fresh...)
+	out = append(out, stale...)
+	if len(fresh) == 0 {
+		report(fmt.Sprintf(
+			"全部 %d 个候选都在 %v 内失败过：不丢候选，按旧顺序试但预热窗口缩到 %v",
+			len(ids), openvpnFailTTL, nativeOpenVPNWarmupWindowDead))
+		return out
 	}
-	return fresh
+	report(fmt.Sprintf("%d 个最近失败过的节点垫到最后（%v 内不优先试，窗口 %v）",
+		len(stale), openvpnFailTTL, nativeOpenVPNWarmupWindowDead))
+	return out
+}
+
+// openVPNRecentlyFailed 报告某个节点是否在 openvpnFailTTL 内真的失败过。
+//
+// 与 freshOpenVPNIDs 的区别：那个动顺序（连接期只做一次），这个只回答
+// 「这个候选该给满窗口还是短窗口」，并行预热时每个候选各问一次。
+func (b *warpBackend) openVPNRecentlyFailed(id string) bool {
+	if id == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	at, ok := b.ovpnFailed[id]
+	if !ok {
+		return false
+	}
+	return time.Since(at) < openvpnFailTTL
 }
 
 // OpenVPNProbe 是一次「真握手 + 真下载」的结果。
