@@ -82,8 +82,91 @@ func TestFreshOpenVPNIDsAllFailedKeepsOrder(t *testing.T) {
 	if left != 3 {
 		t.Fatalf("全失败也不许清空记忆，还剩 %d 条", left)
 	}
-	if len(lines) == 0 || !strings.Contains(lines[0], "预热窗口缩到") {
-		t.Fatalf("报告里要说明窗口会缩短，实际 %v", lines)
+	if len(lines) == 0 || !strings.Contains(lines[0], "短窗") {
+		t.Fatalf("报告里要说明用的是短窗，实际 %v", lines)
+	}
+}
+
+// TestFreshOpenVPNIDsWipesAfterThreeRounds 是 0.2.173 的**行为合同**。
+//
+// 0.2.162 的「全失败也保候选 + 8s 短窗」效果好，但真机 0.2.172 暴露了副作用：
+// **每一轮都是全失败**，于是每一轮都只给 8s。日志原文（连续三轮、九次预热全灭，
+// 而前置心跳一直 163–185ms 正常）：
+//
+//	[tunnel] 全部 3 个候选都在 10m0s 内失败过：不丢候选，按旧顺序试但预热窗口缩到 8s
+//
+// 短窗永远撞不上「前置刚好抖过去」的那一下。所以每连续 3 轮全灭就清一次记忆、
+// 给一轮满窗。
+func TestFreshOpenVPNIDsWipesAfterThreeRounds(t *testing.T) {
+	now := time.Now()
+	b := &warpBackend{}
+	ids := []string{"kr-a", "kr-b"}
+
+	refill := func() {
+		b.mu.Lock()
+		b.ovpnFailed = map[string]time.Time{"kr-a": now, "kr-b": now}
+		b.mu.Unlock()
+	}
+
+	// 前两轮：保持记忆、用短窗。
+	for round := 1; round <= 2; round++ {
+		refill()
+		var lines []string
+		got := b.freshOpenVPNIDs(ids, func(s string) { lines = append(lines, s) })
+		if len(got) != 2 {
+			t.Fatalf("第 %d 轮候选数不该变，实际 %v", round, got)
+		}
+		b.mu.Lock()
+		left := len(b.ovpnFailed)
+		b.mu.Unlock()
+		if left != 2 {
+			t.Fatalf("第 %d 轮不该清记忆（还没到 3 轮），还剩 %d 条", round, left)
+		}
+		if len(lines) == 0 || !strings.Contains(lines[0], "短窗") {
+			t.Fatalf("第 %d 轮应说明用短窗，实际 %v", round, lines)
+		}
+	}
+
+	// 第三轮：清记忆 + 满窗。
+	refill()
+	var lines []string
+	got := b.freshOpenVPNIDs(ids, func(s string) { lines = append(lines, s) })
+	if len(got) != 2 {
+		t.Fatalf("清记忆时也不许丢候选，实际 %v", got)
+	}
+	b.mu.Lock()
+	left := len(b.ovpnFailed)
+	streak := b.ovpnWipeouts
+	b.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("第 3 轮应清空失败记忆给满窗，还剩 %d 条", left)
+	}
+	if streak != 0 {
+		t.Fatalf("清空后计数应复位，实际 %d", streak)
+	}
+	if len(lines) == 0 || !strings.Contains(lines[0], "满窗") {
+		t.Fatalf("第 3 轮应说明改用满窗，实际 %v", lines)
+	}
+}
+
+// TestFreshOpenVPNIDsResetsStreakOnFreshCandidate 守「一旦出现新鲜候选就复位」。
+//
+// 否则计数器只增不减，用户切到一批好节点后还会莫名清一次记忆。
+func TestFreshOpenVPNIDsResetsStreakOnFreshCandidate(t *testing.T) {
+	b := &warpBackend{}
+	b.mu.Lock()
+	b.ovpnFailed = map[string]time.Time{"kr-a": time.Now()}
+	b.ovpnWipeouts = 2 // 差一轮就要清了
+	b.mu.Unlock()
+
+	// kr-b 没失败过 → 本轮有新鲜候选 → 计数应复位。
+	b.freshOpenVPNIDs([]string{"kr-a", "kr-b"}, func(string) {})
+
+	b.mu.Lock()
+	streak := b.ovpnWipeouts
+	b.mu.Unlock()
+	if streak != 0 {
+		t.Fatalf("出现新鲜候选后计数应复位，实际 %d", streak)
 	}
 }
 

@@ -133,6 +133,19 @@ type warpBackend struct {
 	// 上下行（含封装、重传），也可能在出口断流时仍有数字。这种读数比「0」更坏，
 	// 因为它会让首页看起来正常、看门狗也以为数据在流动。
 	subEgressKind string
+	// ovpnWipeouts 记「连续几轮全部候选都在 TTL 内失败过」（0.2.173）。
+	//
+	// 0.2.162 把「全失败」改成「保候选 + 8s 短窗」，效果很好（失败轮 38→15s）。
+	// 但真机 0.2.172 出现了一个它没想到的副作用：**每一轮都是全失败**，于是每一轮
+	// 都只给 8s，短窗永远不够撞上「前置刚好抖过去」的那一下。日志原文：
+	//
+	//	[tunnel] 全部 3 个候选都在 10m0s 内失败过：不丢候选，按旧顺序试但预热窗口缩到 8s
+	//	（连续三轮、九次预热、全部 8s 超时；期间前置心跳一直 163–185ms 正常）
+	//
+	// 所以每连续 3 轮全灭就清一次记忆、给一轮满窗 —— 既保留短窗的提速，
+	// 又不让「全员有罪」把窗口永久压死。
+	ovpnWipeouts int
+
 	// subEgressLeak 非空 = 出口校验失败：查回来的出口 IP 与本轮节点不一致
 	// （回退到 WARP / 直连）。由 markNativeEgressReady 写入，Engine 转成快照字段，
 	// 界面据此告警并断熔。每次换中继 / 会话开始时清空。
@@ -841,11 +854,23 @@ func (b *warpBackend) freshOpenVPNIDs(ids []string, report func(string)) []strin
 	out = append(out, fresh...)
 	out = append(out, stale...)
 	if len(fresh) == 0 {
+		b.ovpnWipeouts++
+		// 连续 3 轮全灭：清一次记忆，让下一轮拿到满窗（判据见字段注释）。
+		if b.ovpnWipeouts >= 3 {
+			b.ovpnFailed = make(map[string]time.Time, 8)
+			b.ovpnWipeouts = 0
+			report(fmt.Sprintf(
+				"连续 3 轮候选全灭：清空失败记忆，本轮按满窗 %v 重试（短窗一直不够用）",
+				nativeOpenVPNWarmupWindow))
+			return ids
+		}
 		report(fmt.Sprintf(
-			"全部 %d 个候选都在 %v 内失败过：不丢候选，按旧顺序试但预热窗口缩到 %v",
-			len(ids), openvpnFailTTL, nativeOpenVPNWarmupWindowDead))
+			"全部 %d 个候选都在 %v 内失败过（连续第 %d 轮）：不丢候选，短窗 %v 再试",
+			len(ids), openvpnFailTTL, b.ovpnWipeouts, nativeOpenVPNWarmupWindowDead))
 		return out
 	}
+	// 出现了「不是最近失败过」的候选：短窗计数复位。
+	b.ovpnWipeouts = 0
 	report(fmt.Sprintf("%d 个最近失败过的节点垫到最后（%v 内不优先试，窗口 %v）",
 		len(stale), openvpnFailTTL, nativeOpenVPNWarmupWindowDead))
 	return out
