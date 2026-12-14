@@ -148,11 +148,11 @@ func TestFrontDeadShouldRecover(t *testing.T) {
 // 同一份日志里同一条链路的读数：63 / 300 / 439 / 1365 / 3060 / 3315 / 5311 KB/s。
 // 单样本 4 条流抽到最差几秒，就会把一条好链路写成 forward_slow。
 func TestTunnelNeedsRemeasure(t *testing.T) {
-	half := selfcheckGoodBps / 2
+	half := int64(selfcheckGoodBps / 2)
 	if tunnelNeedsRemeasure(0) {
 		t.Fatal("0 说明没测到，走的是另一条判据（tunnel_unreachable），不该在这里重测")
 	}
-	if !tunnelNeedsRemeasure(half - 1) {
+	if !tunnelNeedsRemeasure(half-1) {
 		t.Fatalf("低于地板一半（%d）应重测一次", half)
 	}
 	if tunnelNeedsRemeasure(half) {
