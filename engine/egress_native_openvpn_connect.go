@@ -628,6 +628,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
 	}
 	var lastErr error
+	// delayBroken：本轮有没有候选的失败是「检测本身出错」而不是「探到了没转发」（0.2.186）。
+	delayBroken := false
 	remaining := spawned
 	for remaining > 0 {
 		select {
@@ -638,6 +640,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			if r.err != nil {
 				lastErr = r.err
 				report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", r.node, r.err))
+				if openvpnDelayBroken(r.err.Error()) {
+					// 探测本身报错：这不能算「节点死」的证据，反而正是要复核的理由（0.2.186）。
+					delayBroken = true
+				}
 				b.markOpenVPNFailed(r.node)
 				continue
 			}
@@ -723,7 +729,7 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	// 误判，复核只能再等 17 秒然后得出同一个结论。51.5s 里 17s 是这样白烧的。
 	//
 	// ow == nil 的路径（订阅模式，0.2.181 还没接线）没有观察口 → 保持 0.2.174 旧行为。
-	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook()) &&
+	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook(), delayBroken) &&
 		mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
 		// 组此时仍指向首选；用首选那一条做代表。
@@ -741,8 +747,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			}
 		}
 	}
-	if ow != nil && !ow.everHandshook() && mixedPort > 0 && len(cands.NodeIDs) > 0 {
-		report("并行预热全灭，且本轮没有任何出口完成过握手：跳过 mixed-port 复核（0.2.174 的复核只救「握手成功但 delay 测不出」）")
+	if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
+		report("并行预热全灭，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
 	}
 	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
 		len(cands.NodeIDs), lastErr)
@@ -751,14 +757,32 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 // egressMixedPortConfirmAllowed 决定「并行预热全灭之后要不要再花一个窗口做
 // mixed-port 复核」。纯函数，便于用例钉住。
 //
-//	knowsEvidence=false（没有观察口，如订阅模式）→ 保持 0.2.174 旧行为：做
-//	sawHandshake=true（本次连接见过握手/保活）   → 做（这是 delay 误判的形状）
-//	sawHandshake=false（一条都没握上）           → 不做（复核救不了，白烧一个窗口）
-func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake bool) bool {
+// 三条立项理由，任一成立就做：
+//
+//	knowsEvidence=false（没有观察口，如订阅模式）→ 保持 0.2.174 旧行为
+//	sawHandshake=true（本次连接见过握手/保活）   → delay 误判的形状
+//	delayBroken=true（delay 接口自己报错）       → **探测本身废了**，不是链路死
+//
+// 第三条是 0.2.186 新加的，真机原文（0.2.185 第 3 个节点）：
+//
+//	[tunnel] OpenVPN 出口：中继 jp-133.32.180.119-5642 未能起来
+//	         （出口在 8s 内没能开始转发: An error occurred in the delay test → https://1.1.1.1/cdn-cgi/trace）
+//	[tunnel] 并行预热全灭，且本轮没有任何出口完成过握手：跳过 mixed-port 复核
+//
+// 那句 `An error occurred in the delay test` 是 mihomo 的 REST 层在说「这次探测
+// 本身没做成」，和 `Timeout`（探到了，没转发）完全是两件事。把它当成「没有握手
+// 证据」一起跳掉，等于把 0.2.174 想救的那类情况重新扔掉。
+func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken bool) bool {
 	if !knowsEvidence {
 		return true
 	}
-	return sawHandshake
+	return sawHandshake || delayBroken
+}
+
+// openvpnDelayBroken 报告这段预热失败是不是「delay 检测本身出错」。
+// 纯函数，便于用例钉住。逐字对照真机：`An error occurred in the delay test`。
+func openvpnDelayBroken(msg string) bool {
+	return strings.Contains(msg, "An error occurred in the delay test")
 }
 
 // markNativeEgressReady 记录「原生出口已经真的在转发」，并刷新出口信息。

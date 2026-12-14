@@ -19,18 +19,22 @@ func TestEgressMixedPortConfirmGate(t *testing.T) {
 		name          string
 		knowsEvidence bool
 		sawHandshake  bool
+		delayBroken   bool
 		want          bool
 	}{
 		// 没有观察口（订阅模式）：保持 0.2.174 旧行为，照做复核。
-		{"没有观察口", false, false, true},
-		{"没有观察口但已握手", false, true, true},
+		{"没有观察口", false, false, false, true},
+		{"没有观察口但已握手", false, true, false, true},
 		// 有观察口、见过握手/保活：这正是 0.2.174 要救的形状（delay 测不出）。
-		{"见过握手", true, true, true},
+		{"见过握手", true, true, false, true},
 		// 有观察口、一条都没握上：复核没有依据，白烧一个窗口。
-		{"一条都没握上", true, false, false},
+		{"一条都没握上", true, false, false, false},
+		// 0.2.186：delay 检测自己报错 = 探测废了，不是链路死，仍值得复核。
+		{"delay 检测报错", true, false, true, true},
+		{"delay 报错且已握手", true, true, true, true},
 	}
 	for _, c := range cases {
-		if got := egressMixedPortConfirmAllowed(c.knowsEvidence, c.sawHandshake); got != c.want {
+		if got := egressMixedPortConfirmAllowed(c.knowsEvidence, c.sawHandshake, c.delayBroken); got != c.want {
 			t.Errorf("%s：应为 %v，实际 %v", c.name, c.want, got)
 		}
 	}
@@ -78,5 +82,27 @@ func TestOpenVPNWatchHandshakeEvidence(t *testing.T) {
 	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) ping-restart timeout: no packet received for 1m45s")
 	if !w.everHandshook() {
 		t.Fatal("死亡行不该抹掉「曾经握过手」这个事实")
+	}
+}
+
+// TestOpenVPNDelayBrokenDetector 钉住「哪段错误是 delay 检测自己废了」（0.2.186）。
+//
+// 真机 0.2.185 第 3 个节点原文：
+//
+//	[tunnel] OpenVPN 出口：中继 jp-133.32.180.119-5642 未能起来
+//	         （出口在 8s 内没能开始转发: An error occurred in the delay test → https://1.1.1.1/cdn-cgi/trace）
+func TestOpenVPNDelayBrokenDetector(t *testing.T) {
+	if !openvpnDelayBroken("出口在 8s 内没能开始转发: An error occurred in the delay test → https://1.1.1.1/cdn-cgi/trace") {
+		t.Fatal("delay 检测报错必须认出来：它说明探测废了，不是链路死")
+	}
+	for _, msg := range []string{
+		"出口在 20s 内没能开始转发: Timeout → https://8.8.8.8/",
+		"出口在 20s 内没能开始转发: https://8.8.8.8/ → Timeout",
+		"出口拒绝登录: openvpn authentication failed: AUTH_FAILED",
+		"",
+	} {
+		if openvpnDelayBroken(msg) {
+			t.Errorf("这不是 delay 检测报错，不该拿它当复核依据：%q", msg)
+		}
 	}
 }
