@@ -263,6 +263,38 @@ func stackDialedAlive(tn tunnel) bool {
 // 「握手成功且能真正过数据」的端点胜出；只握手不传数据的端点会被跳过，
 // 而不是报成功。WARP-in-WARP 的内层也走这里（此时全局 outer 非 nil，
 // newWGTunnel 会把 bind 换成跑在外层 netstack 里的 socket）。
+// endpointHandshakeBudget 算「这一次端点试检该给多久」（0.2.187）。纯函数，便于用例钉住。
+//
+// 目标不是省时间，是**同样的总预算试更多端点**：60 秒 × 20 秒/次 = 3 次太少了，
+// 而池子有 29 个候选、每轮抽到的前几个不一定能用。
+//
+//	wantTries —— 期望在剩余时间里至少试几次（3）
+//	handshake —— 用户设置的连接超时（单端点上限）
+//
+// 结果取 min(handshake, rest/wantTries)，并夹在 [3s, rest] 之间。
+func endpointHandshakeBudget(handshake, rest time.Duration, wantTries int) time.Duration {
+	if handshake <= 0 {
+		handshake = 20 * time.Second
+	}
+	if wantTries < 1 {
+		wantTries = 1
+	}
+	if rest <= 0 {
+		return handshake
+	}
+	b := rest / time.Duration(wantTries)
+	if b > handshake {
+		b = handshake
+	}
+	if b < 3*time.Second {
+		b = 3 * time.Second
+	}
+	if b > rest {
+		b = rest
+	}
+	return b
+}
+
 func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error) {
 	// 上次成功的端点优先试（IP 与端口都提前），见 Options.Prefer。
 	o.Ports = preferPortFirst(o.Ports, o.Prefer)
@@ -424,6 +456,7 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 		speedTries = 2
 	}
 	speedTried := 0
+	tryBudgetReported := false
 	var bestEndpoint string
 	var bestBps int64
 
@@ -440,7 +473,25 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			}
 			attempts++
 			endpoint := net.JoinHostPort(ip.String(), strconv.Itoa(port))
-			if !tn.handshake(ctx, endpoint, o.HandshakeTimeout) {
+			// **单端点试检预算要按剩余时间摊开**（0.2.187）。
+			//
+			// 0.2.186 真机原文（一次 60 秒、零收获）：
+			//
+			//	[tunnel] [warp] 候选端点 29 个 × 端口 [2408 500 1701 4500]（awg），预算 1m0s
+			//	[vpn]    连接中…已等待 50s
+			//	[engine] 连接失败: WARP 前置隧道建立失败: 在 1m0s 内没有找到可用端点（试了 3 次）
+			//
+			// 29 个候选只试了 3 个：单端点吃满用户设置的 20s，60s 预算正好装下 3 个。
+			// 而同一份日志里**成功的**端点都是秒级握手（`8.6.112.54:2408 握手成功` 之后
+			// 立刻 `前置就绪（1s）`）。摊短之后同样 60 秒能试 6 个，抽到好端点的概率翻倍。
+			tryBudget := endpointHandshakeBudget(o.HandshakeTimeout, time.Until(deadline), 3)
+			if tryBudget < o.HandshakeTimeout && !tryBudgetReported {
+				tryBudgetReported = true
+				o.report(fmt.Sprintf(
+					"端点试检预算按剩余时间摊短：%v（用户设置 %v），让同样的预算多试几个端点",
+					tryBudget, o.HandshakeTimeout))
+			}
+			if !tn.handshake(ctx, endpoint, tryBudget) {
 				continue
 			}
 			o.report(fmt.Sprintf("%s 握手成功，验证出口…", endpoint))
@@ -895,10 +946,10 @@ func (s *Session) socksPath() socksPath {
 		if s.ovpn == nil {
 			if st := s.tn.stack(); st != nil {
 				return socksPath{
-					dial:     st.tnet.DialContext,
-					dialUDP:  st.tnet.DialUDPContext,
-					inTunnel: true,
-					tnet:     st.tnet,
+					dial:             st.tnet.DialContext,
+					dialUDP:          st.tnet.DialUDPContext,
+					inTunnel:         true,
+					tnet:             st.tnet,
 					hostResolveFirst: s.hostResolveFirst,
 				}
 			}
