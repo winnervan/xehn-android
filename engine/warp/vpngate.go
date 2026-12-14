@@ -910,6 +910,17 @@ func fetchVPNGateTextWithFallback(ctx context.Context, o VPNGateFetchOptions) (s
 		sess, derr := dialFn(ctx, attemptOpts)
 		if derr != nil {
 			lastErr = fmt.Errorf("经 WARP 抓取 VPN Gate 失败（WARP 上游没建起来）：%w", derr)
+			// **没有网络就不换端点重建**（0.2.194）。
+			//
+			// 真机 0.2.193 冷启动：`lookup api.cloudflareclient.com: no such host`
+			// 之后又老老实实跑完 3 次「换一个上游端点重建」，每次再走一遍
+			// awg(30s) → wg(15s) → masque(15s) → masque-h2(15s)。DNS 不通时
+			// 换端点毫无意义 —— 端点池里全是 IP，但 MASQUE 注册、节点列表抓取
+			// 都要域名。这里直接收手，把原因交给 UI 去说「等网络恢复」。
+			if abortOnNoNetwork(derr.Error()) {
+				o.report(fmt.Sprintf("本机此刻没有可用网络（%s）：不再换端点重建", shortErr(derr)))
+				return "", nil, "", lastErr
+			}
 			continue
 		}
 		text, err := fetchFn(ctx, sess, attemptOpts)
@@ -1014,6 +1025,19 @@ func dialFetchUnderlay(ctx context.Context, o VPNGateFetchOptions) (*Session, er
 		if i > 0 {
 			o.report(fmt.Sprintf("换 %s 再试一次上游…", proto))
 		}
+		// 钉扎失败过的 masque 系本轮直接跳过（0.2.194）。
+		//
+		// 真机 0.2.193 冷启动：同一条 `x509: no valid chains built: remote endpoint
+		// has a different public key than what we trust in config.json` 在 4 轮阶梯里
+		// 出现 40+ 次，每次都是真花时间。它是**本机 config.json 的钉扎信息**跟
+		// Cloudflare 当前端点对不上，换 IP / 换端口不会变好。
+		if skip, why := skipProtoNow(proto, time.Now(), masquePinFailedAt()); skip {
+			o.report(fmt.Sprintf("%s 上游跳过：%s", proto, why))
+			if lastErr == nil {
+				lastErr = errors.New(why)
+			}
+			continue
+		}
 		sess, err := Dial(ctx, Options{
 			Proto:            proto,
 			Endpoint:         o.UnderlayEndpoint,
@@ -1048,6 +1072,17 @@ func dialFetchUnderlay(ctx context.Context, o VPNGateFetchOptions) (*Session, er
 		// 「先试 masque 省时间」还是「回来再试 wg/awg」。
 		if isFastProto(proto) {
 			rememberFastProtoFail()
+		}
+		// 钉扎不匹配：记下来，本轮剩余的 masque 系（含 masque-h2）一并跳过。
+		if masquePinFailure(err.Error()) {
+			rememberMasquePinFail()
+		}
+		// **本机没有网络时不要再换协议**（0.2.194）：awg/wg/masque 用的是同一张网，
+		// 一条路因为「DNS 完全没有」而失败，其余三条只会重复同样的超时。立刻收手，
+		// 把「没有网络」这个结论原样交给上层，别用 3 分钟的超时把它糊成一团。
+		if abortOnNoNetwork(err.Error()) {
+			o.report(fmt.Sprintf("本机此刻没有可用网络（%s）：不再换协议重试", shortErr(err)))
+			return nil, err
 		}
 	}
 	if lastErr == nil {
