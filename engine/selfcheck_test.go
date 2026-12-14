@@ -109,3 +109,36 @@ func TestSelfcheckDelayIsLongEnough(t *testing.T) {
 			selfcheckRetryDelay)
 	}
 }
+
+// ── 0.2.185：连着的会话里前置判死要触发重连 ────────────────────────────────
+
+// TestFrontDeadShouldRecover 钉住「什么时候该因为前置判死而重连」。
+//
+// 0.2.184 真机原文（已连接状态下）：
+//
+//	[tunnel] [front] 内核自报前置重握手（第 6 次）… 摘掉端点 8.6.112.224:2408
+//	[vpn]    测速流中断：Unable to resolve host "speed.cloudflare.com"（×6）
+//	[selfcheck] … tunnel=n/a verdict=tunnel_unreachable
+//	[tunnel] [front] 内核自报前置重握手（第 11 次）…
+//
+// 界面一直是「已连接」，用户只能自己点断开。
+func TestFrontDeadShouldRecover(t *testing.T) {
+	cases := []struct {
+		state string
+		vpn   bool
+		want  bool
+	}{
+		{"connected", true, true},   // 这条会话正在用 → 必须重连
+		{"connected", false, false}, // 系统 VPN 没起（排除自身等）→ 不掺和
+		{"connecting", true, false}, // 正在连：本轮自己会换端点，别叠加一次重连
+		{"stopping", true, false},
+		{"idle", true, false},
+		{"error", true, false},
+		{"", false, false},
+	}
+	for _, c := range cases {
+		if got := frontDeadShouldRecover(c.state, c.vpn); got != c.want {
+			t.Errorf("state=%q vpn=%v：应为 %v，实际 %v", c.state, c.vpn, c.want, got)
+		}
+	}
+}

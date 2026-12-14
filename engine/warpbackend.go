@@ -58,9 +58,17 @@ type warpBackend struct {
 	// 入口（以前这里被 `stack() != nil` 挡住，VPN 模式下等于永远不开）。
 	socksListen string
 	// 分流规则（仅代理 / 订阅模式共用规则原文与策略）。nil = 全部走隧道。
-	rules      *warp.RuleSet
-	rulePolicy string
-	ruleText   string
+	rules *warp.RuleSet
+
+	// onFrontDead 在「连着的会话里前置端点被判死」时回调（0.2.185）。
+	//
+	// 由一个闭包装：Engine 用它把 NeedRecover 打上，于是看门狗会重连。
+	// 为什么必须在这里接：前置死掉时**界面仍然是「已连接」** —— 0.2.184 真机
+	// 连上之后内核连打 16 次 `Handshake did not complete`、DNS 全挂、
+	// `verdict=tunnel_unreachable`，而用户只能自己点断开重连。
+	onFrontDead func(endpoint string, flaps int)
+	rulePolicy  string
+	ruleText    string
 	// OpenVPN 出口（VPN Gate）的候选节点 ID 列表（按尝试顺序）。
 	// 空 = 未选择该出口。与 psiphonConfig 一样只在连接前由 Kotlin 下发。
 	//
@@ -1895,6 +1903,29 @@ func newWarpBackend(workDir string) *warpBackend {
 	b.loadPsiphonRegions()
 	b.loadSubDelays()
 	return b
+}
+
+// setFrontDeadHook 装上「前置端点判死」的回调（0.2.185）。
+func (b *warpBackend) setFrontDeadHook(fn func(endpoint string, flaps int)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.onFrontDead = fn
+	b.mu.Unlock()
+}
+
+// notifyFrontDead 通知上层「这条前置已判死」；没装钩子时什么都不做。
+func (b *warpBackend) notifyFrontDead(endpoint string, flaps int) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	fn := b.onFrontDead
+	b.mu.Unlock()
+	if fn != nil {
+		fn(endpoint, flaps)
+	}
 }
 
 // subDelaysPath 是「上一次延迟测试结果」的落盘文件。

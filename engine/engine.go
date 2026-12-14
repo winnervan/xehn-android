@@ -325,6 +325,23 @@ func NewEngine(workDir string) *Engine {
 	// 真正的数据面：WARP 账号 + WG/AWG 隧道 + gVisor netstack。
 	// 装不上（workDir 不可写等）也只影响连不上，不影响 UI。
 	e.setBackend(newWarpBackend(workDir))
+	// 「连着的会话里前置端点被判死」→ 打上 NeedRecover，让看门狗重连（0.2.185）。
+	//
+	// 0.2.184 真机：连上之后内核连打 16 次 `Handshake did not complete`、
+	// 宿主栈 DNS 全挂、`verdict=tunnel_unreachable`，而界面一直是「已连接」，
+	// 直到用户自己点断开。判据早就在（0.2.180 的口径：涨到阈值且没有应答销账），
+	// 缺的只是「判死之后通知谁」。
+	if wb := e.warpBackendOf(); wb != nil {
+		wb.setFrontDeadHook(func(endpoint string, flaps int) {
+			snap := e.sess.snapshot()
+			if !frontDeadShouldRecover(snap.State, snap.VPN) {
+				return
+			}
+			e.sess.logf("[engine] 前置端点 %s 已判死（重握手 %d 次且无应答）："+
+				"这条已连接的会话不再转发，触发自动重连", endpoint, flaps)
+			e.sess.markNeedsRecover()
+		})
+	}
 	return e
 }
 

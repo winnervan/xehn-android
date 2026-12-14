@@ -387,6 +387,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			flaps, frontFlapFlood, ep))
 		b.forgetVerifiedEndpoint(req.Proto, ep)
 		b.forgetEndpointIf(req.Proto, ep)
+		// 如果这条会话**已经连上**，那它现在是一条「用户以为能用、其实不能用」
+		// 的链路 —— 通知上层重连（0.2.185）。
+		b.notifyFrontDead(ep, flaps)
 	})
 	// 单候选且已判死 → 不做第二次「换前置端点重来」（0.2.184，见 frontHandoffTriesFor）。
 	handoffTries := frontHandoffTries

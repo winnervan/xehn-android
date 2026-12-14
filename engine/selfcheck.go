@@ -48,6 +48,19 @@ const (
 	selfcheckGoodBps = 1024 * 1024
 )
 
+// frontDeadShouldRecover 判断「前置端点判死」要不要触发一次自动重连（0.2.185）。
+// 纯函数，便于用例钉住。
+//
+// 只在**已经连上的会话**里才算数：
+//
+//	connecting  本轮自己会换端点重来，再叠一次重连只会打乱时序
+//	connected   用户正在用这条链路 —— 它其实不转发，必须重连
+//
+// 另外要求系统 VPN 真的起过：没起的时候「已连接」本身就是假的。
+func frontDeadShouldRecover(state string, vpn bool) bool {
+	return state == "connected" && vpn
+}
+
 // selfcheckRetryWorth 判断「首测没拿到数据」值不值得等一拍重测（0.2.182）。
 // 纯函数，便于用例钉住。
 //
