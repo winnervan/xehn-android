@@ -200,13 +200,14 @@ func (b *warpBackend) buildNativeOpenVPNEgress(
 	}
 	capMTU := nativeOpenVPNMTUFor(frontMTU)
 	want := 1 + nativeEgressAltCount
-	cfgs := make([]warp.OpenVPNConfig, 0, want)
-	nodeIDs := make([]string, 0, want)
 	var lastErr error
+	// 先把**能用的**候选全部解析出来（按传输类型排序要用到 proto，0.2.189），
+	// 再按「要不要优先 TCP」挑前 want 个。
+	//
+	// 以前是一边解析一边收工：拿满 3 个就 break —— 于是 Kotlin 把 udp 排前面之后，
+	// tcp 中继永远进不了这三个名额。
+	parsed := make([]egressCandidate, 0, len(ids))
 	for _, id := range ids {
-		if len(cfgs) >= want {
-			break
-		}
 		raw := b.VPNGateNodeConfig(id)
 		if raw == "" {
 			report(fmt.Sprintf("节点 %s 的配置不在缓存里，跳过", id))
@@ -225,8 +226,18 @@ func (b *warpBackend) buildNativeOpenVPNEgress(
 			report(lastErr.Error())
 			continue
 		}
-		cfgs = append(cfgs, cfg)
-		nodeIDs = append(nodeIDs, id)
+		parsed = append(parsed, egressCandidate{id: id, cfg: cfg})
+	}
+	// 上一轮全灭 → 本轮优先 TCP 传输（0.2.189）。
+	parsed = orderCandidatesByProto(parsed, b.tcpFallbackWanted())
+	cfgs := make([]warp.OpenVPNConfig, 0, want)
+	nodeIDs := make([]string, 0, want)
+	for _, c := range parsed {
+		if len(cfgs) >= want {
+			break
+		}
+		cfgs = append(cfgs, c.cfg)
+		nodeIDs = append(nodeIDs, c.id)
 	}
 	if len(cfgs) == 0 {
 		if lastErr == nil {
@@ -262,6 +273,38 @@ func reportOpenVPNMTU(frontMTU, capMTU int, proto string, report func(string)) {
 	}
 	report(fmt.Sprintf("出口 MTU：前置 %d − 封装 %d = %d（外层满包 %d ≤ %d，不分片）",
 		front, nativeOpenVPNUDPOverhead, capMTU, capMTU+69, front))
+}
+
+// egressCandidate 是一份解析好的候选（0.2.189）。
+type egressCandidate struct {
+	id  string
+	cfg warp.OpenVPNConfig
+}
+
+// orderCandidatesByProto 把 TCP 传输的候选提到前面（wantTCP=true 时），其余保持原序。
+// 纯函数，便于用例钉住。
+//
+// 为什么需要：Kotlin 侧 `udpFirst` 把 udp 节点排在 24 个候选的最前面，引擎只取前 3 个
+// —— TCP 传输的中继**从来没被试过**。而 0.2.185/0.2.186 真机都出现「3 个 udp 中继
+// 全灭、零握手」，而同期开始前同一 WARP 前置的 **TCP/HTTPS 一路都通**（抓列表、
+// 测上游速度都成功）。全灭之后给 TCP 一次机会，是这类时段唯一的自救路。
+func orderCandidatesByProto(list []egressCandidate, wantTCP bool) []egressCandidate {
+	if !wantTCP || len(list) < 2 {
+		return list
+	}
+	tcp := make([]egressCandidate, 0, len(list))
+	rest := make([]egressCandidate, 0, len(list))
+	for _, c := range list {
+		if warp.NormalizeOpenVPNProto(c.cfg.Proto) == "tcp" {
+			tcp = append(tcp, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	if len(tcp) == 0 || len(rest) == 0 {
+		return list
+	}
+	return append(tcp, rest...)
 }
 
 // nativeWarmupWindowFor 按候选数给预热窗口（0.2.183）。纯函数，便于用例钉住。
@@ -689,6 +732,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			}
 			wcancel() // 其余候选的预热没必要继续跑
 			b.markNativeEgressReady(r.node)
+			// 连上了：下一轮不必偏爱 TCP 中继（0.2.189）。
+			b.noteOpenVPNSuccess()
 			return nil
 		}
 	}
@@ -747,6 +792,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			}
 		}
 	}
+	// 全灭：记住这一轮，下一次优先试 TCP 传输的中继（0.2.189）。
+	//
+	// 只在「真的全灭」时才记 —— 单个候选失败不算，否则会白白把 udp 中继挤到后面。
+	b.noteAllOpenVPNFailed()
 	if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
 	}

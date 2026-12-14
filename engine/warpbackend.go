@@ -67,8 +67,15 @@ type warpBackend struct {
 	// 连上之后内核连打 16 次 `Handshake did not complete`、DNS 全挂、
 	// `verdict=tunnel_unreachable`，而用户只能自己点断开重连。
 	onFrontDead func(endpoint string, flaps int)
-	rulePolicy  string
-	ruleText    string
+
+	// tcpFallbackAt 记「上一轮所有 OpenVPN 中继都没能转发」的时间（0.2.189）。
+	//
+	// 非零且在 TTL 内 → 下一次渲染候选时把 **TCP 传输**的中继提到前面。
+	// 依据：Kotlin 的 udpFirst 让引擎只可能拿到 udp 中继，而 0.2.185/0.2.186 真机里
+	// 三四个 udp 中继同时全灭、零握手的同时，同一 WARP 前置的 TCP/HTTPS 全通。
+	tcpFallbackAt int64
+	rulePolicy    string
+	ruleText      string
 	// OpenVPN 出口（VPN Gate）的候选节点 ID 列表（按尝试顺序）。
 	// 空 = 未选择该出口。与 psiphonConfig 一样只在连接前由 Kotlin 下发。
 	//
@@ -1903,6 +1910,43 @@ func newWarpBackend(workDir string) *warpBackend {
 	b.loadPsiphonRegions()
 	b.loadSubDelays()
 	return b
+}
+
+// tcpFallbackTTL 是「全灭后优先 TCP 中继」的有效期（0.2.189）。
+const tcpFallbackTTL = 10 * time.Minute
+
+// noteAllOpenVPNFailed 记一次「所有中继都没能转发」（0.2.189）。
+func (b *warpBackend) noteAllOpenVPNFailed() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.tcpFallbackAt = time.Now().Unix()
+	b.mu.Unlock()
+}
+
+// noteOpenVPNSuccess 清掉上面的标记（连上了就别再偏爱 TCP）。
+func (b *warpBackend) noteOpenVPNSuccess() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.tcpFallbackAt = 0
+	b.mu.Unlock()
+}
+
+// tcpFallbackWanted 报告这一轮要不要优先 TCP 传输的中继。
+func (b *warpBackend) tcpFallbackWanted() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	at := b.tcpFallbackAt
+	b.mu.Unlock()
+	if at == 0 {
+		return false
+	}
+	return time.Since(time.Unix(at, 0)) < tcpFallbackTTL
 }
 
 // setFrontDeadHook 装上「前置端点判死」的回调（0.2.185）。
