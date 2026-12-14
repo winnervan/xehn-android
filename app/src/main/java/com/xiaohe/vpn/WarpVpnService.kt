@@ -1768,6 +1768,17 @@ class WarpVpnService : VpnService() {
      * 下满 512 KiB 要 36 秒，等它下完等于把「换点」本身变成卡顿。
      */
     private suspend fun measureExitBps(): Long = withContext(Dispatchers.IO) {
+        // **先问引擎（0.2.192）**：经本地 SOCKS（经 WARP + 出口）量一次。
+        //
+        // 真机 0.2.191 里这一段的 4 条流成片：
+        //   测速流中断：failed to connect to speed.cloudflare.com/198.19.0.8
+        //               (port 443) from /198.18.0.1 (port 54012) after 5000ms
+        // 198.19.0.8 是**内核 fake-ip**：宿主栈把域名解析成假地址后没人应答，只有
+        // 1–2 条流活下来，量到的是单流吞吐，于是 selfcheck 拿偏低的 egress 基线
+        // 判成 `verdict=egress_limited`（egress=759KB/s）。引擎这条路让内核自己
+        // 解析域名，不会出现假地址，量到的就是「出口节点 → Cloudflare」那一段。
+        val viaEngine = EngineBridge.measureEgressViaLocalSocks(this@WarpVpnService)
+        if (viaEngine > 0) return@withContext viaEngine
         val startNs = System.nanoTime()
         val total = java.util.concurrent.atomic.AtomicLong(0)
         // 稳态窗口：第一条流拿到首字节之后的 [OPENVPN_SPEED_WARMUP_MS] 才开始计数。

@@ -232,6 +232,20 @@ object EngineBridge {
         runCatching { engineOrCreate(context).setEgressSpeed(bps) }
     }
 
+    /**
+     * 经「本地 SOCKS（经 WARP + 出口）」量一次出口下载吞吐，返回 B/s（0 = 没测出来）。
+     *
+     * 为什么不让 App 自己拨（0.2.192）：真机 0.2.191 里出口测速 4 条流成片
+     * `测速流中断：failed to connect to speed.cloudflare.com/198.19.0.8 ... after 5000ms`
+     * —— 宿主栈把域名解析成**内核 fake-ip**，这个地址没人应答，只有 1 条流活下来，
+     * 量到的是单流吞吐，于是 selfcheck 把好节点判成 `egress_limited`。
+     * 走 SOCKS 时域名由内核自己解析，不会出现假地址。
+     *
+     * 失败不抛：测速只是诊断与排序依据，绝不能影响已建立的连接。
+     */
+    fun measureEgressViaLocalSocks(context: Context): Long =
+        runCatching { engineOrCreate(context).measureEgressViaLocalSocks() }.getOrDefault(0L)
+
     /** 立即把分流规则同步到 Go 引擎（供仅代理 / 订阅模式使用）。 */
     fun syncRules(context: Context, policy: String, ruleText: String) {
         runCatching { engineOrCreate(context).setRules(policy, ruleText) }

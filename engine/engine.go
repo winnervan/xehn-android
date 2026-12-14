@@ -1376,6 +1376,28 @@ func (e *Engine) SocksAddr() string {
 	return ""
 }
 
+// MeasureEgressViaLocalSocks 经「本地 SOCKS（经 WARP + 出口）」量一次下载吞吐，返回 B/s。
+//
+// App 侧出口测速（`[vpn] 出口实测速度 ≈N KB/s`）原来是自己用 Java URL 直拨域名。
+// 0.2.191 真机里那 4 条流成片 `failed to connect to speed.cloudflare.com/198.19.0.8
+// ... after 5000ms` —— fake-ip 地址没人应答，只有 1 条流活下来，量到的是单流吞吐，
+// 于是 selfcheck 拿到偏低的 egress 基线，判成 `verdict=egress_limited`。
+//
+// 这里把域名交给内核解析（见 warp.MeasureViaLocalSocks），不产生假地址。
+// 返回 0 表示没测出来（未连接 / 端口没起来 / 目标不可达），调用方按「没证据」处理。
+func (e *Engine) MeasureEgressViaLocalSocks() int64 {
+	wb := e.warpBackendOf()
+	if wb == nil {
+		return 0
+	}
+	addr := wb.SocksAddr()
+	if addr == "" {
+		return 0
+	}
+	bps, _ := warp.MeasureViaLocalSocks(context.Background(), addr, 4, 12*time.Second)
+	return bps
+}
+
 // setBackend installs the tunnel implementation. Called once at startup by the
 // Android backend itself (same package); the scaffold's default refuses to
 // connect with ErrNotWired. Unexported for the reason on tunnelBackend.
