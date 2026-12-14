@@ -1,0 +1,71 @@
+package engine
+
+import "testing"
+
+// 0.2.194：真机 0.2.193 一次会话连着删了三次 WARP 账号，而前置心跳每轮都是通的。
+//
+// 旧判据是 `strings.Contains(err.Error(), "OpenVPN 节点")`，真实错误文本却是
+// **「OpenVPN 中继」** —— 一个字之差，排除永远匹配不上。
+func TestAccountRelatedFailureOpenVPNRelayIsNotAccount(t *testing.T) {
+	// 真机原文（0.2.193，2026-12-15 05:xx），三种窗口各一条。
+	real := []string{
+		`试了 3 个 OpenVPN 中继都没能开始转发（最后一个错误：` +
+			`出口在 20s 内没能开始转发: Timeout → http://1.1.1.1/）`,
+		`试了 3 个 OpenVPN 中继都没能开始转发（最后一个错误：` +
+			`出口在 8s 内没能开始转发: Timeout → https://1.1.1.1/cdn-cgi/trace）`,
+		`试了 3 个 OpenVPN 中继都没能开始转发（最后一个错误：` +
+			`出口在 8s 内没能开始转发: Timeout → http://8.8.8.8/）`,
+		// 旧判据唯一能匹配上的那种措辞，不能因为改判据而丢掉。
+		"没有可用的 OpenVPN 节点",
+	}
+	for _, m := range real {
+		if accountRelatedFailure(m, false) {
+			t.Errorf("OpenVPN 中继失败不该算账号失败：%s", m)
+		}
+	}
+}
+
+// 反例方向：**真的**账号问题的形态必须仍然计入，否则兜底逻辑就废了。
+//
+// Cloudflare 注销设备后，用旧凭据握手会一直失败，表象和「网络不通」一样 ——
+// 这条兜底是它存在的唯一理由。
+func TestAccountRelatedFailureStillCatchesRealAccountIssues(t *testing.T) {
+	real := []string{
+		"WARP 前置隧道建立失败: 在 1m0s 内没有找到可用端点（试了 3 次）", // 含「可用端点」→ 排除
+	}
+	for _, m := range real {
+		if accountRelatedFailure(m, false) {
+			t.Errorf("含「可用端点」的失败不该算账号：%s", m)
+		}
+	}
+	// 真正与账号有关、不含任何排除词的失败，必须计入。
+	must := []string{
+		"WARP 前置隧道建立失败: 握手被拒",
+		"账号注册失败: HTTP 403",
+		"设备凭据被注销",
+	}
+	for _, m := range must {
+		if !accountRelatedFailure(m, false) {
+			t.Errorf("这条应该算账号失败：%s", m)
+		}
+	}
+	// 空消息按「与账号有关」处理：没有证据时宁可不删账号？
+	// 反过来 —— 没有消息也不该触发删除。这里选「计入」是保持旧行为（err != nil 且不匹配）。
+	if !accountRelatedFailure("", false) {
+		t.Error("空消息保持旧行为：计入")
+	}
+}
+
+// 用户点断开是最常见的「失败」，永远不能算账号问题。
+func TestAccountRelatedFailureIgnoresCancel(t *testing.T) {
+	if accountRelatedFailure("context canceled", true) {
+		t.Error("用户点断开的 canceled 不能计入账号失败")
+	}
+	if accountRelatedFailure("随便什么", true) {
+		t.Error("canceled 优先于文本判据")
+	}
+	// 文本里带 canceled 但没传 flag 时，仍按文本走（不误伤非取消场景）。
+	if !accountRelatedFailure("context canceled", false) {
+		t.Error("没有 canceled 标记时按文本判据走")
+	}
+}

@@ -4765,12 +4765,17 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		//   · wwarp：外层已上线（`外层已就绪`），只是**内层** 20 个端点没握上
 		//     —— 账号是好的，删掉只会让下次又要重新注册；
 		//   · 用户点「断开」触发的 context.Canceled —— 更不该算账号失败。
+		// 判据收在 accountRelatedFailure 里（0.2.194）：旧代码这里写的是
+		// `strings.Contains(err.Error(), "OpenVPN 节点")`，而真实错误文本是
+		// 「OpenVPN 中继」—— 一个字之差，排除永远匹配不上，于是三次「中继起不来」
+		// 被记成三次账号失败，把一台正在用的设备删掉了。真机原文：
+		//
+		//	[tunnel] [front] 前置小结：心跳 4/4 通（最长连续失败 0 次）
+		//	[engine] 连接失败: 试了 3 个 OpenVPN 中继都没能开始转发…
+		//	[tunnel] 连续 2 次连接失败，已重置本地 WARP 账号；下次连接会自动重新注册
 		accountRelated := err != nil &&
 			!errors.Is(err, errTunEstablish) &&
-			!errors.Is(err, context.Canceled) &&
-			!strings.Contains(err.Error(), "OpenVPN 节点") &&
-			!strings.Contains(err.Error(), "Psiphon") &&
-			!strings.Contains(err.Error(), "可用端点")
+			accountRelatedFailure(err.Error(), errors.Is(err, context.Canceled))
 		b.mu.Lock()
 		if accountRelated {
 			b.accountFailStreak++
