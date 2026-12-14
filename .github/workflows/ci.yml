@@ -100,6 +100,10 @@ jobs:
           set -o pipefail
           mkdir -p app/libs
           cd engine
+          # 失败必须自证：这条流水线以前把错误全丢给 Actions 界面，
+          # 而手机侧只能看到 ci-status 里一个 16 字节的空 engine.log ——
+          # 「gemobile bind 失败了」和「它压根没跑」在仓库里长得一模一样。
+          rc=0
           gomobile bind \
             -javapkg=com.xiaohe \
             -target=android/arm64 \
@@ -107,8 +111,14 @@ jobs:
             -ldflags="-w -s" \
             -tags="cmfa,with_gvisor" \
             -o ../app/libs/engine.aar \
-            . 2>&1 | tee ../engine.log
-          ls -lh ../app/libs/engine.aar
+            . 2>&1 | tee -a ../engine.log || rc=$?
+          echo "gomobile bind rc=$rc" | tee -a ../engine.log
+          echo "-- app/libs 内容：" | tee -a ../engine.log
+          ls -lh ../app/libs 2>&1 | tee -a ../engine.log
+          if [ ! -f ../app/libs/engine.aar ]; then
+            echo "::error::gomobile bind 没有产出 engine.aar（rc=$rc）"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -184,6 +194,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          exec > >(tee -a apk.log) 2>&1
           set -eu
           ASSET=app/src/main/assets/psiphon/client.config
           mkdir -p "$(dirname "$ASSET")"
@@ -200,11 +211,40 @@ jobs:
             echo "::warning::没有 ci-secrets 分支：本包缺 Psiphon 配置（WARP / OpenVPN 不受影响）"
           fi
 
+      # **从这一步开始就把输出写进 apk.log**（0.2.197）。
+      #
+      # 以前 apk.log 只在「构建 APK」那一步由 `tee apk.log` 创建，于是
+      # 「取 engine.aar 失败」「准备 SDK 失败」这类前面的事故在 ci-status
+      # 里表现为**完全没有 apk.log** —— 与「apk job 根本没启动」无法区分。
+      - name: 记录 apk 前置状态
+        if: always()
+        run: |
+          {
+            echo "== apk job 前置 =="
+            echo "runner: $RUNNER_OS"
+            echo "workspace: $GITHUB_WORKSPACE"
+            ls -l app/libs 2>&1 || echo "（app/libs 不存在）"
+            ls -l app/libs/engine.aar 2>&1 || echo "（engine.aar 不存在）"
+          } | tee -a apk.log
+
       - name: 取 engine.aar
         uses: actions/download-artifact@v4
         with:
           name: engine-aar
           path: app/libs/
+
+      - name: 确认 engine.aar 到位
+        if: always()
+        run: |
+          {
+            echo "== 取 engine.aar 之后 =="
+            ls -l app/libs 2>&1 || true
+            if [ -f app/libs/engine.aar ]; then
+              echo "engine.aar 已就位（$(wc -c < app/libs/engine.aar) 字节）"
+            else
+              echo "::error::engine.aar 缺失：engine job 没产出，或 upload-artifact 没上传"
+            fi
+          } | tee -a apk.log
 
       - name: 缓存 Gradle
         uses: actions/cache@v4
@@ -216,7 +256,7 @@ jobs:
           restore-keys: gradle-
 
       - name: 准备 SDK 与镜像源
-        run: bash .github/scripts/prepare-ci.sh
+        run: bash .github/scripts/prepare-ci.sh 2>&1 | tee -a apk.log
 
       - name: 构建 APK
         run: |
