@@ -295,6 +295,33 @@ func endpointHandshakeBudget(handshake, rest time.Duration, wantTries int) time.
 	return b
 }
 
+// speedFloorRelaxed 判断「是不是该放弃速度地板、先用眼前这个已验证的端点把链路拉起来」（0.2.191）。
+//
+// 地板（Options.MinSpeedBps）存在的意义是「连上之后别太慢」，它**不是**
+// 「连不上」的理由。真机 0.2.190 两份 Psiphon 日志：
+
+//	[vpn] 连接中…已等待 50s
+//	8.6.112.229:2408 上游实测 ≈920 KB/s（低于 1464 KB/s 地板），换下一个端点…
+//	8.35.211.42:2408 上游实测 ≈351 KB/s（低于 1464 KB/s 地板），换下一个端点…
+//	[diag] 连接结束（成功=true）… 耗时=112.0s
+
+// 60 秒预算烧掉大半还在为「更快的端点」抽奖，用户拿到的是「已等待 111s」。
+// 所以过了预算的 2/3（且至少 20 秒）就收手：当前这个端点已经过出口验证、
+// 真的能转发，先拉起链路比继续赌一个快的更值。
+//
+// 预算很短（< 30 秒）时永远不放宽 —— 那种情况本来就走不到「扫遍候选」
+// 这一步，不需要这条兜底。
+func speedFloorRelaxed(elapsed, budget time.Duration) bool {
+	if budget <= 0 {
+		return false
+	}
+	after := budget * 2 / 3
+	if after < 20*time.Second {
+		after = 20 * time.Second
+	}
+	return elapsed >= after
+}
+
 func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error) {
 	// 上次成功的端点优先试（IP 与端口都提前），见 Options.Prefer。
 	o.Ports = preferPortFirst(o.Ports, o.Prefer)
@@ -303,7 +330,8 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 		return nil, err
 	}
 	o.report(fmt.Sprintf("候选端点 %d 个 × 端口 %v（%s），预算 %s", len(cands), o.Ports, o.Proto, o.Budget))
-	deadline := time.Now().Add(o.Budget)
+	selectStart := time.Now()
+	deadline := selectStart.Add(o.Budget)
 
 	// fd 模式（系统 VPN / 纯 WARP）的上游择优 —— 见 endpoint_speed.go。
 	//
@@ -545,28 +573,52 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 				}
 				// bps == 0 = 测不出来（测速端点不可达等），不是「太慢」：
 				// 没有证据就不能否决一个已经通过出口验证的端点。
+				relaxed := false
 				if bps > 0 && bps < o.MinSpeedBps && endpoint != pick.Endpoint {
 					if bps > bestBps {
 						bestBps, bestEndpoint = bps, endpoint
 					}
-					o.report(fmt.Sprintf("%s 上游实测 ≈%d KB/s（低于 %d KB/s 地板），换下一个端点…",
-						endpoint, bps/1024, o.MinSpeedBps/1024))
-					// **没达到地板也要记账**：它已经过出口验证、是真能用的端点。
-					// 只记「达标」的话，下一轮还会从池子里重新抽一遍，把这个
-					// 已经证明可用的端点再找一次（真机日志里 13 次连接扫了 13 遍）。
-					if o.OnVerified != nil {
-						o.OnVerified(endpoint, bps)
+					// **地板是优化项，不是「连不上」的理由**（0.2.191）。
+					//
+					// 0.2.190 真机（Psiphon 模式两次连接）：
+					//
+					//	[vpn] 连接中…已等待 50s
+					//	8.6.112.229:2408 上游实测 ≈920 KB/s（低于 1464 KB/s 地板），换下一个端点…
+					//	8.35.211.42:2408 上游实测 ≈351 KB/s（低于 1464 KB/s 地板），换下一个端点…
+					//	[diag] 连接结束（成功=true）… 耗时=112.0s
+					//
+					// 60 秒预算已经烧掉大半，仍在为「更快的端点」继续抽奖，
+					// 用户看到的是「连接中…已等待 111s」。地板的目的只是让连上
+					// 之后不慢；链路一直不拉起来，慢和不慢都没意义。
+					if speedFloorRelaxed(time.Since(selectStart), o.Budget) {
+						relaxed = true
+						o.report(fmt.Sprintf(
+							"%s 上游实测 ≈%d KB/s（低于 %d KB/s 地板），但已经等了 %s：先拉起链路，不再为更快的端点继续抽奖",
+							endpoint, bps/1024, o.MinSpeedBps/1024,
+							time.Since(selectStart).Round(time.Second)))
+					} else {
+						o.report(fmt.Sprintf("%s 上游实测 ≈%d KB/s（低于 %d KB/s 地板），换下一个端点…",
+							endpoint, bps/1024, o.MinSpeedBps/1024))
+						// **没达到地板也要记账**：它已经过出口验证、是真能用的端点。
+						// 只记「达标」的话，下一轮还会从池子里重新抽一遍，把这个
+						// 已经证明可用的端点再找一次（真机日志里 13 次连接扫了 13 遍）。
+						if o.OnVerified != nil {
+							o.OnVerified(endpoint, bps)
+						}
+						continue
 					}
-					continue
 				}
-				if bps > 0 && bps < o.MinSpeedBps {
+				switch {
+				case relaxed:
+					// 「先拉起链路」那一行已经在上面打过，这里不再重复。
+				case bps > 0 && bps < o.MinSpeedBps:
 					// 预扫描已经比过 SpeedTries 个端点，它就是最快的那个：
 					// 再往后扫只会更慢（fd 模式每比一个 ~4s），直接用它。
 					o.report(fmt.Sprintf("%s 上游实测 ≈%d KB/s（低于 %d KB/s 地板，但已是本轮最快），用它",
 						endpoint, bps/1024, o.MinSpeedBps/1024))
-				} else if bps > 0 {
+				case bps > 0:
 					o.report(fmt.Sprintf("%s 上游实测 ≈%d KB/s，达标", endpoint, bps/1024))
-				} else {
+				default:
 					o.report(fmt.Sprintf("%s 上游吞吐测不出来，按可用处理", endpoint))
 				}
 			}

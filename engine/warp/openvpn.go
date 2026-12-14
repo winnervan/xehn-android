@@ -1530,7 +1530,18 @@ func measureThroughOpenVPNSpeed(stack *ipStack, multiURL bool) (int64, string) {
 	if bps > 0 {
 		return bps, ""
 	}
-	if multiURL && shouldFallbackSpeedSource(note) {
+	// **主源 429 要换源，两条路径都一样**（0.2.191）。
+	//
+	// 0.2.190 真机（WARP 直连路径，multiURL=false）：
+	//
+	//	[probe] 握手测试 90/131：us-89.187.173.169-80 握手成功 2970ms · 速度未测（没有收到数据（状态: HTTP 429））（12.6s）
+	//
+	// 节点明明能握手，只是被 speed.cloudflare.com 限流，却因为回退挂在
+	// multiURL 上而整段跳过 —— 131 个节点里 18 个这样白丢一个 12–20s 窗口，
+	// 界面上是「握手成功 · 速度未测」，排序也拿不到它的速度。
+	// 换源只在「对面答了但拒了」（429 / HTTP 错误 / 首字节超时）时发生：
+	// 真的一个字节都没有（TCP 都不通）时换源也是白烧。
+	if shouldFallbackSpeedSource(note) {
 		if fbBps, fbNote := probeDownloadBpsFallback(stack, 8*time.Second); fbBps > 0 {
 			return fbBps, ""
 		} else if fbNote != "" {

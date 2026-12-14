@@ -466,10 +466,17 @@ func (b *warpBackend) SetOpenVPNExit(enabled bool, ids []string, label, country 
 // 证书再握手一次会把手上那条踢掉（表现：用一会儿突然 EOF，重连又能连上）。
 // 后台测速恰好会对候选节点做真实握手 —— 如果测到当前出口自己，就会自伤。
 //
-// 为什么现在只记日志不改行为：真机日志里每次断开前都有探测活动，但那些探测
-// 走的是 `订阅出口[前置节点]`，一个字节都不经过 OpenVPN 出口，和出口无关。
-// 只有真的二次登录才能解释 EOF，而这一点还没有现场证据。按「先取证再动手」
-// 的约定，先把事实变成可观测的日志，确认之后再决定要不要跳过（用户要求）。
+// 为什么一开始只记日志：真机日志里每次断开前都有探测活动，但那些探测走的是
+// `订阅出口[前置节点]`，一个字节都不经过 OpenVPN 出口，和出口无关。只有真的
+// 二次登录才能解释 EOF，而这一点当时还没有现场证据。按「先取证再动手」的约定，
+// 先把事实变成可观测的日志。
+//
+// 0.2.191：取证完成，测速改成**真的跳过**（见 probeSkipLiveIDs）。2026-12-14
+// 17:5x 那份 vpn.log 里，测速对当前出口组的三条候选各做了一次二次握手
+// （`[测速] 注意：… 就是当前 OpenVPN 出口`），随后同一组出口逐条报
+// `error reading packet from OpenVPN link: EOF` 与 `ping-restart timeout`，
+// 三条在 10 分钟内全被判死（`已停止收包，出口组已切到 …`）—— 用户手上那条
+// 1.4 MB/s 的链路是测速自己踢掉的。
 //
 // 判定口径：openvpnIDs 是「本次连接可尝试的候选，按顺序」，第一个即当前出口
 // （真机日志：候选 1 个 + 出口标签 4/4 次一致）。配置 ID 与节点名不同，
@@ -497,6 +504,32 @@ func (b *warpBackend) isCurrentEgress(id string) bool {
 		}
 	}
 	return false
+}
+
+// probeSkipLiveIDs 把「当前正在用的出口」从本轮测速名单里摘掉（0.2.191）。
+//
+// 为什么必须摘：OpenVPN 服务端只保留同一份证书的一条会话，测速用的正是同一份
+// 证书 —— 对当前出口再握一次手，等于把用户手上那条链路踢掉。真机证据
+// （2026-12-14 17:5x vpn.log）：测速对出口组三条候选各做了一次二次握手，
+// 随后 `openvpn-exit error reading packet from OpenVPN link: EOF`、
+// 三条先后 `ping-restart timeout: no packet received for 1m2x~1m4xs`，
+// 全部进 10 分钟死亡记忆。整段里用户什么都没做错，只是点了「测速」。
+//
+// 三个节点都不测的代价很小：它们是**正在用**的那三条，速度已经在
+// `[vpn] 出口实测速度 ≈N MB/s` 里有读数，节点列表里的旧实测也照样留着；
+// 而代价是一个 1.4 MB/s 的会话被打断。
+//
+// 纯函数：顺序保持，不修改入参，便于用例直接验。
+func probeSkipLiveIDs(ids []string, isLive func(string) bool) (keep, skipped []string) {
+	keep = make([]string, 0, len(ids))
+	for _, id := range ids {
+		if isLive(id) {
+			skipped = append(skipped, id)
+			continue
+		}
+		keep = append(keep, id)
+	}
+	return keep, skipped
 }
 
 // SetOpenVPNTunProvider 装上「用服务器下发参数建系统 VPN」的回调。
@@ -1018,6 +1051,20 @@ func (b *warpBackend) TestOpenVPNNodes(
 	}
 	if len(order) == 0 {
 		return nil, errors.New("这些节点的配置都不在缓存里，先刷新节点列表")
+	}
+	// 0.2.191：当前出口的节点不参与本轮测速 —— 同一份证书二次登录会把手上的
+	// 会话踢掉（见 probeSkipLiveIDs 的取证说明）。跳过之前先落一行，让用户
+	// 知道「这几个为什么没测」，而不是以为它们没被列进来。
+	order, liveSkipped := probeSkipLiveIDs(order, b.isCurrentEgress)
+	if len(liveSkipped) > 0 {
+		report(fmt.Sprintf("当前出口的 %d 个节点本轮不测（同一份证书二次登录会踢掉正在用的会话）：%s",
+			len(liveSkipped), strings.Join(liveSkipped, "、")))
+	}
+	if len(order) == 0 {
+		// 全被跳过不是错误：如实说清，并返回空结果（保持 ok:true 的形状，
+		// 免得界面把「没测」显示成「测速失败」）。
+		report("本轮没有可测的节点：剩下的都是当前出口 —— 先断开或换一个出口再测")
+		return []OpenVPNProbe{}, nil
 	}
 	if handshake <= 0 {
 		handshake = defaultHandshakeTimeout

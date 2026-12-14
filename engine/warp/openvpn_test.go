@@ -419,3 +419,29 @@ func TestSpeedProbeFallbackOnHTTP429(t *testing.T) {
 		t.Fatalf("备用测速路径应返回正带宽，got bps=%d note=%q", bpsOK, noteOK)
 	}
 }
+
+// 0.2.191：429 换源不再挂在 multiURL 上。
+//
+// 0.2.190 真机（WARP 直连路径 multiURL=false）：
+//
+//	[probe] 握手测试 90/131：us-89.187.173.169-80 握手成功 2970ms · 速度未测（没有收到数据（状态: HTTP 429））（12.6s）
+//
+// 节点能握手、只是被 speed.cloudflare.com 限流，却因为回退只在订阅路径生效，
+// 一个都不会换源重试 —— 131 个节点里 18 个白丢一个 12–20s 窗口。
+func TestSpeedFallbackNotGatedByMultiURL(t *testing.T) {
+	src, err := os.ReadFile("openvpn.go")
+	if err != nil {
+		t.Fatalf("read openvpn.go: %v", err)
+	}
+	text := string(src)
+	if strings.Contains(text, "multiURL && shouldFallbackSpeedSource") {
+		t.Fatal("429 换源不许再挂在 multiURL 上：WARP 直连路径同样要换源")
+	}
+	if !strings.Contains(text, "if shouldFallbackSpeedSource(note) {") {
+		t.Fatal("主测速源报 429/HTTP 错误时必须触发备用测速源")
+	}
+	// 回退的判据本身不变：真的没数据（TCP 都不通）不该换源白烧窗口。
+	if shouldFallbackSpeedSource("连接超时") || shouldFallbackSpeedSource("没有收到数据（连接: context deadline exceeded）") {
+		t.Fatal("纯超时不该触发换源")
+	}
+}
