@@ -1560,6 +1560,18 @@ func (b *warpBackend) nativeEgressMixedPort() int {
 }
 
 // egressLeak 返回出口校验结果（空 = 正常）。
+// exitRelayNodeID 返回「实际在转发的出口节点 ID」（空 = 不是原生出口 / 还没确认）。
+//
+// 与 subExitNodeID 同一来源，单独抽一个带锁的读口给 StatusJSON 用。
+func (b *warpBackend) exitRelayNodeID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.subEgressKind != "openvpn" {
+		return ""
+	}
+	return b.subExitNodeID
+}
+
 func (b *warpBackend) egressLeak() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

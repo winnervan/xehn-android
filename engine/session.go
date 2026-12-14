@@ -92,6 +92,26 @@ type Snapshot struct {
 	// 而不是打一个 `upstream=n/a` 让人以为没数据。
 	SelfEgressKind string `json:"selfEgressKind,omitempty"`
 
+	// ExitRelayNodeID 是**这条连接实际在转发的那个出口节点**的 ID（VPN Gate 节点
+	// ID，如 `jp-133.32.1.84-1565`；空 = 不是原生 OpenVPN 出口 / 还没确认）。
+	//
+	// 为什么要单列一个字段（0.2.197）：OpenVPN 出口的三个候选（openvpn-exit /
+	// ~1 / ~2）是**并行预热、谁先到用谁**，App 点选的 `node` 只是「打算用的那台」。
+	// 备选中继跑赢时，这条链路的吞吐完全由它决定。真机 0.2.196 里三轮读数全记错：
+	//
+	//	本次第 1/3 个…… JP家宽18（133.32.130.81:9609）
+	//	中继 jp-133.32.1.84-1565 预热通过（第 2 个候选先到）   ← 备选赢了
+	//	出口 IP 已补全：133.32.1.84
+	//	出口实测速度 ≈153 KB/s（JP家宽18）                     ← 记给了没转发的那台
+	//
+	// 记错的数字会活 6 小时并参与排序，把错误带进下一轮选点。
+	//
+	// **不用出口 IP 反查**：真机同一份日志里 fastest 的那一轮（≈3067 KB/s）三个
+	// 出口信息查询全失败（`cdn-cgi/trace: EOF；ip-api: HTTP 502；ipinfo.io: EOF`），
+	// 按 IP 归属就会把最好的样本丢掉。这个字段由 markNativeEgressReady 在
+	// **数据面确认转发之后**写入，不依赖任何网络查询。
+	ExitRelayNodeID string `json:"exitRelayNodeId,omitempty"`
+
 	// EgressLeak 非空 = 出口校验失败：查回来的出口 IP 与本轮节点不一致
 	// （回退到 WARP 或直连）。界面看到它必须告警并断开 —— 在「家宽出口」这个
 	// 用途里，出去的不是那条家宽就等于没穿隧道。

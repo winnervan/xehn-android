@@ -1443,13 +1443,64 @@ class WarpVpnService : VpnService() {
                 EngineBridge.note("[vpn] 出口测速没拿到数据（DNS 或测速端点不可达），本次不换点")
                 return
             }
-            NodeSpeedStore.remember(this, node.id, bps)
+            // **读数只能记到真正在转发的那个节点上**（0.2.197）。
+            //
+            // 真机 0.2.196（2026-12-15 07:0x）原文，一次会话里三轮读数全记错：
+            //
+            //   本次第 1/3 个…… JP家宽18（Japan 133.32.130.81:9609 …）
+            //   中继 jp-133.32.1.84-1565 预热通过（第 2 个候选先到）   ← 备选中继跑赢了
+            //   出口 IP 已补全：133.32.1.84 (JP) · ARTERIA …
+            //   出口实测速度 ≈153 KB/s（JP家宽18）                     ← 记给了没转发的那台
+            //
+            // OpenVPN 出口的三个候选（openvpn-exit / ~1 / ~2）是**并行预热、谁先到用谁**，
+            // 点选的 `node` 只是「打算用的那台」。备选中继赢了时，这条链路的吞吐完全由
+            // 它决定，记到 `node.id` 上就是给一台根本没转发过的机器写了个读数，接着
+            // 按实测速度排序会把错误数字带进下一轮选点。
+            //
+            // 归属顺序（0.2.197）：
+            //   ① 引擎回的 `exitRelayNodeId` —— 权威。它由 markNativeEgressReady 在
+            //      **数据面确认转发之后**写入，不依赖任何网络查询。
+            //   ② 出口 IP 反查 —— 兜底。真机 0.2.196 里最快的那一轮（≈3067 KB/s）
+            //      三个出口信息查询全失败（cdn-cgi/trace: EOF；ip-api: HTTP 502；
+            //      ipinfo.io: EOF），只有这条兜底就抓不到它。
+            //   ③ 都没有 → 不记。
+            val speedSt = EngineBridge.state.value
+            val relayId = speedSt.exitRelayNodeId
+            val relayExitIp = speedSt.exitIp
+            val byRelay = if (relayId.isNotEmpty()) nodes.firstOrNull { it.id == relayId } else null
+            val sameIp = nodes.filter { it.ip.isNotEmpty() && it.ip == relayExitIp && relayExitIp.isNotEmpty() }
+            // 同一个 IP 下可能挂着多个端口（VPN Gate 常见）。先认「点选的那台本身就在这个 IP 上」
+            // —— 那种情况说明首选跑赢了，读数本来就该记给它；否则取该 IP 下的第一台。
+            // 记在同 IP 的其它节点上仍然成立：同 IP = 同一台中继主机，吞吐是这台机器的属性。
+            val actual = byRelay ?: sameIp.firstOrNull { it.id == node.id } ?: sameIp.firstOrNull()
             // 回传引擎：自检要用「出口节点自己的速度」当基线，而不是 WARP 前置的
             // （0.2.122 真机教训：前置 10 MB/s、JP 节点 263 KB/s，误判成本机转发慢）。
+            // 这一条与「记给谁」无关：它说的是「这条连接的第二跳有多快」。
             EngineBridge.setEgressSpeed(this, bps)
-            EngineBridge.note(
-                "[vpn] 出口实测速度 ${NodeSpeedStore.text(bps)}（${OpenVpnNodePicker.slotLabel(nodes, node)}）"
-            )
+            // 标签带上**稳定身份**（ip:port）：slotLabel 的编号是按当前排序数出来的，
+            // 而排序会随实测速度变化，同一个「JP家宽18」在不同轮次可能是不同节点
+            // （真机 0.2.196：`JP家宽18` 先是 133.32.130.81:9609，后是 133.32.1.84:1565）。
+            // 只有 ip:port 能让人对上号。
+            val speedText = NodeSpeedStore.text(bps)
+            if (actual == null) {
+                // 出口 IP 还没补全 / 对不上任何候选：没有证据说明这个读数属于谁。
+                // **宁可不记，也不记错** —— 记错的数字会活 6 小时并参与排序。
+                val shown = OpenVpnNodePicker.slotLabel(nodes, node) + " · " + node.ip + ":" + node.port
+                EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）：确认不了实际中继，本次不记入节点实测")
+            } else {
+                val shown = OpenVpnNodePicker.slotLabel(nodes, actual) + " · " + actual.ip + ":" + actual.port
+                if (actual.id == node.id) {
+                    NodeSpeedStore.remember(this, node.id, bps)
+                    EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）")
+                } else {
+                    // 备选中继跑赢了预热：吞吐由它决定，读数必须记给它。
+                    NodeSpeedStore.remember(this, actual.id, bps)
+                    EngineBridge.note(
+                        "[vpn] 出口实测速度 $speedText（$shown）：备选中继跑赢了预热，" +
+                            "读数记给它，不记给点选的 ${OpenVpnNodePicker.slotLabel(nodes, node)}"
+                    )
+                }
+            }
 
             if (bps > bestBps) {
                 bestBps = bps

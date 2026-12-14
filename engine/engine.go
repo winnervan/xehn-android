@@ -2111,6 +2111,7 @@ func (e *Engine) StatusJSON() (out string) {
 	if wb := e.warpBackendOf(); wb != nil {
 		snap.Socks = wb.SocksAddr()
 		snap.EgressLeak = wb.egressLeak()
+		snap.ExitRelayNodeID = wb.exitRelayNodeID()
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {

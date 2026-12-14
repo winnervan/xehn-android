@@ -1041,6 +1041,7 @@ private fun VpnState.merge(raw: String): VpnState {
         selfEgressKind = if (st == "connected") o.optString("selfEgressKind", selfEgressKind) else "",
         // 泄漏标记只跟当前会话有关：断开就清空。
         egressLeak = if (st == "connected") o.optString("egressLeak", egressLeak) else "",
+        exitRelayNodeId = if (st == "connected") o.optString("exitRelayNodeId", "") else "",
     )
 }
 
@@ -1261,6 +1262,14 @@ data class VpnState(
     val selfEgressKBps: Long = 0L,
     /** 自检时的出口种类（psiphon / openvpn / sub，"" = 没有出口）。 */
     val selfEgressKind: String = "",
+    /**
+     * 这条连接**实际在转发的那个出口节点**的 ID（空 = 不是原生 OpenVPN 出口 / 还没确认）。
+     *
+     * OpenVPN 出口的三个候选（openvpn-exit / ~1 / ~2）是并行预热、谁先到用谁，
+     * 点选的节点只是「打算用的那台」。测速读数必须记给真正在转发的那台，
+     * 否则会给一台没转发过的机器写下读数，并按它排序（0.2.197）。
+     */
+    val exitRelayNodeId: String = "",
     /**
      * 出口校验失败的原因（空 = 正常）。非空表示「查回来的出口 IP 与本轮节点不一致」，
      * 也就是流量回退到了 WARP 或直连 —— 界面必须告警并断熔（0.2.135）。
