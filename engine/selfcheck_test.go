@@ -152,7 +152,7 @@ func TestTunnelNeedsRemeasure(t *testing.T) {
 	if tunnelNeedsRemeasure(0) {
 		t.Fatal("0 说明没测到，走的是另一条判据（tunnel_unreachable），不该在这里重测")
 	}
-	if !tunnelNeedsRemeasure(half-1) {
+	if !tunnelNeedsRemeasure(half - 1) {
 		t.Fatalf("低于地板一半（%d）应重测一次", half)
 	}
 	if tunnelNeedsRemeasure(half) {
