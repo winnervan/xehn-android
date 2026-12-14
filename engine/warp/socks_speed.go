@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// socksAddrUsable 判断「本地 SOCKS 地址」能不能拿去测速。纯函数，便于用例钉住。
+// SocksAddrUsable 判断「本地 SOCKS 地址」能不能拿去测速。纯函数，便于用例钉住。
 //
 // 只认 host:port 且端口 > 0：引擎在没连上时会填 "127.0.0.1:0"（App 侧
 // setSocksListen 就见过这种值），拿它去拨只会立刻失败，日志里还多一条噪音。
-func socksAddrUsable(addr string) (string, bool) {
+func SocksAddrUsable(addr string) (string, bool) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return "", false
@@ -45,7 +45,7 @@ func socksAddrUsable(addr string) (string, bool) {
 func MeasureViaLocalSocks(
 	ctx context.Context, socksAddr string, streams int, budget time.Duration,
 ) (int64, string) {
-	addr, ok := socksAddrUsable(socksAddr)
+	addr, ok := SocksAddrUsable(socksAddr)
 	if !ok {
 		return 0, "本地 SOCKS 地址不可用"
 	}

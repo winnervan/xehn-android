@@ -27,7 +27,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1376,25 +1378,71 @@ func (e *Engine) SocksAddr() string {
 	return ""
 }
 
-// MeasureEgressViaLocalSocks 经「本地 SOCKS（经 WARP + 出口）」量一次下载吞吐，返回 B/s。
+// speedLogf 是 Engine 侧的安全 logger：`e.sess` 可能为 nil（零值 Engine、
+// 测试、或会话还没建的极早期），而 (*session).logf 会在 nil 上取锁。
+//
+// 出口测速是「量不到就算了」的诊断路径，绝不能因为打一行日志把连接弄崩。
+func (e *Engine) speedLogf(format string, args ...any) {
+	if e == nil || e.sess == nil {
+		return
+	}
+	e.sess.logf(format, args...)
+}
+
+// egressSpeedProxyAddr 决定「出口测速该经哪个本地代理」，返回 (地址, 种类)。
+//
+// **必须优先 mixed-port**（0.2.193）。真机 0.2.192 第一轮同时出现这三行：
+//
+//	[tunnel] [mihomo] [TCP] 198.18.0.1:34058 --> speed.cloudflare.com:443   ← 源是 tun
+//	[tunnel] [mihomo] [TCP] 198.18.0.1:34028 --> speed.cloudflare.com:443
+//	[vpn] 出口实测速度 ≈2.8 MB/s（JP家宽22）
+//
+// 源地址是 tun，说明跑的是 Java 那条**兜底**路径 —— 0.2.192 让引擎先量的那条
+// 返回了 0。原因是它用了 `SocksAddr()`（自研链路的用户 SOCKS）：WARP + 原生
+// OpenVPN 模式下出口是由 mihomo 的 `openvpn-exit` 提供的，自研那条链没有这个
+// 出口，拨过去自然一个字节都拿不到。
+//
+// 而 mixed-port 是**已经证明能用**的那条：`[engine] 出口 IP 已补全：118.0.88.143`
+// 就是经它查回来的（见 fetchExitMeta / egressProbePort）。用户流量也走它。
+func egressSpeedProxyAddr(mixedPort int, socksAddr string) (string, string) {
+	if mixedPort > 0 {
+		if a, ok := warp.SocksAddrUsable(net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort))); ok {
+			return a, "mixed-port"
+		}
+	}
+	if a, ok := warp.SocksAddrUsable(socksAddr); ok {
+		return a, "会话 SOCKS"
+	}
+	return "", ""
+}
+
+// MeasureEgressViaLocalSocks 经本地代理量一次出口下载吞吐，返回 B/s（0 = 没测出来）。
 //
 // App 侧出口测速（`[vpn] 出口实测速度 ≈N KB/s`）原来是自己用 Java URL 直拨域名。
 // 0.2.191 真机里那 4 条流成片 `failed to connect to speed.cloudflare.com/198.19.0.8
 // ... after 5000ms` —— fake-ip 地址没人应答，只有 1 条流活下来，量到的是单流吞吐，
 // 于是 selfcheck 拿到偏低的 egress 基线，判成 `verdict=egress_limited`。
 //
-// 这里把域名交给内核解析（见 warp.MeasureViaLocalSocks），不产生假地址。
-// 返回 0 表示没测出来（未连接 / 端口没起来 / 目标不可达），调用方按「没证据」处理。
+// 走本地 SOCKS 时域名交给内核解析（SOCKS5 ATYP=域名），不产生假地址。
+// **失败必须落一行原因**（0.2.193）：0.2.192 就是「返回 0 且一个字都不说」，
+// 结果第一轮白跑一次 Java 兜底、谁也不知道引擎那条路根本没接上。
 func (e *Engine) MeasureEgressViaLocalSocks() int64 {
 	wb := e.warpBackendOf()
 	if wb == nil {
+		e.speedLogf("[engine] 出口测速跳过：还没有隧道会话")
 		return 0
 	}
-	addr := wb.SocksAddr()
+	addr, kind := egressSpeedProxyAddr(wb.nativeEgressMixedPort(), wb.SocksAddr())
 	if addr == "" {
+		e.speedLogf("[engine] 出口测速跳过：mixed-port 与会话 SOCKS 都还没起来")
 		return 0
 	}
-	bps, _ := warp.MeasureViaLocalSocks(context.Background(), addr, 4, 12*time.Second)
+	bps, why := warp.MeasureViaLocalSocks(context.Background(), addr, 4, 12*time.Second)
+	if bps <= 0 {
+		e.speedLogf("[engine] 出口测速（经 %s %s）没拿到数据：%s", kind, addr, why)
+		return 0
+	}
+	e.speedLogf("[engine] 出口测速（经 %s %s）≈%d KB/s", kind, addr, bps/1024)
 	return bps
 }
 

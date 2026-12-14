@@ -16,7 +16,7 @@ import (
 func TestSocksAddrUsable(t *testing.T) {
 	ok := []string{"127.0.0.1:1080", "127.0.0.1:46129", " 127.0.0.1:8080 "}
 	for _, a := range ok {
-		if got, yes := socksAddrUsable(a); !yes {
+		if got, yes := SocksAddrUsable(a); !yes {
 			t.Errorf("%q 应可用，实际判为不可用", a)
 		} else if a == " 127.0.0.1:8080 " && got != "127.0.0.1:8080" {
 			t.Errorf("应去掉首尾空格，实际 %q", got)
@@ -24,7 +24,7 @@ func TestSocksAddrUsable(t *testing.T) {
 	}
 	bad := []string{"", "   ", "127.0.0.1", "127.0.0.1:0", ":1080", "127.0.0.1:abc", "127.0.0.1:-1"}
 	for _, a := range bad {
-		if _, yes := socksAddrUsable(a); yes {
+		if _, yes := SocksAddrUsable(a); yes {
 			t.Errorf("%q 应判为不可用", a)
 		}
 	}
