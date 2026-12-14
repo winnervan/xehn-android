@@ -37,18 +37,18 @@ var (
 	hrefAttrRe = regexp.MustCompile(`(?is)href\s*=\s*["']([^"']+)["']`)
 	// IP literal host match helps skip invalid links quickly when scanning mirror pages.
 	mirrorIgnoreHosts = map[string]bool{
-		"www.vpngate.net":  true,
-		"vpngate.net":      true,
+		"www.vpngate.net":   true,
+		"vpngate.net":       true,
 		"www.softether.org": true,
-		"softether.org":    true,
-		"github.com":       true,
-		"twitter.com":      true,
-		"x.com":            true,
-		"www.facebook.com": true,
-		"facebook.com":     true,
-		"plus.google.com":  true,
-		"www.youtube.com":  true,
-		"youtube.com":      true,
+		"softether.org":     true,
+		"github.com":        true,
+		"twitter.com":       true,
+		"x.com":             true,
+		"www.facebook.com":  true,
+		"facebook.com":      true,
+		"plus.google.com":   true,
+		"www.youtube.com":   true,
+		"youtube.com":       true,
 	}
 )
 
@@ -449,7 +449,26 @@ func vpnGateDedupKey(n VPNGateNode) string {
 		strings.TrimSpace(n.IP), n.Port, normalizeGateProto(n.Proto)))
 }
 
-// mergeVPNGateNodes combines newly fetched live nodes with non-expired historical cached
+// classDowngradeBlocked 判断「这一轮的新分类是不是在把旧的家宽标记降级」（0.2.190）。
+// 纯函数，便于用例钉住。
+//
+// 保护条件必须同时成立：
+//   - 旧值是 residential，且**不是**启发式判的（启发式的家宽本来就不作数）；
+//   - 新值是 datacenter / 空 / unknown —— 也就是「变小」了。
+//
+// 反过来的升级（未知 → 家宽、机房 → 家宽）一律放行。
+func classDowngradeBlocked(oldClass, oldSource, newClass string) bool {
+	if oldClass != "residential" || oldSource == "heur" {
+		return false
+	}
+	switch newClass {
+	case "datacenter", "", "unknown":
+		return true
+	}
+	return false
+}
+
+// mergeVPNGateNodes combines newly fetched live nodes with non-expired historical cached// mergeVPNGateNodes combines newly fetched live nodes with non-expired historical cached
 // nodes, deduplicates by IP:Port:Proto, preserves prior IP enrichment when applicable,
 // excludes explicitly failed IDs, assigns collision-free IDs, and caps at maxNodes.
 func mergeVPNGateNodes(
@@ -513,6 +532,19 @@ func mergeVPNGateNodes(
 	for _, k := range liveKeys {
 		cur := byKey[k]
 		if old, ok := existingByKey[k]; ok {
+			// **家宽分类不许被这一轮的证据降级**（0.2.190）。
+			//
+			// 必读 §8 的老账：「家宽白名单持久化（家宽 > 未知 > 机房，classRankOf
+			// 不许降级；heuristicClass 不许猜家宽）」。原来的复用规则只挡「新值未知」，
+			// 于是同一台机器这一轮被某个数据源判成机房，下一轮就丢了家宽标记 ——
+			// 而用户的硬性取舍是「出口必须是家宽」（Cloudflare 边缘风险高）。
+			//
+			// 只在旧值**有强证据**（不是启发式）时保护：启发式判出来的家宽本来就不作数。
+			if classDowngradeBlocked(old.Class, old.ClassSource, cur.Class) {
+				cur.Class = old.Class
+				cur.ClassSource = old.ClassSource
+				cur.Shared = old.Shared
+			}
 			if (cur.Class == "" || cur.Class == "unknown") && old.Class != "" && old.Class != "unknown" && old.ClassSource != "heur" {
 				cur.Class = old.Class
 				cur.ClassSource = old.ClassSource
