@@ -183,6 +183,33 @@ const (
 	frontProbeDeadHeartbeat
 )
 
+// frontHandoffTriesFor 决定本轮允许几次「换前置端点重来」（0.2.184）。
+// 纯函数，便于用例钉住。
+//
+// 默认 2 次（frontHandoffTries）：交接后前置可能「握手成功但不转发」，换一个端点
+// 往往就好了，而换端点不影响中继，用户没有感知。
+//
+// 但有一条例外：**本轮只有 1 个候选，且它刚失败过**。那时换前置端点重来，
+// 只是拿一个新的前置去拨同一条已经判死的中继 —— 换了也还是它。
+//
+// 0.2.183 真机两次原文（同一节点 kr-125.141.9.212-50366，候选 1 个）：
+//
+//	[tunnel] 出口候选 1 个（首选 kr-125.141.9.212-50366 + 0 个备选中继）
+//	[tunnel] OpenVPN 出口：中继 kr-125.141.9.212-50366 未能起来（出口在 12s 内没能开始转发: Timeout）
+//	[tunnel] 中继全灭但前置一直在抖（最大心跳 739 ms ≥ 500 ms）：换端点重来而不是换节点
+//	[tunnel] 出口候选 1 个（首选 kr-125.141.9.212-50366 + 0 个备选中继）   ← 又拨同一条
+//	[tunnel] OpenVPN 出口：中继 kr-125.141.9.212-50366 未能起来（出口在 8s 内没能开始转发: Timeout）
+//	[diag]   连接结束（成功=false） … 耗时=45.2s
+//
+// 45 秒换来的第二个结论和第一个一模一样。这种轮次应该 20 秒结束，把时间还给
+// 用户点的那次里的下一个节点（`每次点击最多试 3 个`）。
+func frontHandoffTriesFor(candidates int, onlyCandidateFailed bool) int {
+	if candidates <= 1 && onlyCandidateFailed {
+		return 1
+	}
+	return frontHandoffTries
+}
+
 // frontProbeVerdictOf 是那段判据的**纯函数形态**，专门为了能被用例钉住。
 //
 // 它决定的事很小但很贵：第 1 次探测超时之后，是再花 5 秒（剩下 2 次 × 2.5s）
@@ -361,7 +388,15 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		b.forgetVerifiedEndpoint(req.Proto, ep)
 		b.forgetEndpointIf(req.Proto, ep)
 	})
-	for try := 1; try <= frontHandoffTries; try++ {
+	// 单候选且已判死 → 不做第二次「换前置端点重来」（0.2.184，见 frontHandoffTriesFor）。
+	handoffTries := frontHandoffTries
+	if len(cands.NodeIDs) == 1 {
+		handoffTries = frontHandoffTriesFor(1, b.openVPNRecentlyFailed(cands.NodeIDs[0]))
+	}
+	if handoffTries < frontHandoffTries {
+		report("本轮只有 1 个候选且它刚失败过：不再换前置端点重来（换了也是同一条中继），直接换节点")
+	}
+	for try := 1; try <= handoffTries; try++ {
 		// WARP 基础隧道：fd 交给我们（mihomo），所以基础协议走进程内 netstack。
 		// 这一步本身就会在 socksListen 起 SOCKS5（session.go:283 注释：fd 模式
 		// 也要开，它是「本地代理 / 局域网共享」的唯一入口 —— 这里正好被我们复用
@@ -491,9 +526,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 		// 只有「前置不转发 / 前置抖动导致假死」这两种才值得换端点重来；其它失败
 		// （tun fd 失效、配置渲染失败）换端点也没用，直接返回。
-		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < frontHandoffTries {
+		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < handoffTries {
 			report(fmt.Sprintf("前置 %s 本轮不成立（第 %d/%d 次）：换端点重来",
-				baseEndpoint, try, frontHandoffTries))
+				baseEndpoint, try, handoffTries))
 			// 把这条坏端点从「已验证」里摘掉，下一轮 Dial 就会排到另一个端点。
 			b.forgetVerifiedEndpoint(req.Proto, baseEndpoint)
 			b.forgetEndpointIf(req.Proto, baseEndpoint)
