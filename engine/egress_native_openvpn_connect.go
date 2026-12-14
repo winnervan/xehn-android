@@ -52,6 +52,22 @@ const (
 	// 缩窗直接省在用户身上：失败轮 39.5s → ≈27s。
 	nativeOpenVPNWarmupWindow = 20 * time.Second
 
+	// nativeOpenVPNWarmupWindowSolo 是**只有 1 个候选**时的预热窗口（0.2.183）。
+	//
+	// 并行预热的 20s 是为「谁先到就用谁」服务的：慢的那个还有机会，快的那个
+	// 先赢。可只有 1 个候选时不存在「先到」，等满 20s 只等于把失败轮拖长 8 秒。
+	//
+	// 0.2.182 真机第 2 轮原文：
+	//
+	//	[tunnel] WARP 模式：OpenVPN 出口候选 1 个（首选 kr-125.141.9.212-50366 + 0 个备选中继）
+	//	[tunnel] OpenVPN 出口：中继 kr-125.141.9.212-50366 未能起来（出口在 20s 内没能开始转发: Timeout）
+	//	[tunnel] 并行预热全灭，且本轮没有任何出口完成过握手：跳过 mixed-port 复核…
+	//	[diag]   连接结束（成功=false） … 耗时=27.2s
+	//
+	// 12s 的依据：真机里**成功的**握手都在 10s 内完成（`OpenVPN 出口已开始转发（…，16s）`）
+	// 那条是 mixed-port 路径的复核，不是这里的首拨。
+	nativeOpenVPNWarmupWindowSolo = 12 * time.Second
+
 	// nativeOpenVPNWarmupWindowDead 是**最近失败过**的候选的预热窗口（0.2.162）。
 	//
 	// 依据是 0.2.160 真机的失败轮：3 中继 31.6s、2 中继 38.4s，而那批候选正是
@@ -248,6 +264,31 @@ func reportOpenVPNMTU(frontMTU, capMTU int, proto string, report func(string)) {
 		front, nativeOpenVPNUDPOverhead, capMTU, capMTU+69, front))
 }
 
+// nativeWarmupWindowFor 按候选数给预热窗口（0.2.183）。纯函数，便于用例钉住。
+//
+//	候选数 ≥ 2 → 20s（并行，谁先到用谁；慢的还有机会）
+//	候选数 = 1 → 12s（不存在「先到」，等满 20s 只是把失败轮拖长）
+func nativeWarmupWindowFor(candidates int) time.Duration {
+	if candidates <= 1 {
+		return nativeOpenVPNWarmupWindowSolo
+	}
+	return nativeOpenVPNWarmupWindow
+}
+
+// openvpnAuthFailed 报告这一段内核错误是不是「凭据被拒」。
+//
+// 真机 0.2.182 原文（每轮都能见到 1–2 次）：
+//
+//	[tunnel] [mihomo] [TCP] dial 订阅出口 (match Match/) 198.18.0.1:57500 --> obus-dc20123-cn.heytapmobi.com:443
+//	         error: make OpenVPN handshake: openvpn authentication failed: AUTH_FAILED
+//
+// 这和超时是两个意思：超时是「还没答」，AUTH_FAILED 是「答了，拒绝你」。
+// 对它的正确反应是**立刻放弃这个候选**，而不是在窗口里等着再问八遍。
+func openvpnAuthFailed(msg string) bool {
+	return strings.Contains(msg, "AUTH_FAILED") ||
+		strings.Contains(msg, "authentication failed")
+}
+
 // warmupNativeOpenVPN 反复触发出口出站的拨号，直到它真的能转发一个请求。
 //
 // 成功即返回 nil；窗口内一直失败返回最后一次错误（调用方据此换节点）。
@@ -403,6 +444,14 @@ func (b *warpBackend) warmupNativeViaAPI(
 				"OpenVPN 出口已开始转发（%s，第 %d 次探测，%ds，%dms）",
 				label, tries, int(time.Since(started).Seconds()), delay))
 			return nil, false
+		}
+		// 凭据被拒：再问八遍也是同一个答案（0.2.183）。
+		//
+		// 真机 0.2.182 每轮都有 1–2 行 `openvpn authentication failed: AUTH_FAILED`，
+		// 而它出现时我们还在窗口里一轮轮重试。立刻返回，让调用方换下一个候选。
+		if openvpnAuthFailed(msg) {
+			report(fmt.Sprintf("OpenVPN 出口：%s 拒绝登录（AUTH_FAILED），立刻放弃这个候选", label))
+			return fmt.Errorf("出口拒绝登录: %s", tailMsg(msg)), false
 		}
 		lastMsg = fmt.Sprintf("%s → %s", msg, probeURL)
 		if tries%3 == 0 {
@@ -562,7 +611,9 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		// 并行预热下「窗口」= 每个候选各自的等待上限，所以这里缩的是**失败轮**
 		// 的总时长：三个候选全都刚死过时，整轮从 ≈31s 压到 ≈12s，而只要有
 		// 一个新的/健康的候选，它照旧享受满窗。
-		window := nativeOpenVPNWarmupWindow
+		// 窗口按候选数给（0.2.183）：只有 1 个候选时等满 20s 没有任何意义，
+		// 不存在「谁先到就用谁」这件事。
+		window := nativeWarmupWindowFor(len(cands.NodeIDs))
 		if b.openVPNRecentlyFailed(nodeID) {
 			window = nativeOpenVPNWarmupWindowDead
 		}
