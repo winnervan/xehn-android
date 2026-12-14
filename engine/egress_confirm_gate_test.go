@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestEgressMixedPortConfirmGate 钉住「全灭之后要不要再烧一个窗口做复核」（0.2.181）。
 //
@@ -104,5 +107,39 @@ func TestOpenVPNDelayBrokenDetector(t *testing.T) {
 		if openvpnDelayBroken(msg) {
 			t.Errorf("这不是 delay 检测报错，不该拿它当复核依据：%q", msg)
 		}
+	}
+}
+
+// TestOpenVPNAuthFailedIsDiagnosticOnly 钉住「凭据被拒只计数、不记失败记忆」（0.2.188）。
+//
+// 真机原文（没有出口名，分不清是哪条）：
+//
+//	[mihomo] [TCP] dial 订阅出口 (match Match/) 198.18.0.1:58… --> www.google.com:443
+//	         error: make OpenVPN handshake: openvpn authentication failed: AUTH_FAILED
+//
+// 所以它不能写进 openvpnWatch.dead（那会把「对不上节点」的行也变成失败记忆），
+// 但次数要留出来：它是「同源并发登录」的唯一线索。
+func TestOpenVPNAuthFailedIsDiagnosticOnly(t *testing.T) {
+	var lines []string
+	marked := 0
+	w := newOpenVPNWatch(func(s string) { lines = append(lines, s) }, func(string) { marked++ })
+
+	for i := 0; i < 5; i++ {
+		w.observe("[mihomo] [TCP] dial 订阅出口 (match Match/) 198.18.0.1:5000" +
+			" --> www.google.com:443 error: make OpenVPN handshake: openvpn authentication failed: AUTH_FAILED")
+	}
+	if got := w.authFailSummary(); got == "" || !strings.Contains(got, "5 次凭据被拒") {
+		t.Fatalf("小结应写 5 次凭据被拒，实际 %q", got)
+	}
+	if marked != 0 {
+		t.Fatalf("AUTH_FAILED 不许写失败记忆（分不清是哪条出口），实际记了 %d 次", marked)
+	}
+	if n := len(lines); n != 3 {
+		t.Fatalf("只报前三次（避免刷屏），实际 %d 行：%v", n, lines)
+	}
+	// 没有 AUTH_FAILED 的会话不该有这一行。
+	clean := newOpenVPNWatch(func(string) {}, func(string) {})
+	if got := clean.authFailSummary(); got != "" {
+		t.Fatalf("一次都没有时不该打小结，实际 %q", got)
 	}
 }

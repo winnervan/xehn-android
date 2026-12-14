@@ -113,6 +113,9 @@ type openvpnWatch struct {
 	// 若一条出口连握手都没完成，复核救不了任何东西，只是白烧 17 秒
 	// （0.2.180 真机两轮各烧一次，见 verifyNativeOpenVPNEgress 的注释）。
 	handshakeSeen bool
+
+	// authFailed 记「凭据被拒」的行数（0.2.188）。只做诊断，不记失败记忆。
+	authFailed int
 }
 
 func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatch {
@@ -190,6 +193,23 @@ func (w *openvpnWatch) observe(line string) {
 	if w == nil {
 		return
 	}
+	// 凭据被拒只计数、不下结论（0.2.188）。
+	//
+	// 真机里它长这样（没有出口名，只有组名）：
+	//	[mihomo] [TCP] dial 订阅出口 (match Match/) 198.18.0.1:58… --> www.google.com:443
+	//	         error: make OpenVPN handshake: openvpn authentication failed: AUTH_FAILED
+	// 分不清是哪条出口，所以不能记失败记忆；但「一轮里出现几次」是判断
+	// 「同源并发登录」的唯一线索，值得单独计数并在小结里报。
+	if openvpnAuthFailed(line) {
+		w.mu.Lock()
+		w.authFailed++
+		n := w.authFailed
+		w.mu.Unlock()
+		if n <= 3 {
+			w.report(fmt.Sprintf("[出口] 第 %d 次凭据被拒（AUTH_FAILED）：这条路线上的候选此刻登录不上", n))
+		}
+		return
+	}
 	// 先记「握手过 / 在保活」这个证据（0.2.181），再做死亡判定。
 	if openvpnHandshakeLine(line) {
 		w.mu.Lock()
@@ -245,6 +265,24 @@ func (w *openvpnWatch) observe(line string) {
 	if shouldSwitch {
 		fn(name)
 	}
+}
+
+// authFailSummary 返回「本轮凭据被拒次数」的一行（没有则空串）。
+//
+// 单列出来是因为它和「节点死」是两件事：节点死是探不通，AUTH_FAILED 是
+// 对端明确拒绝登录 —— 后者往往意味着同一来源并发登录太多（0.2.179/180/181/182/185
+// 每份日志都有 1–3 次）。
+func (w *openvpnWatch) authFailSummary() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	n := w.authFailed
+	w.mu.Unlock()
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("[出口] 本轮 %d 次凭据被拒（AUTH_FAILED，多为同源并发登录；不计入节点失败记忆）", n)
 }
 
 // deadSet 返回这一轮里被内核判死的出口名（切换出口时用来避开它们）。

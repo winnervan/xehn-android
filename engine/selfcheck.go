@@ -61,6 +61,15 @@ func frontDeadShouldRecover(state string, vpn bool) bool {
 	return state == "connected" && vpn
 }
 
+// tunnelNeedsRemeasure 判断「这个隧道速度样本是不是低到该再量一次」（0.2.188）。
+// 纯函数，便于用例钉住。
+//
+// 门槛是「够快地板的一半」。同一条链路的历史读数跨了 63 → 5311 KB/s，
+// 单样本抽到最差几秒就会把好链路写成 forward_slow。
+func tunnelNeedsRemeasure(bps int64) bool {
+	return bps > 0 && bps < selfcheckGoodBps/2
+}
+
 // selfcheckRetryWorth 判断「首测没拿到数据」值不值得等一拍重测（0.2.182）。
 // 纯函数，便于用例钉住。
 //
@@ -191,6 +200,18 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 			return
 		}
 		tunnelBps, tunnelWhy = warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
+	}
+	// 量到一个偏低的数字时，再量一次取较大值（0.2.188）。
+	//
+	// 同一条链路的历史读数：63 / 300 / 439 / 1365 / 3060 / 3315 / 5311 KB/s。
+	// 单样本 + 4 条流很容易抽到「最差的那几秒」，然后把一条好链路写成
+	// `forward_slow`（判据本身没错，是样本错了）。多花一次十几秒，换掉一半误报。
+	if tunnelNeedsRemeasure(tunnelBps) {
+		e.sess.logf("[selfcheck] 隧道测到 %s（低于 %s 的一半）：再量一次取较大值，避免单样本误判",
+			kbPerSec(tunnelBps), kbPerSec(selfcheckGoodBps))
+		if bps2, _ := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4); bps2 > tunnelBps {
+			tunnelBps = bps2
+		}
 	}
 	if tunnelBps <= 0 && tunnelWhy != "" {
 		// 带上原因：`tunnel=n/a` 本身分不出「DNS 挂 / IP 不通 / TLS 被拦 / 真没转发」，
