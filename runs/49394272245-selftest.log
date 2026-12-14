@@ -1,0 +1,240 @@
+### selftest.log
+=== RUN   TestEgressMixedPortConfirmGate
+--- PASS: TestEgressMixedPortConfirmGate (0.00s)
+=== RUN   TestOpenVPNWatchHandshakeEvidence
+--- PASS: TestOpenVPNWatchHandshakeEvidence (0.00s)
+=== RUN   TestOpenVPNDelayBrokenDetector
+--- PASS: TestOpenVPNDelayBrokenDetector (0.00s)
+=== RUN   TestOpenVPNAuthFailedIsDiagnosticOnly
+--- PASS: TestOpenVPNAuthFailedIsDiagnosticOnly (0.00s)
+=== RUN   TestFreshOpenVPNIDsKeepsCandidates
+--- PASS: TestFreshOpenVPNIDsKeepsCandidates (0.00s)
+=== RUN   TestFreshOpenVPNIDsAllFailedKeepsOrder
+--- PASS: TestFreshOpenVPNIDsAllFailedKeepsOrder (0.00s)
+=== RUN   TestFreshOpenVPNIDsWipesAfterThreeRounds
+--- PASS: TestFreshOpenVPNIDsWipesAfterThreeRounds (0.00s)
+=== RUN   TestFreshOpenVPNIDsResetsStreakOnFreshCandidate
+--- PASS: TestFreshOpenVPNIDsResetsStreakOnFreshCandidate (0.00s)
+=== RUN   TestOpenVPNRecentlyFailedWindow
+--- PASS: TestOpenVPNRecentlyFailedWindow (0.00s)
+=== RUN   TestMixedPortFallbackAfterWipeout
+--- PASS: TestMixedPortFallbackAfterWipeout (0.00s)
+=== RUN   TestWarpBaseNoDataPlaneIsDistinguishable
+--- PASS: TestWarpBaseNoDataPlaneIsDistinguishable (0.00s)
+=== RUN   TestFrontProbeBudget
+--- PASS: TestFrontProbeBudget (0.00s)
+=== RUN   TestFrontProbeEarlyVerdict
+--- PASS: TestFrontProbeEarlyVerdict (0.00s)
+=== RUN   TestFrontProbeEarlyVerdictOnlyAppliesToFirstTry
+--- PASS: TestFrontProbeEarlyVerdictOnlyAppliesToFirstTry (0.00s)
+=== RUN   TestFrontFlapFloodThreshold
+--- PASS: TestFrontFlapFloodThreshold (0.00s)
+=== RUN   TestFrontWatchFloodFiresOnce
+--- PASS: TestFrontWatchFloodFiresOnce (0.00s)
+=== RUN   TestFrontWatchNoFloodHookIsSafe
+--- PASS: TestFrontWatchNoFloodHookIsSafe (0.00s)
+=== RUN   TestFrontWatchFlapsNow
+--- PASS: TestFrontWatchFlapsNow (0.00s)
+=== RUN   TestFrontLaggyVerdict
+--- PASS: TestFrontLaggyVerdict (0.00s)
+=== RUN   TestFrontWatchTracksLatency
+--- PASS: TestFrontWatchTracksLatency (0.00s)
+=== RUN   TestEgressLeakSlash24IsNotLeak
+--- PASS: TestEgressLeakSlash24IsNotLeak (0.00s)
+=== RUN   TestEgressLeakSameCountryOtherSubnet
+--- PASS: TestEgressLeakSameCountryOtherSubnet (0.00s)
+=== RUN   TestEgressLeakStillCatchesRealRollback
+--- PASS: TestEgressLeakStillCatchesRealRollback (0.00s)
+=== RUN   TestEgressLeakNoEvidenceMeansNoVerdict
+--- PASS: TestEgressLeakNoEvidenceMeansNoVerdict (0.00s)
+=== RUN   TestEgressLeakIPv6IsNotSlash24
+--- PASS: TestEgressLeakIPv6IsNotSlash24 (0.00s)
+=== RUN   TestNodeCountryFromID
+--- PASS: TestNodeCountryFromID (0.00s)
+=== RUN   TestEgressProbeURLsAreLiteralAndNoRedirect
+--- PASS: TestEgressProbeURLsAreLiteralAndNoRedirect (0.00s)
+=== RUN   TestEgressProbeURLRotates
+--- PASS: TestEgressProbeURLRotates (0.00s)
+=== RUN   TestEgressProbeURLsSpanMultipleASN
+--- PASS: TestEgressProbeURLsSpanMultipleASN (0.00s)
+=== RUN   TestEgressProbeURLSecondIsNotCloudflare
+--- PASS: TestEgressProbeURLSecondIsNotCloudflare (0.00s)
+=== RUN   TestEgressSpeedProxyAddrPrefersMixedPort
+--- PASS: TestEgressSpeedProxyAddrPrefersMixedPort (0.00s)
+=== RUN   TestEgressSpeedProxyAddrFallsBackToSession
+--- PASS: TestEgressSpeedProxyAddrFallsBackToSession (0.00s)
+=== RUN   TestEgressSpeedProxyAddrNone
+--- PASS: TestEgressSpeedProxyAddrNone (0.00s)
+=== RUN   TestEgressSpeedProxyAddrRejectsNegativeMixed
+--- PASS: TestEgressSpeedProxyAddrRejectsNegativeMixed (0.00s)
+=== RUN   TestPickNextEgressSkipsDeadAndSelf
+--- PASS: TestPickNextEgressSkipsDeadAndSelf (0.00s)
+=== RUN   TestPickNextEgressAvoidsAlreadyDead
+--- PASS: TestPickNextEgressAvoidsAlreadyDead (0.00s)
+=== RUN   TestPickNextEgressDegenerate
+--- PASS: TestPickNextEgressDegenerate (0.00s)
+=== RUN   TestOpenVPNWatchSwitchesOnce
+--- PASS: TestOpenVPNWatchSwitchesOnce (0.00s)
+=== RUN   TestOpenVPNWatchNoSwitchBeforeKernel
+--- PASS: TestOpenVPNWatchNoSwitchBeforeKernel (0.00s)
+=== RUN   TestOrderCandidatesByProto
+--- PASS: TestOrderCandidatesByProto (0.00s)
+=== RUN   TestTCPFallbackFlagTTL
+--- PASS: TestTCPFallbackFlagTTL (0.00s)
+=== RUN   TestEgressProbeVerifyNoReset
+--- PASS: TestEgressProbeVerifyNoReset (0.00s)
+=== RUN   TestNativeWarmupWindowFor
+--- PASS: TestNativeWarmupWindowFor (0.00s)
+=== RUN   TestOpenVPNAuthFailedDetector
+--- PASS: TestOpenVPNAuthFailedDetector (0.00s)
+=== RUN   TestFrontHandoffTriesFor
+--- PASS: TestFrontHandoffTriesFor (0.00s)
+=== RUN   TestFrontIdleRetryNotCounted
+--- PASS: TestFrontIdleRetryNotCounted (0.00s)
+=== RUN   TestFrontRealHandshakeFailureStillCounts
+--- PASS: TestFrontRealHandshakeFailureStillCounts (0.00s)
+=== RUN   TestFrontIdleAndRealTogether
+--- PASS: TestFrontIdleAndRealTogether (0.00s)
+=== RUN   TestFrontControllerDownDetectsRefused
+--- PASS: TestFrontControllerDownDetectsRefused (0.00s)
+=== RUN   TestFrontWatchPortFollowsKernel
+--- PASS: TestFrontWatchPortFollowsKernel (0.00s)
+=== RUN   TestFrontWatchPortDownNotCounted
+--- PASS: TestFrontWatchPortDownNotCounted (0.00s)
+=== RUN   TestFrontWatchPortFailLeavesStreakAlone
+--- PASS: TestFrontWatchPortFailLeavesStreakAlone (0.00s)
+=== RUN   TestFrontProbeWaitsForReadyFirst
+--- PASS: TestFrontProbeWaitsForReadyFirst (0.00s)
+=== RUN   TestFrontProbeReadyWaitIsOptional
+--- PASS: TestFrontProbeReadyWaitIsOptional (0.00s)
+=== RUN   TestFrontProbeReadyWaitKeepsVerdictWording
+--- PASS: TestFrontProbeReadyWaitKeepsVerdictWording (0.00s)
+=== RUN   TestFrontFlapDetector
+--- PASS: TestFrontFlapDetector (0.00s)
+=== RUN   TestFrontWatchSummary
+--- PASS: TestFrontWatchSummary (0.00s)
+=== RUN   TestFrontHealLineDetector
+--- PASS: TestFrontHealLineDetector (0.00s)
+=== RUN   TestFrontFlapSelfHeals
+--- PASS: TestFrontFlapSelfHeals (0.00s)
+=== RUN   TestFrontFlapStillFloodsWithoutHeal
+--- PASS: TestFrontFlapStillFloodsWithoutHeal (0.00s)
+=== RUN   TestFrontFlapNeedsOwnHeal
+--- PASS: TestFrontFlapNeedsOwnHeal (0.00s)
+=== RUN   TestFrontWatchResetsPerEndpoint
+--- PASS: TestFrontWatchResetsPerEndpoint (0.00s)
+=== RUN   TestOpenVPNDedLineDetector
+--- PASS: TestOpenVPNDedLineDetector (0.00s)
+=== RUN   TestOpenVPNWatchMarksOnce
+--- PASS: TestOpenVPNWatchMarksOnce (0.00s)
+=== RUN   TestClassifyProbeError
+--- PASS: TestClassifyProbeError (0.00s)
+=== RUN   TestClassifyProbeErrorKeepsNoKill
+--- PASS: TestClassifyProbeErrorKeepsNoKill (0.00s)
+=== RUN   TestProbeSkipLiveIDs
+--- PASS: TestProbeSkipLiveIDs (0.00s)
+=== RUN   TestSelfcheckLiveness
+--- PASS: TestSelfcheckLiveness (0.00s)
+=== RUN   TestSelfcheckLivenessAddrIsLiteralIP
+--- PASS: TestSelfcheckLivenessAddrIsLiteralIP (0.00s)
+=== RUN   TestSelfcheckVerdict
+--- PASS: TestSelfcheckVerdict (0.00s)
+=== RUN   TestSelfcheckKBPerSec
+--- PASS: TestSelfcheckKBPerSec (0.00s)
+=== RUN   TestSelfcheckRetryWorth
+--- PASS: TestSelfcheckRetryWorth (0.00s)
+=== RUN   TestSelfcheckDelayIsLongEnough
+--- PASS: TestSelfcheckDelayIsLongEnough (0.00s)
+=== RUN   TestFrontDeadShouldRecover
+--- PASS: TestFrontDeadShouldRecover (0.00s)
+=== RUN   TestTunnelNeedsRemeasure
+--- PASS: TestTunnelNeedsRemeasure (0.00s)
+=== RUN   TestMeasureEgressViaLocalSocksWithoutSession
+--- PASS: TestMeasureEgressViaLocalSocksWithoutSession (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine	0.052s
+=== RUN   TestClassDowngradeBlocked
+--- PASS: TestClassDowngradeBlocked (0.00s)
+=== RUN   TestMeasureTunnelBpsReportsReason
+--- PASS: TestMeasureTunnelBpsReportsReason (0.05s)
+=== RUN   TestMeasureTunnelBpsViaReasonIsTargetScoped
+--- PASS: TestMeasureTunnelBpsViaReasonIsTargetScoped (2.00s)
+=== RUN   TestTunnelProbeTargetsFallBack
+--- PASS: TestTunnelProbeTargetsFallBack (0.00s)
+=== RUN   TestDNSProbeQueryEncoding
+--- PASS: TestDNSProbeQueryEncoding (0.00s)
+=== RUN   TestDNSProbeResponseParsing
+--- PASS: TestDNSProbeResponseParsing (0.00s)
+=== RUN   TestDNSProbeDetectsFakeIP
+--- PASS: TestDNSProbeDetectsFakeIP (0.00s)
+=== RUN   TestDNSProbeAgainstLocalServer
+--- PASS: TestDNSProbeAgainstLocalServer (0.00s)
+=== RUN   TestDNSDiagnosisVerdict
+--- PASS: TestDNSDiagnosisVerdict (0.00s)
+=== RUN   TestFormatDNSDiagnosisKeepsHostStack
+--- PASS: TestFormatDNSDiagnosisKeepsHostStack (0.00s)
+=== RUN   TestEndpointHandshakeBudget
+--- PASS: TestEndpointHandshakeBudget (0.00s)
+=== RUN   TestSeedProbeSpeedIPRejectsInvalidAndPrivate
+--- PASS: TestSeedProbeSpeedIPRejectsInvalidAndPrivate (0.00s)
+=== RUN   TestLookupProbeSpeedIPRespectsActiveTunFD
+--- PASS: TestLookupProbeSpeedIPRespectsActiveTunFD (0.00s)
+=== RUN   TestBuildWARPBaseParamsProtocols
+--- PASS: TestBuildWARPBaseParamsProtocols (0.00s)
+=== RUN   TestSeedProbeSpeedIPRejectsFakeIPPool
+--- PASS: TestSeedProbeSpeedIPRejectsFakeIPPool (0.00s)
+=== RUN   TestCachedProbeSpeedIPSelfHeals
+--- PASS: TestCachedProbeSpeedIPSelfHeals (0.00s)
+=== RUN   TestUnusableProbeIPv4
+--- PASS: TestUnusableProbeIPv4 (0.00s)
+=== RUN   TestBuildWARPBaseParamsPrefersFrontAccount
+--- PASS: TestBuildWARPBaseParamsPrefersFrontAccount (0.00s)
+=== RUN   TestSpeedFallbackNotGatedByMultiURL
+--- PASS: TestSpeedFallbackNotGatedByMultiURL (0.00s)
+=== RUN   TestSocksAddrUsable
+--- PASS: TestSocksAddrUsable (0.00s)
+=== RUN   TestMeasureViaLocalSocksRejectsBadAddr
+--- PASS: TestMeasureViaLocalSocksRejectsBadAddr (0.00s)
+=== RUN   TestSpeedFloorRelaxed
+--- PASS: TestSpeedFloorRelaxed (0.00s)
+=== RUN   TestSpeedFloorRelaxIsWiredIntoSelection
+--- PASS: TestSpeedFloorRelaxIsWiredIntoSelection (0.00s)
+=== RUN   TestMasquePinFailure
+--- PASS: TestMasquePinFailure (0.00s)
+=== RUN   TestNoNetworkFailure
+--- PASS: TestNoNetworkFailure (0.00s)
+=== RUN   TestMasquePinBlocked
+--- PASS: TestMasquePinBlocked (0.00s)
+=== RUN   TestSkipProtoNowOnlyBlocksMasque
+--- PASS: TestSkipProtoNowOnlyBlocksMasque (0.00s)
+=== RUN   TestHeuristicClassNeedsEvidence
+--- PASS: TestHeuristicClassNeedsEvidence (0.00s)
+=== RUN   TestResidentialASNIsNotDatacenter
+--- PASS: TestResidentialASNIsNotDatacenter (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/warp	2.075s
+=== RUN   TestAWGOptionOnlyEngineVerifiedKeys
+--- PASS: TestAWGOptionOnlyEngineVerifiedKeys (0.00s)
+=== RUN   TestDNSHijackCoversTunSelfAddress
+--- PASS: TestDNSHijackCoversTunSelfAddress (0.00s)
+=== RUN   TestConfigFingerprintDistinguishesReloads
+--- PASS: TestConfigFingerprintDistinguishesReloads (0.00s)
+=== RUN   TestSkipIdenticalReload
+--- PASS: TestSkipIdenticalReload (0.00s)
+=== RUN   TestProtectWindowBounds
+--- PASS: TestProtectWindowBounds (0.00s)
+=== RUN   TestProtectBlocksReloadIgnoresRunning
+--- PASS: TestProtectBlocksReloadIgnoresRunning (0.00s)
+=== RUN   TestTraceURLByIPIsLiteralIPAndHTTPS
+--- PASS: TestTraceURLByIPIsLiteralIPAndHTTPS (0.00s)
+=== RUN   TestParseTrace
+--- PASS: TestParseTrace (0.00s)
+=== RUN   TestParseTraceWarpOn
+--- PASS: TestParseTraceWarpOn (0.00s)
+=== RUN   TestParseTraceGarbage
+--- PASS: TestParseTraceGarbage (0.00s)
+=== RUN   TestWarpBaseKeepaliveBelowHandshakeRetry
+--- PASS: TestWarpBaseKeepaliveBelowHandshakeRetry (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/subout	0.012s
+
