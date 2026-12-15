@@ -1384,7 +1384,14 @@ class WarpVpnService : VpnService() {
             // 116.18.91.65 (CN) · Chinanet —— 说明这条链路上实际出去的地址
             // 不是那个日本家宽。这种时候「速度 6.6 MB/s」也不可信（可能是
             // WARP 前置甚至本机直连）。必须显式告警，不能让用户以为在走家宽。
-            if (exitIp.isNotEmpty() && nodes.none { it.ip == exitIp }) {
+            // 引擎主动降级时**不要**再喊「疑似回退」（0.2.207）。
+            //
+            // 住宅出口起不来时引擎会降级成纯 WARP（见 Connect 里的降级分支），
+            // 那条路已经写明「只有 WARP」并给了 ExitFallback 标记、首页也会告警。
+            // 这里再报一次「疑似回退」只是把同一件事说两遍，还会让用户以为
+            // 出现了不可解释的异常 —— 而它其实是设计好的、有记录的降级。
+            val fallbackReason = EngineBridge.state.value.exitFallback
+            if (exitIp.isNotEmpty() && nodes.none { it.ip == exitIp } && fallbackReason.isEmpty()) {
                 EngineBridge.note(
                     "[vpn] 警告：出口 IP $exitIp 不在本机节点列表里" +
                         "（尝试的是 ${OpenVpnNodePicker.slotLabel(nodes, first)}）——" +

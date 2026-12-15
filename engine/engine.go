@@ -111,6 +111,18 @@ type Result struct {
 	// Egress is the final exit kind: "" for the base protocol itself,
 	// "psiphon" or "openvpn" when a second hop terminates the session.
 	Egress string
+
+	// ExitFallback 非空 = 用户要的是住宅出口，但它没起来，引擎**降级成了纯 WARP**
+	// （0.2.207）。目前只有一种取值："warp"。
+	//
+	// 为什么必须是个显式字段：这条降级会让出口 IP 变成 WARP 自己的 104.28.x，
+	// 而界面上的出口胶囊会因为 Egress 被清空而消失 —— 光靠这个「消失」用户读不出
+	// 「是我没选出口，还是出口挂了」。带上它，界面才能明说「住宅出口未建立」。
+	//
+	// 引擎**不做**静默降级的历史原因见 Connect 里那段注释：以前悄悄退回普通隧道，
+	// 界面显示「已连接」而出口却是 WARP，用户以为在走家宽。所以降级成立的前提是
+	// 这条标记 + 日志 + 界面告警三者齐备。
+	ExitFallback string
 }
 
 // tunnelBackend establishes and tears down the tunnel. Implemented by the
@@ -1302,6 +1314,7 @@ func (e *Engine) MarkSubExitStopped() {
 		_ = e.sess.transition(StateIdle, func(s *Snapshot) {
 			s.Message = "未连接"
 			s.ExitIP, s.Country, s.SinceMS, s.Proto, s.Endpoint, s.Egress = "", "", 0, "", "", ""
+			s.ExitFallback = ""
 		})
 	}
 }
@@ -2191,6 +2204,9 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		// 上一次会话若是 Psiphon/OpenVPN/订阅出口，不在这里清掉的话，新会话
 		// 握手期间首页会继续显示上一轮的结论。
 		s.Egress = ""
+		// 降级标记同样只在本次会话有效：不清的话新一次连接握手期间首页会
+		// 继续挂着上一轮的「住宅出口未建立」告警。
+		s.ExitFallback = ""
 		s.ExitOrg, s.ExitType, s.ExitColo, s.ExitInfoState = "", "", "", ""
 	}); err != nil {
 		return err
@@ -2253,6 +2269,9 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 
 		e.sess.setExit(req.Proto, res.Endpoint, res.ExitIP, res.Country)
 		e.sess.setEgress(res.Egress)
+		// 住宅出口没起来时的降级标记（0.2.207）：随连接结果一起写进快照，
+		// 界面据此显示「住宅出口未建立」告警。
+		e.sess.setExitFallback(res.ExitFallback)
 		if err := e.sess.transition(StateConnected, nil); err != nil {
 			// 状态机拒绝就必须整条作废：绝不继续 startStats / 报已连接。
 			e.sess.logf("[engine] %v；本次连接结果作废", err)

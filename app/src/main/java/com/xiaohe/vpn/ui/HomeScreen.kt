@@ -562,6 +562,28 @@ private fun ConnectDial(state: VpnState, lang: String, onToggle: () -> Unit) {
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
+        // 住宅出口没起来、引擎降级成了纯 WARP（0.2.207）。
+        //
+        // 这条必须**显式**告警，不能靠「出口胶囊消失」暗示：用户点的是家宽出口，
+        // 实际出去的是 WARP 的 104.28.x，两者风控等级完全不同。引擎那边同时把
+        // Egress 清空（所以胶囊确实会消失），但「消失」读不出原因。
+        //
+        // 用 warn 容器色而不是 error：这条连接**是通的**，只是出口不是他要的。
+        if (state.isConnected && state.exitFallback.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                tr(lang, "住宅出口未建立：本次只有 WARP，出口不是家宽节点",
+                    "Residential exit failed: WARP only — not a residential IP"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(AppRadius.Pill))
+                    .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

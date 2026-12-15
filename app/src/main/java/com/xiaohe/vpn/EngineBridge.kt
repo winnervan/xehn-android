@@ -1042,6 +1042,7 @@ private fun VpnState.merge(raw: String): VpnState {
         // 泄漏标记只跟当前会话有关：断开就清空。
         egressLeak = if (st == "connected") o.optString("egressLeak", egressLeak) else "",
         exitRelayNodeId = if (st == "connected") o.optString("exitRelayNodeId", "") else "",
+        exitFallback = if (st == "connected") o.optString("exitFallback", "") else "",
     )
 }
 
@@ -1275,6 +1276,15 @@ data class VpnState(
      * 也就是流量回退到了 WARP 或直连 —— 界面必须告警并断熔（0.2.135）。
      */
     val egressLeak: String = "",
+    /**
+     * 住宅出口没起来、引擎降级成了纯 WARP（0.2.207，非空 = 发生了降级）。
+     *
+     * 与 [egressLeak] 的区别：egressLeak 是「出口 IP 对不上节点」（疑似回退，
+     * 多半是异常）；这个是引擎**主动**降级并且已经在日志里说清楚了。
+     * 两者都要求界面告警，但文案不同：前者是「不要做敏感操作」，
+     * 后者是「住宅出口未建立，本次只有 WARP」。
+     */
+    val exitFallback: String = "",
     val logs: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"

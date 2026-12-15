@@ -53,6 +53,11 @@ type Snapshot struct {
 	// 第二跳。首页据此把协议标签显示成 "AWG·Psiphon" / "AWG·OpenVPN"。
 	Egress string `json:"egress"`
 
+	// ExitFallback 非空 = 用户要的住宅出口没起来，引擎降级成了纯 WARP（0.2.207）。
+	// 目前只有 "warp" 一种取值。界面必须据此告警：这条连接出去的是 WARP 的
+	// 104.28.x，**不是**家宽节点。见 Result.ExitFallback 的说明。
+	ExitFallback string `json:"exitFallback,omitempty"`
+
 	// NeedRecover 表示「这个会话已经判定为死掉，等上层断开重连」。
 	//
 	// 引擎自己不做重连：tun 是 Kotlin 那边的 VpnService 建的，重连必须由它
@@ -219,6 +224,16 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 func (s *session) setEgress(kind string) {
 	s.mu.Lock()
 	s.snap.Egress = kind
+	s.mu.Unlock()
+}
+
+// setExitFallback 记录「住宅出口没起来、降级成了纯 WARP」（0.2.207）。
+//
+// 与 Egress 分开：Egress 会被清成 ""（出口胶囊随之消失），而光看它消失
+// 分不出「用户本来就没选出口」和「出口挂了」。界面要用这个标记明说后者。
+func (s *session) setExitFallback(reason string) {
+	s.mu.Lock()
+	s.snap.ExitFallback = reason
 	s.mu.Unlock()
 }
 

@@ -4852,8 +4852,6 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	b.mu.Lock()
 	tunFD := b.tunFD
 	handshake := b.handshake
-	socksListen := b.socksListen
-	rules := b.rules
 	b.mu.Unlock()
 	if handshake <= 0 {
 		handshake = defaultHandshakeTimeout
@@ -4897,8 +4895,122 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		return b.connectPsiphon(ctx, req, report, handshake, tunFD)
 	}
 	if openvpnOn {
-		return b.connectOpenVPN(ctx, req, report, handshake, tunFD)
+		res, oerr := b.connectOpenVPN(ctx, req, report, handshake, tunFD)
+		if oerr == nil {
+			return res, nil
+		}
+		// **住宅出口起不来，不要把已经验证过的 WARP 一起扔掉**（0.2.207）。
+		//
+		// 这就是「双连接分离」缺的那一半。真机 0.2.205（2026-12-15 21:0x）：
+		// 7 次连接尝试里 4 次失败（33.3s / 55.4s / 45.5s / 104.6s），而其中几次
+		// 前置心跳明明白白是「4/4 通」——
+		//
+		//	[tunnel] [front] 前置心跳 1：176 ms（内核自报重握手 0 次）
+		//	[tunnel] [front] 前置小结：心跳 4/4 通（最长连续失败 0 次）
+		//	[engine] 连接失败: 试了 3 个 OpenVPN 中继都没能开始转发…
+		//
+		// 前置是好的、系统 tun 也建好了，只是三台家宽中继都没在窗口内开始转发，
+		// 于是整次连接判死，用户什么也拿不到 —— 连一个能上网的 WARP 都没有。
+		//
+		// 降级**必须是响的**，不能像以前那样担心「悄悄退回普通隧道」：出口种类
+		// 会清空（界面上的出口胶囊消失）、日志与 Result 都写明「只有 WARP」、
+		// 快照里还带一个 ExitFallback 标记供界面告警。三者缺一不可 ——
+		// 只有「界面看得见」时，降级才不是欺骗。
+		if !openvpnExitWarmupFailure(oerr) {
+			return Result{}, oerr
+		}
+		report(fmt.Sprintf(
+			"住宅出口没能起来（%v）：WARP 前置本身是好的，先只用 WARP 连上 ——"+
+				"出口是 WARP 自己的地址，不是家宽节点", oerr))
+		// 前置协议必须重新拿回系统 tun：出口模式是把 fd 交给 mihomo 的，
+		// 纯 WARP 模式下 fd 归基础协议自己（见上面 backendTunFD 的说明）。
+		warp.Apply(warp.Config{
+			IPv6:                 req.IPv6,
+			TunFD:                tunFD,
+			MTU:                  mtu,
+			MasqueCredsPath:      filepath.Join(b.workDir, "masque.json"),
+			MasqueOuterCredsPath: filepath.Join(b.workDir, "masque-outer.json"),
+			OuterCredsPath:       filepath.Join(b.workDir, "outer.json"),
+		})
+		pres, perr := b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu)
+		if perr != nil {
+			// 降级也失败：报**原始**错误（那才是用户真正的诉求没被满足的原因），
+			// 但把降级的尝试也写出来，免得排查时以为没试过。
+			report(fmt.Sprintf("降级到纯 WARP 也没成功（%v）", perr))
+			return Result{}, oerr
+		}
+		pres.ExitFallback = "warp"
+		report("已连上（纯 WARP）：这条连接**没有**家宽出口，别在上面做需要住宅 IP 的事")
+		return pres, nil
 	}
+	// 普通 WARP（纯 WARP）—— 没有第二跳出口时就是这条路。
+	return b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu)
+}
+
+// releaseLeftoverTunFD 关掉一个**还没有被隧道设备/Psiphon 接管**的 tun fd，
+// 返回 (fd, 是否真的关了)。接线见 warp.ReleaseTunFD 与 warp/tunfd_owner.go。
+//
+// 关成功后把记录清成 0：这个 fd 号随时可能被系统复用给别的 socket，留着它
+// 就等于留了一次「重复关闭无关 fd」的机会。
+func (b *warpBackend) releaseLeftoverTunFD() (int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fd := b.tunFD
+	if !warp.ReleaseTunFD(fd) {
+		return fd, false
+	}
+	b.tunFD = 0
+	return fd, true
+}
+
+func (b *warpBackend) Close() error {
+	warp.SetOpenVPNLocalAddr("")
+	b.mu.Lock()
+	sess := b.session
+	b.session = nil
+	isSubExit := (b.subEgressKind == "openvpn" || b.subEgressKind == "psiphon") && b.subPorts != nil
+	if isSubExit {
+		b.subPorts = nil
+		b.subEgressKind = ""
+	}
+	b.mu.Unlock()
+	if isSubExit {
+		subout.Stop()
+	}
+	if sess == nil {
+		// 没有会话 = 上一次连接是失败的：失败路径已经尽力关过 fd，这里是第二道
+		// 保险（例如用户在「连接失败」状态下直接点断开）。已经被设备接管时
+		// ReleaseTunFD 是空操作，不会误关别人的 fd。
+		_, _ = b.releaseLeftoverTunFD()
+		return nil
+	}
+	sess.Close()
+	return nil
+}
+
+// SocksAddr 报告本地 SOCKS 监听地址（没有会话时为空）。
+func (b *warpBackend) SocksAddr() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.session == nil {
+		return ""
+	}
+	return b.session.SocksAddr()
+}
+
+// connectPlainWARP 是「纯 WARP」这条路：只建 WARP / MASQUE 隧道，没有第二跳出口。
+//
+// 0.2.207 从 Connect 里原样抽出来，**逻辑一行没改** —— 抽出来是为了让住宅出口
+// 起不来时能降级复用它（见 Connect 里的降级分支）。抽的时候保持 `return Result`
+// 的位置与顺序不变，方便对照老代码。
+func (b *warpBackend) connectPlainWARP(
+	ctx context.Context, req Request, report func(string),
+	handshake time.Duration, tunFD, mtu int,
+) (Result, error) {
+	b.mu.Lock()
+	socksListen := b.socksListen
+	rules := b.rules
+	b.mu.Unlock()
 	if tunFD > 0 {
 		report(fmt.Sprintf("数据面 = 系统 VPN（tun fd %d, MTU %d）", tunFD, mtu))
 	} else {
@@ -5001,55 +5113,4 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		Country:  sess.Country,
 		Endpoint: sess.Endpoint,
 	}, nil
-}
-
-// releaseLeftoverTunFD 关掉一个**还没有被隧道设备/Psiphon 接管**的 tun fd，
-// 返回 (fd, 是否真的关了)。接线见 warp.ReleaseTunFD 与 warp/tunfd_owner.go。
-//
-// 关成功后把记录清成 0：这个 fd 号随时可能被系统复用给别的 socket，留着它
-// 就等于留了一次「重复关闭无关 fd」的机会。
-func (b *warpBackend) releaseLeftoverTunFD() (int, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	fd := b.tunFD
-	if !warp.ReleaseTunFD(fd) {
-		return fd, false
-	}
-	b.tunFD = 0
-	return fd, true
-}
-
-func (b *warpBackend) Close() error {
-	warp.SetOpenVPNLocalAddr("")
-	b.mu.Lock()
-	sess := b.session
-	b.session = nil
-	isSubExit := (b.subEgressKind == "openvpn" || b.subEgressKind == "psiphon") && b.subPorts != nil
-	if isSubExit {
-		b.subPorts = nil
-		b.subEgressKind = ""
-	}
-	b.mu.Unlock()
-	if isSubExit {
-		subout.Stop()
-	}
-	if sess == nil {
-		// 没有会话 = 上一次连接是失败的：失败路径已经尽力关过 fd，这里是第二道
-		// 保险（例如用户在「连接失败」状态下直接点断开）。已经被设备接管时
-		// ReleaseTunFD 是空操作，不会误关别人的 fd。
-		_, _ = b.releaseLeftoverTunFD()
-		return nil
-	}
-	sess.Close()
-	return nil
-}
-
-// SocksAddr 报告本地 SOCKS 监听地址（没有会话时为空）。
-func (b *warpBackend) SocksAddr() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.session == nil {
-		return ""
-	}
-	return b.session.SocksAddr()
 }
