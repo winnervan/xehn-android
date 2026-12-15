@@ -168,7 +168,7 @@ func TestWARPOpenVPNKernelTunIsDuped(t *testing.T) {
 		t.Fatalf("读 egress_native_warp_openvpn.go 失败: %v", rerr)
 	}
 	src := string(b)
-	if !strings.Contains(src, "dupTunFD(tunFD)") {
+	if !strings.Contains(src, "dupTunFDAvoiding(tunFD, prevKernelTunFD)") {
 		t.Fatal("WARP+OpenVPN 的内核启动没有 dup tun fd：会把 Kotlin 的 fd 交给 sing-tun，Shutdown 时 fdsan abort")
 	}
 	if !strings.Contains(src, "TUNFD: kernelTunFD") {

@@ -640,9 +640,14 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if cerr := ctx.Err(); cerr != nil {
 		return 0, 0, cerr
 	}
-	if d, derr := dupTunFD(tunFD); derr == nil {
+	// 避开上一轮内核刚用过的号（0.2.201，见 tunfd_unix.go 的证据表）。
+	prevKernelTunFD := b.lastKernelTunFD
+	if d, derr := dupTunFDAvoiding(tunFD, prevKernelTunFD); derr == nil {
 		kernelTunFD, dupOwned = d, true
-		report(fmt.Sprintf("内核用 tun fd %d（dup 自 %d，避免 fdsan 双主导致闪退）", d, tunFD))
+		b.lastKernelTunFD = d
+		report(fmt.Sprintf(
+			"内核用 tun fd %d（dup 自 %d，避开上一轮 %d，避免 fdsan 双主导致闪退）",
+			d, tunFD, prevKernelTunFD))
 	} else {
 		// **dup 失败必须整次失败**（0.2.98 真机闪退根因）。
 		//

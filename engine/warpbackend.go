@@ -76,6 +76,15 @@ type warpBackend struct {
 	tcpFallbackAt int64
 	rulePolicy    string
 	ruleText      string
+
+	// lastKernelTunFD 记「上一次交给 mihomo 内核的 tun fd 号」（0.2.201）。
+	//
+	// 只用来做一件事：下一次 dup 时**避开这个号**（dupTunFDAvoiding）。
+	// 旧内核的 `executor.Shutdown()` 返回后 goroutine 还在跑，收尾时会 close 它
+	// 自己那个 tun fd；而 dup 挑的是当前最小空闲号，正好可能就是它 —— 我们新拿到
+	// 的 fd 被旧内核的收尾关掉，sing-tun 建不起 TUN 适配器，系统 tun 变成黑洞。
+	// 完整证据表见 tunfd_unix.go 的 dupTunFDAvoiding 注释。
+	lastKernelTunFD int
 	// OpenVPN 出口（VPN Gate）的候选节点 ID 列表（按尝试顺序）。
 	// 空 = 未选择该出口。与 psiphonConfig 一样只在连接前由 Kotlin 下发。
 	//
@@ -2910,12 +2919,17 @@ func (b *warpBackend) StartSubMode(
 		if cerr := ctx.Err(); cerr != nil {
 			return fail(cerr)
 		}
-		d, derr := dupTunFD(tunFD)
+		// 避开上一轮内核刚用过的号（0.2.201，见 tunfd_unix.go 的证据表）。
+		prevKernelTunFD := b.lastKernelTunFD
+		d, derr := dupTunFDAvoiding(tunFD, prevKernelTunFD)
 		if derr != nil {
 			return fail(fmt.Errorf("系统 tun 已失效（%v）：连接多半已被取消，请重新连接", derr))
 		}
 		subTunFD, subDup = d, d
-		report(fmt.Sprintf("订阅模式：内核用 tun fd %d（dup 自 %d，避免 fdsan 双主导致闪退）", d, tunFD))
+		b.lastKernelTunFD = d
+		report(fmt.Sprintf(
+			"订阅模式：内核用 tun fd %d（dup 自 %d，避开上一轮 %d，避免 fdsan 双主导致闪退）",
+			d, tunFD, prevKernelTunFD))
 	}
 
 	// 原生 OpenVPN 出口：先把节点配置渲染成出站定义。

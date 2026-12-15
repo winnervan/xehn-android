@@ -10,5 +10,10 @@ func dupTunFD(fd int) (int, error) {
 	return -1, errors.New("桌面构建不支持 dup tun fd")
 }
 
+// dupTunFDAvoiding 是 dupTunFD 的「避开某个号」版本，桌面构建同样不支持。
+func dupTunFDAvoiding(fd, avoid int) (int, error) {
+	return -1, errors.New("桌面构建不支持 dup tun fd")
+}
+
 // closeTunFD 对应 dupTunFD 的失败路径：没有副本可关。
 func closeTunFD(fd int) {}
