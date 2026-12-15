@@ -114,6 +114,25 @@ func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint st
 	if tunnelBps <= 0 {
 		// 隧道测不出数据只有两种可能：隧道没在转发，或测速端点本身被墙。
 		// 两种都不是「速度」问题，所以不套上面那三条判据。
+		//
+		// **但出口自己刚量到过速度时，第二种可能已经被排除**（0.2.200）。
+		//
+		// 真机 0.2.199（2026-12-15 14:0x）三轮里后两轮就是这样：
+		//
+		//	[engine] 出口测速（经 mixed-port 127.0.0.1:33725）≈1053 KB/s
+		//	[selfcheck] ep=8.6.112.222:2408 … egress=1053KB/s tunnel=n/a
+		//	            verdict=tunnel_unreachable
+		//
+		// 同一个内核、同一条出口，mixed-port 能跑 1053 KB/s，说明端点完全可达；
+		// 而这一轮 mihomo 的 [TCP] 日志里 tun 侧（198.18.0.1）**一条连接都没有**，
+		// mixed-port 侧有 13 条 —— 包根本没从 tun 交到内核手里。
+		// 这时若还写「测速端点被墙」，排查方向就整个跑偏（我上一轮就被这句带偏过）。
+		if egressBps > 0 {
+			return "tunnel_unreachable",
+				fmt.Sprintf("出口本身是通的（本次经 mixed-port 量到 %s），但系统 tun 没把包交给内核："+
+					"不是测速端点被墙，也不是速度问题 —— 查 tun 是否被内核真正接管"+
+					"（重启内核 / 换前置端点之后最可疑）", kbPerSec(egressBps))
+		}
 		return "tunnel_unreachable",
 			"系统隧道测不出数据：先看连通性（测速端点被墙 / 隧道没转发），不是速度问题"
 	}

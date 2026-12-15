@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -160,5 +161,36 @@ func TestTunnelNeedsRemeasure(t *testing.T) {
 	}
 	if tunnelNeedsRemeasure(selfcheckGoodBps * 2) {
 		t.Fatal("远高于地板时不该重测")
+	}
+}
+
+// TestSelfcheckTunnelDeadButEgressAlive 钉住 0.2.200 新增的一档提示。
+//
+// 真机 0.2.199（2026-12-15 14:0x）后两轮原文：
+//
+//	[engine] 出口测速（经 mixed-port 127.0.0.1:33725）≈1053 KB/s
+//	[selfcheck] ep=8.6.112.222:2408 proto=awg egress=1053KB/s tunnel=n/a
+//	            verdict=tunnel_unreachable hint=系统隧道测不出数据：
+//	            先看连通性（测速端点被墙 / 隧道没转发），不是速度问题
+//
+// 但同一轮 mihomo 的 [TCP] 日志里，tun 侧（198.18.0.1）**0 条连接**，
+// mixed-port 侧 13 条 —— 出口明明是通的，包没从 tun 交进内核。
+// 那句 hint 会把排查方向引到「端点被墙」，所以必须分开说。
+func TestSelfcheckTunnelDeadButEgressAlive(t *testing.T) {
+	// 有出口基线：必须排除「端点被墙」这个解释，并指明 tun 没交包。
+	verdict, hint := selfcheckVerdict(0, 0, 1053*1024)
+	if verdict != "tunnel_unreachable" {
+		t.Fatalf("verdict=%q，期望 tunnel_unreachable", verdict)
+	}
+	for _, want := range []string{"mixed-port", "1053KB/s", "tun", "不是测速端点被墙"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("hint 里缺 %q（拿到 %q）", want, hint)
+		}
+	}
+
+	// 没有出口基线时保持原话（这时「端点被墙」确实还是一种可能）。
+	_, hint2 := selfcheckVerdict(0, 0, 0)
+	if !strings.Contains(hint2, "测速端点被墙 / 隧道没转发") {
+		t.Fatalf("没有出口基线时的原话被改了：%q", hint2)
 	}
 }
