@@ -194,3 +194,35 @@ func TestSelfcheckTunnelDeadButEgressAlive(t *testing.T) {
 		t.Fatalf("没有出口基线时的原话被改了：%q", hint2)
 	}
 }
+
+// TestSelfcheckRetryWorthStall 钉住 0.2.205 新增的一类重测理由。
+//
+// 真机 0.2.204 两轮报的都是「预热后没有新数据」，而同一时刻经 mixed-port 量到的
+// 出口速度是 112 KB/s 与 **2616 KB/s** —— 后者显然不该判成「隧道不转发」。
+// 那种情形的特征是「流都建立好了、就是没有新字节」，属于链路瞬时停住
+// （双跳 TCP-in-TCP 遇上丢包时常见），等一拍多半能恢复。
+//
+// 但「对端把连接关了」（流全结束）是探测目标的问题，重测没有意义，
+// 所以那条理由必须**不**触发重测 —— 否则每轮白等 18 秒。
+func TestSelfcheckRetryWorthStall(t *testing.T) {
+	cases := []struct {
+		why  string
+		want bool
+	}{
+		// 新增：通路停住 ⇒ 值得重测。
+		{"通路停住：预热后没有新数据（预热 600ms 收 812 KB；4/4 条流还在等着数据，采样窗 0 字节）", true},
+		// 对端结束（流全读完）⇒ 不重测，重测也是同一个目标。
+		{"预热后没有新数据（预热 600ms 收 4096 KB，采样窗 0 字节；流 4 条：活着 4，已结束 4）", false},
+		// 原有 DNS 类仍然重测。
+		{"宿主栈解析域名超时", true},
+		{"没有收到数据（连接: dial tcp: lookup proof.ovh.net: i/o timeout）", true},
+		// 字面 IP 拨不通是隧道真没转发，不重测。
+		{"dial tcp 1.1.1.1:443: i/o timeout", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := selfcheckRetryWorth(c.why); got != c.want {
+			t.Fatalf("selfcheckRetryWorth(%q)=%v，期望 %v", c.why, got, c.want)
+		}
+	}
+}

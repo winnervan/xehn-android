@@ -102,13 +102,13 @@ func speedProbePathViaTO(
 	defer cancel()
 
 	var (
-		total  atomic.Int64
-		live   atomic.Int32
-		done   atomic.Int32
-		mu     sync.Mutex
-		conns  []net.Conn
-		errs   []string
-		wg     sync.WaitGroup
+		total atomic.Int64
+		live  atomic.Int32
+		done  atomic.Int32
+		mu    sync.Mutex
+		conns []net.Conn
+		errs  []string
+		wg    sync.WaitGroup
 	)
 	addConn := func(c net.Conn) {
 		mu.Lock()
@@ -248,6 +248,8 @@ func speedProbePathViaTO(
 		wg.Wait()
 		return 0, "测速被取消"
 	}
+	// 记下预热结束时的累计字节，供「停住」时说明白到底收了多少（0.2.205）。
+	warmupBytes := total.Load()
 	// 采样：每 250ms 取一次累计字节，算出**每个区间的瞬时速率**，最后取中位数。
 	//
 	// 为什么不再用「窗口总字节 ÷ 窗口时长」（0.2.30 的做法）：预热结束时，每条流在
@@ -297,7 +299,29 @@ func speedProbePathViaTO(
 	}
 	med := medianRate(rates)
 	if med <= 0 {
-		return 0, "预热后没有新数据"
+		// **带证据的失败**（0.2.205）：这个理由原本只有一句话，而它其实分两种
+		// 完全不同的情况，靠日志分辨不出来：
+		//
+		//	流全都没了（live=0）    → 对端把连接关了/文件读完了，是**探测目标**
+		//	                          的问题；真机表现为「隧道明明在转发」却报 n/a。
+		//	流还都活着（live=streams）→ 连接开着但一个字节都不来，是**这条路停住**。
+		//
+		// 真机 0.2.204 两轮都报这个理由，而同一时刻经 mixed-port 量到的出口速度是
+		// 112 KB/s 与 2616 KB/s —— 后者显然不该判成「隧道不转发」，所以必须能分辨。
+		// 「还有流在等着数据」= 这条路停住，跟探测目标无关；调用方（selfcheck）
+		// 据此决定值不值得等一拍重测。
+		//
+		// 判据用 `done` 而不是 `live`：`live` 只增不减（它在拿到 200 时就 +1，
+		// 之后流读完也不减），拿它当「活着」会数错。`done` 是流真正结束时 +1，
+		// 所以 `done < streams` 才是「至少还有一条在跑」。
+		if alive := int32(streams) - done.Load(); alive > 0 {
+			return 0, fmt.Sprintf(
+				"通路停住：预热后没有新数据（预热 %s 收 %d KB；%d/%d 条流还在等着数据，采样窗 0 字节）",
+				warmup, warmupBytes/1024, alive, streams)
+		}
+		return 0, fmt.Sprintf(
+			"预热后没有新数据（预热 %s 收 %d KB，采样窗 0 字节；流 %d 条：活着 %d，已结束 %d）",
+			warmup, warmupBytes/1024, streams, live.Load(), done.Load())
 	}
 	return int64(med), ""
 }

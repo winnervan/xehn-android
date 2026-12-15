@@ -79,11 +79,20 @@ func tunnelNeedsRemeasure(bps int64) bool {
 //
 // 反过来 `dial tcp 1.1.1.1:443: i/o timeout`（字面 IP 拨不通）**不重测** ——
 // 那是隧道真没转发，再等一拍只会把正确的结论推后 18 秒。
+//
+// **0.2.205 补一类：`通路停住` 也算值得重测。**
+//
+// 真机 0.2.204 里两轮都报「预热后没有新数据」，而同一时刻经 mixed-port 量到的
+// 出口速度是 112 KB/s 与 **2616 KB/s** —— 后者显然不该判成「隧道不转发」。
+// 那种情形的特征是「连接都建立好了、流全活着，就是没有新字节」，属于链路瞬时
+// 停住（双跳 TCP-in-TCP 遇上丢包时很常见），等一拍多半能恢复。
+// 与「对端把连接关了」区分开：后者是探测目标的问题，重测没有意义。
 func selfcheckRetryWorth(why string) bool {
 	if why == "" {
 		return false
 	}
 	for _, m := range []string{
+		"通路停住",
 		"宿主栈解析域名超时",
 		"lookup ",
 		"no such host",
@@ -209,11 +218,15 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	// 答案了，不用再等一轮真机。
 	e.logDNSDiagnosis()
 	tunnelBps, tunnelWhy := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
-	// 首测被 DNS 拖住时不下判据，等一拍再量（0.2.182）。
+	// 首测拿到「可恢复」形状的失败时不下判据，等一拍再量（0.2.182 / 0.2.205）。
+	//
+	// 文案**必须把原因原文带上**（0.2.205）：以前的写法把原因写死成
+	// 「宿主栈 DNS 还没切进隧道」，而 0.2.205 起「通路停住」也会走到这里，
+	// 那时这句话就是错的 —— 排查时会顺着 DNS 方向白找。
 	if tunnelBps <= 0 && selfcheckRetryWorth(tunnelWhy) {
 		e.sess.logf(
-			"[selfcheck] 首测没拿到数据，原因是宿主栈 DNS 还没切进隧道（刚连上）：%d 秒后重测一次，本轮先不下判据",
-			int(selfcheckRetryDelay/time.Second))
+			"[selfcheck] 首测没拿到数据（%s）：%d 秒后重测一次，本轮先不下判据",
+			tunnelWhy, int(selfcheckRetryDelay/time.Second))
 		time.Sleep(selfcheckRetryDelay)
 		if !e.selfcheckStillOn(endpoint) {
 			return
