@@ -1,0 +1,11 @@
+### ci.log
+== apk job 前置 ==
+runner: Linux
+workspace: /home/runner/work/xehn-android/xehn-android
+total 4
+-rw-r--r-- 1 runner runner 986 Dec 15 02:43 README.md
+ls: cannot access 'app/libs/engine.aar': No such file or directory
+（engine.aar 不存在）
+== ci.log so far ==
+-rw-r--r-- 1 runner runner 266 Dec 15 02:44 ci.log
+

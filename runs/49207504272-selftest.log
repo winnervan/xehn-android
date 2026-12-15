@@ -1,7 +1,0 @@
-### selftest.log
-# github.com/xhwarp/android-engine [github.com/xhwarp/android-engine.test]
-./selfcheck_test.go:155:27: cannot use half - 1 (value of type int) as int64 value in argument to tunnelNeedsRemeasure
-./selfcheck_test.go:158:26: cannot use half (variable of type int) as int64 value in argument to tunnelNeedsRemeasure
-FAIL	github.com/xhwarp/android-engine [build failed]
-FAIL
-
