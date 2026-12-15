@@ -1,0 +1,12 @@
+### engine.log
+gomobile bind rc=0
+-- app/libs 内容：
+total 30M
+-rw-r--r-- 1 runner runner 986 Dec 15 01:24 README.md
+-rw-r--r-- 1 runner runner 25K Dec 15 01:31 engine-sources.jar
+-rw-r--r-- 1 runner runner 30M Dec 15 01:31 engine.aar
+== engine-aar 上传 ==
+outcome=failure
+conclusion=success
+（失败不要紧：apk job 取不到会自己重建）
+
