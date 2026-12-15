@@ -40,7 +40,9 @@ jobs:
   engine:
     needs: start
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # 合并后覆盖 engine 自检 + gomobile bind + Gradle 打包 + 发 Release。
+    # 冷缓存各段合计约 40 分钟，留一倍余量。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -98,95 +100,30 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: bash .github/scripts/build-aar.sh
 
-      # artifact 只是**尽力而为**的产物传递（0.2.197）。
+      # ===== 以下原在独立的 apk job 里（0.2.197 合并）=====
       #
-      # 它失败过一次就把整轮吞掉了：engine job 判 fail → apk job 因 needs 被跳过 →
-      # 手机侧只看到「aar 产出了，然后什么都没发生」。artifact 默认保留 90 天、
-      # 每轮 30MB(aar)+94MB(apk)，免费额度几十轮就打满，之后每次 upload 必挂。
+      # 两个 job 之间唯一的产物通道是 upload-artifact，而它会硬失败：
+      # 免费额度 500MB，每轮 engine.aar(30MB)+apk(94MB)，0.2.194–196 三轮正好填满，
+      # 之后 upload 每次必挂（engine.log 里 outcome=failure）。挂了之后 apk job 因
+      # needs: engine 被整轮跳过（连 apk.log 都不存在）；改成兜底重建，又因 NDK
+      # 冷缓存 + 第二次 gomobile bind 撞 60 分钟超时（实测 70 分钟零产出）。
+      # 合成一个 job：只 bind 一次、不传 artifact，这一整类故障消失。
+
+      # 引擎阶段结束就先回写一次日志（**只写日志、不写状态**）。
       #
-      # 所以：加保留期 + continue-on-error，失败也不拦；apk job 取不到就自己重建。
-      - id: aar-upload
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: engine-aar
-          path: app/libs/engine.aar
-          if-no-files-found: warn
-          retention-days: 1
-
-      - name: 记录 aar 上传结果
-        if: always()
-        run: |
-          {
-            echo "== engine-aar 上传 =="
-            echo "outcome=${{ steps.aar-upload.outcome }}"
-            echo "conclusion=${{ steps.aar-upload.conclusion }}"
-            echo "（失败不要紧：apk job 取不到会自己重建）"
-          } | tee -a engine.log
-
-      - name: 回写日志
-        if: always() && github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
-          bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log
-
-  # 前置 WARP 出站的实网复现台（0.2.159）。
-  #
-  # 真机上「前置握手成功 → 每 15 秒重握手 → 三个中继 32s 全 Timeout」这条故障，
-  # 每验证一次要一轮 CI + 用户装包 + 手工复现（0.2.150–0.2.158 已经这么烧了九轮）。
-  # 而坏的那一段恰好**不需要手机也不需要系统 tun**：它就是 mihomo 里 `warp-base`
-  # 那条 wireguard 出站。所以单独拎出来在 CI 里跑变体（MTU / keepalive / i1 /
-  # 同一把钥匙复跑），结果写进 ci-status 的 runs/<run>-frontlive.log 直接看。
-  #
-  # 不阻塞发布：continue-on-error，APK 该出照出；也不写状态（RECORD_NO_STATE=1），
-  # 免得把 engine/apk 已写好的 <run>.json 覆盖成中间态。
-  frontlive:
-    needs: start
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: engine/go.sum
-
-      - name: 跑前置复现台
-        env:
-          XEHN_LIVE_FRONT: "1"
-        run: |
-          set -o pipefail
-          cd engine
-          go test -run TestLiveFrontFlap -count=1 -v -timeout 15m ./subout 2>&1 | tee ../frontlive.log
-
-      - name: 回写日志（不参与状态）
+      # 合并成一个 job 之后，手机侧要等整轮结束才有信号；把 engine 阶段的日志
+      # 先推一次，中途就能看到自检与 bind 的结果。
+      #
+      # 注意**不写状态**：以前这里写 `engine-ok`，APK 失败时也会留下
+      # 「engine-ok」——那正是这一轮排查里把我误导了两个小时的东西
+      # （ci-status 显示 engine-ok，实际 apk 从未启动）。状态只在整轮结束时写。
+      - name: 回写引擎阶段日志
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RECORD_NO_STATE: "1"
-        run: bash .github/scripts/record.sh frontlive frontlive.log
+        run: bash .github/scripts/record.sh engine-ok engine.log vet.log selftest.log
 
-  apk:
-    needs: engine
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      # 真凭据不在主干（见 docs/credentials/README.md），但 CI 从主干构建 ——
-      # 不注入就等于「包里没有」，用户看到「缺少官方 Psiphon client.config」。
-      # 凭据放在独立分支 ci-secrets，只读、只在这一步 clone。
       - name: 注入真凭据（ci-secrets 分支）
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -213,6 +150,7 @@ jobs:
       # 以前 apk.log 只在「构建 APK」那一步由 `tee apk.log` 创建，于是
       # 「取 engine.aar 失败」「准备 SDK 失败」这类前面的事故在 ci-status
       # 里表现为**完全没有 apk.log** —— 与「apk job 根本没启动」无法区分。
+
       - name: 记录 apk 前置状态
         if: always()
         run: |
@@ -229,62 +167,6 @@ jobs:
       # 直接依赖 artifact 会在配额打满时整轮失败；无条件重建又让 apk job 每次都多花
       # 一次 NDK 下载 + gomobile bind（实测把 job 拖过 60 分钟超时）。
       # 所以两条路都保留：快路径命中就不用付重建的钱。
-      - id: get-aar
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: engine-aar
-          path: app/libs/
-
-      - name: 记录 aar 获取方式
-        if: always()
-        run: |
-          {
-            echo "== engine.aar 获取 =="
-            echo "download outcome=${{ steps.get-aar.outcome }}"
-            ls -l app/libs 2>&1 || true
-          } | tee -a apk.log
-
-      - uses: actions/setup-go@v5
-        if: steps.get-aar.outcome != 'success'
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: engine/go.sum
-
-      - name: 缓存 NDK
-        if: steps.get-aar.outcome != 'success'
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
-          key: ndk-${{ env.NDK_VERSION }}
-
-      - name: 安装 NDK
-        if: steps.get-aar.outcome != 'success'
-        run: |
-          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
-            yes | sdkmanager "ndk;$NDK_VERSION" >/dev/null
-          fi
-          ls "$SDK_ROOT/ndk" | tee -a apk.log
-
-      - name: 安装 gomobile
-        if: steps.get-aar.outcome != 'success'
-        run: |
-          set -o pipefail
-          go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee -a apk.log
-          go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a apk.log
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-      - name: 构建 engine.aar（兜底：没取到 artifact）
-        if: steps.get-aar.outcome != 'success'
-        env:
-          ANDROID_HOME: ${{ env.SDK_ROOT }}
-          ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
-        run: |
-          set -o pipefail
-          bash .github/scripts/build-aar.sh 2>&1 | tee -a apk.log
 
       - name: 缓存 Gradle
         uses: actions/cache@v4
@@ -343,19 +225,6 @@ jobs:
           } | tee -a apk.log
           sha256sum "$APK" | tee apk.sha256
 
-      # 只作调试产物；**配额打满时不能连发布一起拖死**（见 build-aar.sh 的注释）。
-      - uses: actions/upload-artifact@v4
-        if: always()
-        continue-on-error: true
-        with:
-          name: xehn-apk
-          retention-days: 1
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            apk.sha256
-            apk.log
-          if-no-files-found: warn
-
       - name: 发 Release（成功路径）
         if: success() && github.event_name != 'pull_request'
         env:
@@ -384,11 +253,41 @@ jobs:
           assert any(n.endswith(".apk") for n in names), "Release 里没有 APK 资产"
           PYEOF
 
-      - name: 回写日志
+      - name: 回写结果（状态）
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_STATUS: ${{ job.status }}
         run: |
           case "${JOB_STATUS:-failure}" in success) state=ok;; *) state=fail;; esac
-          bash .github/scripts/record.sh "$state" apk.log release.log
+          bash .github/scripts/record.sh "$state" apk.log release.log engine.log
+
+  frontlive:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: 跑前置复现台
+        env:
+          XEHN_LIVE_FRONT: "1"
+        run: |
+          set -o pipefail
+          cd engine
+          go test -run TestLiveFrontFlap -count=1 -v -timeout 15m ./subout 2>&1 | tee ../frontlive.log
+
+      - name: 回写日志（不参与状态）
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECORD_NO_STATE: "1"
+        run: bash .github/scripts/record.sh frontlive frontlive.log
+
