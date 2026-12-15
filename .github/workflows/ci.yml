@@ -120,12 +120,28 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/upload-artifact@v4
+      # 保留 1 天：每个 run 都会有 engine.aar(30MB) + apk(94MB)，默认 90 天
+      # 会把免费额度迅速打满，之后 upload-artifact 直接硬失败 ——
+      # 表现就是「engine.aar 明明产出了，apk job 却一个都没跑」。
+      - id: aar-upload
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: engine-aar
           path: app/libs/engine.aar
           if-no-files-found: warn
+          retention-days: 1
+
+      # 上传本身失败是**看不见的**：它的报错只进 Actions 界面，而 apk job 会
+      # 因为 needs 直接被跳过（连 apk.log 都不存在）。这里把 outcome 落进 engine.log。
+      - name: 记录 aar 上传结果
+        if: always()
+        run: |
+          {
+            echo "== engine-aar 上传 =="
+            echo "outcome=${{ steps.aar-upload.outcome }}"
+            echo "conclusion=${{ steps.aar-upload.conclusion }}"
+          } | tee -a engine.log
 
       - name: 回写日志
         if: always() && github.event_name != 'pull_request'
@@ -305,6 +321,7 @@ jobs:
         if: always()
         with:
           name: xehn-apk
+          retention-days: 1
           path: |
             app/build/outputs/apk/debug/*.apk
             apk.sha256
