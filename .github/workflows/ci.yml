@@ -98,12 +98,31 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: bash .github/scripts/build-aar.sh
 
-      # **不再用 upload-artifact 传产物**（0.2.197）。
+      # artifact 只是**尽力而为**的产物传递（0.2.197）。
       #
-      # 它失败时只会把 engine job 判死，而 apk job 因 needs: engine 被整轮跳过 ——
-      # 手机侧看到的是「aar 产出了，然后什么都没发生」，连 apk.log 都不存在。
-      # 加上 artifact 默认保留 90 天、每轮 30MB(aar)+94MB(apk)，免费额度必然被打满，
-      # 之后 upload 就是每次必挂。现在 apk job 自己调 build-aar.sh 重建一份。
+      # 它失败过一次就把整轮吞掉了：engine job 判 fail → apk job 因 needs 被跳过 →
+      # 手机侧只看到「aar 产出了，然后什么都没发生」。artifact 默认保留 90 天、
+      # 每轮 30MB(aar)+94MB(apk)，免费额度几十轮就打满，之后每次 upload 必挂。
+      #
+      # 所以：加保留期 + continue-on-error，失败也不拦；apk job 取不到就自己重建。
+      - id: aar-upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: engine-aar
+          path: app/libs/engine.aar
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: 记录 aar 上传结果
+        if: always()
+        run: |
+          {
+            echo "== engine-aar 上传 =="
+            echo "outcome=${{ steps.aar-upload.outcome }}"
+            echo "conclusion=${{ steps.aar-upload.conclusion }}"
+            echo "（失败不要紧：apk job 取不到会自己重建）"
+          } | tee -a engine.log
 
       - name: 回写日志
         if: always() && github.event_name != 'pull_request'
@@ -205,21 +224,43 @@ jobs:
             ls -l app/libs/engine.aar 2>&1 || echo "（engine.aar 不存在）"
           } | tee -a apk.log
 
-      # **本 job 自己构建 engine.aar**，不依赖 engine job 的 artifact（0.2.197）。
-      # 原因见 engine job 里那段注释：artifact 上传会硬失败，而它一失败整轮就没了。
+      # 优先取 engine job 的 artifact；**取不到就自己重建**（0.2.197）。
+      #
+      # 直接依赖 artifact 会在配额打满时整轮失败；无条件重建又让 apk job 每次都多花
+      # 一次 NDK 下载 + gomobile bind（实测把 job 拖过 60 分钟超时）。
+      # 所以两条路都保留：快路径命中就不用付重建的钱。
+      - id: get-aar
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: engine-aar
+          path: app/libs/
+
+      - name: 记录 aar 获取方式
+        if: always()
+        run: |
+          {
+            echo "== engine.aar 获取 =="
+            echo "download outcome=${{ steps.get-aar.outcome }}"
+            ls -l app/libs 2>&1 || true
+          } | tee -a apk.log
+
       - uses: actions/setup-go@v5
+        if: steps.get-aar.outcome != 'success'
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
           cache-dependency-path: engine/go.sum
 
       - name: 缓存 NDK
+        if: steps.get-aar.outcome != 'success'
         uses: actions/cache@v4
         with:
           path: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
           key: ndk-${{ env.NDK_VERSION }}
 
       - name: 安装 NDK
+        if: steps.get-aar.outcome != 'success'
         run: |
           export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
@@ -229,13 +270,15 @@ jobs:
           ls "$SDK_ROOT/ndk" | tee -a apk.log
 
       - name: 安装 gomobile
+        if: steps.get-aar.outcome != 'success'
         run: |
           set -o pipefail
           go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee -a apk.log
           go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a apk.log
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: 构建 engine.aar（本 job 内）
+      - name: 构建 engine.aar（兜底：没取到 artifact）
+        if: steps.get-aar.outcome != 'success'
         env:
           ANDROID_HOME: ${{ env.SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
