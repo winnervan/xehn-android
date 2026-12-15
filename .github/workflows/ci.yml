@@ -98,7 +98,21 @@ jobs:
         env:
           ANDROID_HOME: ${{ env.SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
-        run: bash .github/scripts/build-aar.sh
+        run: |
+          # **在 shell 层拦日志**，不依赖脚本自己写（0.2.197）。
+          #
+          # run 49446849520 的现象：app/libs 被创建了（说明脚本跑到了 mkdir），
+          # 但 engine.log 是空的、aar 不存在。也就是说脚本在 bind 之前就退出了，
+          # 而退出原因只进了 Actions 界面 —— 又是「日志里看不见」这一类。
+          # exec 重定向之后，脚本怎么死都会留下痕迹。
+          set -o pipefail
+          exec > >(tee -a engine.log) 2>&1
+          echo "[aar] 开始"
+          echo "[aar] ANDROID_HOME=${ANDROID_HOME:-<空>}"
+          echo "[aar] ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<空>}"
+          echo "[aar] gomobile=$(command -v gomobile || echo 未找到)"
+          echo "[aar] go=$(command -v go || echo 未找到)"
+          bash -x .github/scripts/build-aar.sh
 
       # ===== 以下原在独立的 apk job 里（0.2.197 合并）=====
       #
