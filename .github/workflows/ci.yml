@@ -92,56 +92,18 @@ jobs:
           set -o pipefail
           cd engine && go vet ./... 2>&1 | tee ../vet.log || true
 
-      - name: 构建 engine.aar
+      - name: 构建 engine.aar（编译门禁）
         env:
           ANDROID_HOME: ${{ env.SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
-        run: |
-          set -o pipefail
-          mkdir -p app/libs
-          cd engine
-          # 失败必须自证：这条流水线以前把错误全丢给 Actions 界面，
-          # 而手机侧只能看到 ci-status 里一个 16 字节的空 engine.log ——
-          # 「gemobile bind 失败了」和「它压根没跑」在仓库里长得一模一样。
-          rc=0
-          gomobile bind \
-            -javapkg=com.xiaohe \
-            -target=android/arm64 \
-            -androidapi=24 \
-            -ldflags="-w -s" \
-            -tags="cmfa,with_gvisor" \
-            -o ../app/libs/engine.aar \
-            . 2>&1 | tee -a ../engine.log || rc=$?
-          echo "gomobile bind rc=$rc" | tee -a ../engine.log
-          echo "-- app/libs 内容：" | tee -a ../engine.log
-          ls -lh ../app/libs 2>&1 | tee -a ../engine.log
-          if [ ! -f ../app/libs/engine.aar ]; then
-            echo "::error::gomobile bind 没有产出 engine.aar（rc=$rc）"
-            exit 1
-          fi
+        run: bash .github/scripts/build-aar.sh
 
-      # 保留 1 天：每个 run 都会有 engine.aar(30MB) + apk(94MB)，默认 90 天
-      # 会把免费额度迅速打满，之后 upload-artifact 直接硬失败 ——
-      # 表现就是「engine.aar 明明产出了，apk job 却一个都没跑」。
-      - id: aar-upload
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: engine-aar
-          path: app/libs/engine.aar
-          if-no-files-found: warn
-          retention-days: 1
-
-      # 上传本身失败是**看不见的**：它的报错只进 Actions 界面，而 apk job 会
-      # 因为 needs 直接被跳过（连 apk.log 都不存在）。这里把 outcome 落进 engine.log。
-      - name: 记录 aar 上传结果
-        if: always()
-        run: |
-          {
-            echo "== engine-aar 上传 =="
-            echo "outcome=${{ steps.aar-upload.outcome }}"
-            echo "conclusion=${{ steps.aar-upload.conclusion }}"
-          } | tee -a engine.log
+      # **不再用 upload-artifact 传产物**（0.2.197）。
+      #
+      # 它失败时只会把 engine job 判死，而 apk job 因 needs: engine 被整轮跳过 ——
+      # 手机侧看到的是「aar 产出了，然后什么都没发生」，连 apk.log 都不存在。
+      # 加上 artifact 默认保留 90 天、每轮 30MB(aar)+94MB(apk)，免费额度必然被打满，
+      # 之后 upload 就是每次必挂。现在 apk job 自己调 build-aar.sh 重建一份。
 
       - name: 回写日志
         if: always() && github.event_name != 'pull_request'
@@ -243,24 +205,43 @@ jobs:
             ls -l app/libs/engine.aar 2>&1 || echo "（engine.aar 不存在）"
           } | tee -a apk.log
 
-      - name: 取 engine.aar
-        uses: actions/download-artifact@v4
+      # **本 job 自己构建 engine.aar**，不依赖 engine job 的 artifact（0.2.197）。
+      # 原因见 engine job 里那段注释：artifact 上传会硬失败，而它一失败整轮就没了。
+      - uses: actions/setup-go@v5
         with:
-          name: engine-aar
-          path: app/libs/
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: engine/go.sum
 
-      - name: 确认 engine.aar 到位
-        if: always()
+      - name: 缓存 NDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}
+
+      - name: 安装 NDK
         run: |
-          {
-            echo "== 取 engine.aar 之后 =="
-            ls -l app/libs 2>&1 || true
-            if [ -f app/libs/engine.aar ]; then
-              echo "engine.aar 已就位（$(wc -c < app/libs/engine.aar) 字节）"
-            else
-              echo "::error::engine.aar 缺失：engine job 没产出，或 upload-artifact 没上传"
-            fi
-          } | tee -a apk.log
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
+            yes | sdkmanager "ndk;$NDK_VERSION" >/dev/null
+          fi
+          ls "$SDK_ROOT/ndk" | tee -a apk.log
+
+      - name: 安装 gomobile
+        run: |
+          set -o pipefail
+          go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee -a apk.log
+          go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a apk.log
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 构建 engine.aar（本 job 内）
+        env:
+          ANDROID_HOME: ${{ env.SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -o pipefail
+          bash .github/scripts/build-aar.sh 2>&1 | tee -a apk.log
 
       - name: 缓存 Gradle
         uses: actions/cache@v4
@@ -272,7 +253,9 @@ jobs:
           restore-keys: gradle-
 
       - name: 准备 SDK 与镜像源
-        run: bash .github/scripts/prepare-ci.sh 2>&1 | tee -a apk.log
+        run: |
+          set -o pipefail
+          bash .github/scripts/prepare-ci.sh 2>&1 | tee -a apk.log
 
       - name: 构建 APK
         run: |
@@ -317,8 +300,10 @@ jobs:
           } | tee -a apk.log
           sha256sum "$APK" | tee apk.sha256
 
+      # 只作调试产物；**配额打满时不能连发布一起拖死**（见 build-aar.sh 的注释）。
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: xehn-apk
           retention-days: 1
