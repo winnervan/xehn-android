@@ -4924,6 +4924,11 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 				"出口是 WARP 自己的地址，不是家宽节点", oerr))
 		// 前置协议必须重新拿回系统 tun：出口模式是把 fd 交给 mihomo 的，
 		// 纯 WARP 模式下 fd 归基础协议自己（见上面 backendTunFD 的说明）。
+		// 让旧内核先退干净（0.2.208）：subout.Stop() 是**异步**的 —— 它返回时
+		// mihomo 的 wireguard 设备可能还在收尾（这一点 0.2.201/0.2.202 已经从
+		// fd 抢号和日志串台上证实过）。这里紧接着就要用同一条链路重新握手，
+		// 撞上正在退场的设备只会得到一片握手失败。
+		time.Sleep(plainWARPFallbackSettleDelay)
 		warp.Apply(warp.Config{
 			IPv6:                 req.IPv6,
 			TunFD:                tunFD,
@@ -4932,19 +4937,45 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 			MasqueOuterCredsPath: filepath.Join(b.workDir, "masque-outer.json"),
 			OuterCredsPath:       filepath.Join(b.workDir, "outer.json"),
 		})
-		pres, perr := b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu)
+		// **降级路径不做端点速度预扫描**（minSpeedBps=0）。
+		//
+		// scanUnderlaySpeeds 会临时把 tunFD 置 0，用**主账号真建几条 WARP 会话**去
+		// 量每个端点的速度，然后再建 fd 隧道。真机 0.2.207 的降级全部死在这里：
+		//
+		//	数据面 = 系统 VPN（tun fd 173, MTU 1280）
+		//	候选端点 29 个 × 端口 [2408 500 1701 4500]（awg），预算 1m0s
+		//	本轮从最快的 8.6.112.195:2408（≈11833 KB/s）开始   ← 预扫描量到了 11.8 MB/s
+		//	降级到纯 WARP 也没成功（没有可用端点：116 次尝试都没握手成功）
+		//
+		// 预扫描能量到速度、紧接着的真握手却 116 次全败 —— 而 session.go 里那段
+		// 注释早就写着「同一个账号私钥同时存在两条活跃 WG 设备会互相竞争对端会话」。
+		// 降级时旧内核还在退场，会话叠会话，撞得更狠。
+		//
+		// 降级的目标是「**先随便连上一条**」，不是「挑最快的端点」——把扫描去掉，
+		// 只剩一条 fd 隧道，撞击面降到最低。
+		pres, perr := b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu,
+			plainWARPFallbackBudget, 0)
 		if perr != nil {
 			// 降级也失败：报**原始**错误（那才是用户真正的诉求没被满足的原因），
 			// 但把降级的尝试也写出来，免得排查时以为没试过。
 			report(fmt.Sprintf("降级到纯 WARP 也没成功（%v）", perr))
-			return Result{}, oerr
+			// **给一条能走的路**（0.2.208）。
+			//
+			// 真机 0.2.207：五次降级全失败，用户看到的是「连接失败」什么也没多 ——
+			// 而当时前置是好的（心跳 2/2、4/4 通），只要把出口关掉就能上网。
+			// 这句话就是把那一步告诉他，而不是让他自己猜。
+			return Result{}, fmt.Errorf(
+				"%w；WARP 前置本身是好的（心跳正常），只是住宅出口没起来："+
+					"到 设置 → 出口 选「无」再连一次就能只用 WARP 上网", oerr)
 		}
 		pres.ExitFallback = "warp"
 		report("已连上（纯 WARP）：这条连接**没有**家宽出口，别在上面做需要住宅 IP 的事")
 		return pres, nil
 	}
 	// 普通 WARP（纯 WARP）—— 没有第二跳出口时就是这条路。
-	return b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu)
+	// 40 万字节/秒 = 400 KB/s 地板、60s 预算：与 0.2.206 之前完全一致。
+	return b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu,
+		60*time.Second, 400_000)
 }
 
 // releaseLeftoverTunFD 关掉一个**还没有被隧道设备/Psiphon 接管**的 tun fd，
@@ -5006,11 +5037,15 @@ func (b *warpBackend) SocksAddr() string {
 func (b *warpBackend) connectPlainWARP(
 	ctx context.Context, req Request, report func(string),
 	handshake time.Duration, tunFD, mtu int,
+	budget time.Duration, minSpeedBps int64,
 ) (Result, error) {
 	b.mu.Lock()
 	socksListen := b.socksListen
 	rules := b.rules
 	b.mu.Unlock()
+	if budget <= 0 {
+		budget = 60 * time.Second
+	}
 	if tunFD > 0 {
 		report(fmt.Sprintf("数据面 = 系统 VPN（tun fd %d, MTU %d）", tunFD, mtu))
 	} else {
@@ -5066,14 +5101,14 @@ func (b *warpBackend) connectPlainWARP(
 		//
 		// 0.2.106：1.2 MB/s → 400 KB/s。真机日志证明 1.2 MB/s 在地铁/移动网络上
 		// 把「能用」的端点也判掉了，换一轮就要几十秒，用户看到的是「连接很久」。
-		MinSpeedBps: 400_000,
+		MinSpeedBps: minSpeedBps,
 		// 0.2.110：1 → 3。fd 模式要靠预扫描真比几个端点才有意义（只比一个
 		// 等于还是抽奖）；进程内 stack 模式本来就会边试边比，多 2 次也无妨。
 		// 每个候选 ~3s（握手 ≤2s + 4 流测速 2–3s），命中 ≥2 MB/s 或比上一个
 		// 赢家快 3 倍就提前停，所以正常只多花 3–6s。
 		SpeedTries: 3,
-		// 到点就报失败，不能让界面一直转。
-		Budget: 60 * time.Second,
+		// 到点就报失败，不能让界面一直转。降级路径会给更小的预算（见调用点）。
+		Budget: budget,
 		// 只有 netstack 模式（「仅代理」）才会真的开这个监听；fd 模式下 Dial 会
 		// 自己跳过（整个系统已经在隧道里，多开一个端口没人用）。
 		SocksListen: socksListen,

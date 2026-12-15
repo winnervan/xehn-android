@@ -97,6 +97,20 @@ const (
 	// 差了一个数量级。用户已确认「连接时间多几秒可以接受」，所以改成：
 	// 先收集几条预热通过的候选，各量一小段速度，再挑最快的那条。
 
+	// plainWARPFallbackBudget / plainWARPFallbackSettleDelay 是「住宅出口失败后
+	// 降级成纯 WARP」这条路的两个参数（0.2.207 引入，0.2.208 按真机结果收紧）。
+	//
+	// 真机 0.2.207 里降级触发了 5 次、**5 次全败**，每次都是
+	// `没有可用端点：116 次尝试都没握手成功`（116 = 29 端点 × 4 端口，全试完），
+	// 而同一时刻前置心跳 2/2、4/4 都是通的 —— 所以不是网络问题，是会话撞车。
+	//
+	// 降级的目标是「先随便连上一条」，不是「挑最快」：
+	//   · settle 让旧内核（subout.Stop() 是异步的）先退干净；
+	//   · 预算压到 20s，失败也别把用户晾在那儿；
+	//   · 不做端点速度预扫描（见调用点那一大段说明）。
+	plainWARPFallbackBudget      = 20 * time.Second
+	plainWARPFallbackSettleDelay = 2 * time.Second
+
 	// nativeFrontMinSpeedBps / nativeFrontSpeedTries 是**前置（WARP）端点**的
 	// 速度地板与最多实测几个候选（0.2.206）。
 	//
