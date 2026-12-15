@@ -419,11 +419,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			Sample:           2,
 			HandshakeTimeout: 20 * time.Second,
 			VerifyTimeout:    8 * time.Second,
-			// 上游速度地板：**400 KB/s**，允许最多比 2 个候选：
-			// 若首候选实测低于地板并换到次候选，SpeedTries=2 确保次候选同样会经过实测校验，
-			// 不会直接盲用同网段未测慢节点。
-			MinSpeedBps:   400_000,
-			SpeedTries:    2,
+			// 上游速度地板：见 nativeFrontMinSpeedBps 的说明（0.2.206 从 400 KB/s 提到 800 KB/s）。
+			MinSpeedBps:   nativeFrontMinSpeedBps,
+			SpeedTries:    nativeFrontSpeedTries,
 			Budget:        60 * time.Second,
 			SocksListen:   bridgeListen,
 			SocksRequired: true,

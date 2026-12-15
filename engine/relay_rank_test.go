@@ -168,3 +168,43 @@ func TestRelayRankDoesNotBlameRelayForOwnCancel(t *testing.T) {
 		}
 	}
 }
+
+// TestFrontSpeedFloorRejectsSawtoothEndpoints 钉住 0.2.206 提高的前置速度地板。
+//
+// 整条链的速度上限就是前置（出口中继跑在前置里面）。真机 0.2.205 日志（21:0x）
+// 同一个端点池里测出过 2287 KB/s，可引擎接受了第一个「达标」的慢端点：
+//
+//	8.6.112.122:2408 上游实测 ≈416 KB/s，达标      ← 只比旧地板 400 KB/s 高一点
+//	[selfcheck] egress=384KB/s tunnel=193KB/s verdict=forward_slow
+//
+// 这一条把「那些实测值必须低于地板、并把 2287 那种必须高于地板」钉下来 ——
+// 否则下次有人把地板调回去，谁也不会注意到。
+func TestFrontSpeedFloorRejectsSawtoothEndpoints(t *testing.T) {
+	// 真机 0.2.205 里被当成「达标」接受、随后把整轮钉死的四个读数（KB/s）。
+	for _, slow := range []int64{416, 515, 673, 728} {
+		if got := slow * 1024; got >= nativeFrontMinSpeedBps {
+			t.Fatalf("真机里的慢端点 %d KB/s 仍然 >= 地板 %d KB/s：它会被当成终点，"+
+				"整轮被钉死在这个速度上", slow, nativeFrontMinSpeedBps/1024)
+		}
+	}
+	// 同一个池子里确实测出过这些值，地板不能高到把它们也拒了。
+	for _, fast := range []int64{880, 1284, 2287} {
+		if got := fast * 1024; got < nativeFrontMinSpeedBps {
+			t.Fatalf("好端点 %d KB/s 低于地板 %d KB/s：会白扫一遍再回退", fast, nativeFrontMinSpeedBps/1024)
+		}
+	}
+	// 至少要比 1 个候选测得多余量；0 会让「挑最快的」永远走不到。
+	if nativeFrontSpeedTries < 2 {
+		t.Fatalf("nativeFrontSpeedTries=%d：少于 2 就没得比", nativeFrontSpeedTries)
+	}
+	// 提高地板是**安全的**，前提是 warp.Dial 保留「全都不达标就回退到最快那个」。
+	// 没有那条回退，提高地板等于让用户连不上。
+	src, err := readFileForTest("warp/session.go")
+	if err != nil {
+		t.Fatalf("读 warp/session.go 失败: %v", err)
+	}
+	if !strings.Contains(src, "没有端点达到") || !strings.Contains(src, "改用最快的") {
+		t.Fatal("warp.Dial 的「全都不达标 → 回退到最快的那个」兜底不见了：" +
+			"没有它，提高速度地板会让用户直接连不上")
+	}
+}
