@@ -506,6 +506,30 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		warp.SetOpenVPNLocalAddr("")
 		subout.Stop()
 		activeSess.Close()
+		// **退场内核的日志不能再算到下一轮头上**（0.2.202）。
+		//
+		// `subout.Stop()` 只调 `executor.Shutdown()`，它返回时旧内核的 goroutine
+		// 还在跑（同一份日志里第 368 行已经打了 `Mihomo shutting down`，
+		// 400–443 行仍持续输出该实例的 `[WG](warp-base) Sending keepalive`，
+		// 一直打到下一轮启动）。而日志回调是 `logf.Load()` 现取的，所以下一轮
+		// 装上新的 fw/ow 之后，**旧内核的行会喂进新会话的前置看门狗**。
+		//
+		// 真机 0.2.201 第 3 轮原文（时间顺序）：
+		//
+		//	[tunnel] [mihomo] Mihomo shutting down
+		//	[tunnel] 前置 8.6.112.102:2408 本轮不成立（第 1/2 次）：换端点重来
+		//	[tunnel] [warp] 8.6.112.199:2408 握手成功，验证出口…
+		//	[tunnel] [front] 内核自报前置重握手（第 3 次）：… Handshake did not
+		//	         complete after 5 seconds, retrying (try 2)
+		//
+		// 那个「第 3 次」来自已经关掉的内核 —— 新端点当时一次都没握过手。
+		// 前两次是旧端点（8.6.112.102）的账，第三次是旧内核的残响，混在一起
+		// 只会把「新前置到底稳不稳」的判断搞乱（这一轮随后就被
+		// `换了前置端点…重握手计数清零` 冲掉了，但换个时序就可能触发 flood 判据）。
+		//
+		// 这里把它降级成「只打日志、不喂看门狗」，下一轮开头会重新装上观察者。
+		// 注意这行必须留在失败分支里：成功路径是上面那个 `break`，不会走到这。
+		subout.SetLogf(func(s string) { report(s) })
 		// **中继全灭但前置在抖 ⇒ 当成「换端点」重来，不要换节点**（0.2.169）。
 		//
 		// 真机 0.2.168 的对照太清楚了，同一个中继 `jp-39.111.147.54-1195`：

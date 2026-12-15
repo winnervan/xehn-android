@@ -182,3 +182,40 @@ func TestWARPOpenVPNKernelTunIsDuped(t *testing.T) {
 		t.Fatal("dup 出来的副本在失败路径没有关闭，会泄漏 fd")
 	}
 }
+
+// TestKernelObserversDetachedBeforeRetry 钉住 0.2.202：换端点重来之前，必须把
+// 日志回调从「喂看门狗」降级成「只打日志」。
+//
+// 真机 0.2.201 第 3 轮的时间顺序：
+//
+//	[tunnel] [mihomo] Mihomo shutting down
+//	[tunnel] 前置 8.6.112.102:2408 本轮不成立（第 1/2 次）：换端点重来
+//	[tunnel] [warp] 8.6.112.199:2408 握手成功，验证出口…
+//	[tunnel] [front] 内核自报前置重握手（第 3 次）：… Handshake did not complete (try 2)
+//
+// 「第 3 次」来自已经关掉的内核：subout.Stop() 只调 executor.Shutdown()，返回时
+// 旧内核 goroutine 还在跑，而日志回调是 logf.Load() 现取的 —— 于是旧内核的残响
+// 被算进了新端点的账上（新端点当时一次都没握过手）。
+//
+// 断言方式：`subout.Stop()` 之后、`continue` 之前必须出现 `subout.SetLogf(`。
+func TestKernelObserversDetachedBeforeRetry(t *testing.T) {
+	b, rerr := os.ReadFile("egress_native_warp_openvpn.go")
+	if rerr != nil {
+		t.Fatalf("读 egress_native_warp_openvpn.go 失败: %v", rerr)
+	}
+	src := string(b)
+	stop := strings.Index(src, "\t\tsubout.Stop()\n")
+	if stop < 0 {
+		t.Fatal("没找到 subout.Stop()：换端点重来的收尾逻辑变了，这条断言要跟着改")
+	}
+	rest := src[stop:]
+	next := strings.Index(rest, "\t\t\tcontinue\n")
+	if next < 0 {
+		t.Fatal("subout.Stop() 之后找不到重试的 continue：控制流变了，这条断言要跟着改")
+	}
+	window := rest[:next]
+	if !strings.Contains(window, "subout.SetLogf(") {
+		t.Fatal("换端点重来之前没有把日志回调降级：退场内核的 [WG](warp-base) 会喂进" +
+			"下一轮的前置看门狗，把旧端点的账算到新端点头上")
+	}
+}
