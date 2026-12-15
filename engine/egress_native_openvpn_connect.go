@@ -80,7 +80,19 @@ const (
 	// 自证；给不够就说明它本来也要靠运气。
 	//
 	// 效果：失败轮从 ≈31s 压到 ≈12s（列表都不健康时），而健康候选仍享满窗口。
-	nativeOpenVPNWarmupWindowDead = 8 * time.Second
+	//
+	// **0.2.210：8s → 11s。** 那个 6.5s 是「最快的一次」，拿它当下限等于只给
+	// 顺风局留余量。真机 2026-12-16 07:1x 的日志里，**成功轮**的中继预热是这样：
+	//
+	//	[tunnel] OpenVPN 出口：中继 th-183.88.11.66-1195 预热通过（第 1 个候选先到）
+	//	[vpn] 连接中…已等待 10s（点断开可随时取消）
+	//	[tunnel] OpenVPN 出口：中继 th-27.130.22.25-56987 预热通过（第 3 个候选先到）
+	//
+	// 第 3 个候选正好在 10s 左右才通过 —— 8s 的窗口它必然失败。同一份日志里
+	// **35 次失败卡在 8s**、17 次卡在 20s，短窗已经把大部分候选提前判死。
+	// 11s 的锚点取 `nativeOpenVPNWarmupWindowSolo`（12s）之下：既能覆盖 8–10s
+	// 的正常预热，又仍然比满窗短一截。
+	nativeOpenVPNWarmupWindowDead = 11 * time.Second
 
 	// nativeOpenVPNWarmupReqTimeout 是单次预热请求的上限。
 	//
@@ -694,6 +706,9 @@ type warmResult struct {
 	name string
 	node string
 	err  error
+	// window 是这条候选**实际拿到的**预热窗（0.2.210）。短窗超时和满窗超时
+	// 是完全不同的证据强度，失败记忆必须据此区分。
+	window time.Duration
 }
 
 // rankWarmedRelays 在「预热通过」的候选里按实测速度挑一条（0.2.203）。
@@ -881,7 +896,7 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		go func(i int, exitName, nodeID string, window time.Duration) {
 			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
 			err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, exitName, nodeID, window)
-			results <- warmResult{idx: i, name: exitName, node: nodeID, err: err}
+			results <- warmResult{idx: i, name: exitName, node: nodeID, err: err, window: window}
 		}(i, exitName, nodeID, window)
 	}
 
@@ -926,7 +941,27 @@ collect:
 					// 探测本身报错：这不能算「节点死」的证据，反而正是要复核的理由（0.2.186）。
 					delayBroken = true
 				}
-				b.markOpenVPNFailed(r.node)
+				// **短窗超时不是「节点不行」的证据**（0.2.210）。
+				//
+				// 真机 2026-12-16 07:1x：14 次连接只有 3 次成功，而 **35 次失败卡在
+				// 8s**（短窗）、17 次卡在 20s、3 次 12s。原因是个自我实现的循环 ——
+				// 节点满窗失败一次 → 进失败记忆 → 下次只给 8s → 8s 太短又超时 →
+				// **再记一次失败记忆** → 永远只有 8s。同一份日志里「清空失败记忆」
+				// 只触发过 2 次，之后立刻被下一轮重新武装。
+				//
+				// 而那条日志里成功轮的中继是 8–10s 才预热完的（第 3 个候选正好在
+				// 「已等待 10s」那一刻通过）—— 也就是说短窗内超时几乎什么都没证明。
+				//
+				// 所以：只有**拿到过像样窗口**的候选失败，才值得写进失败记忆。
+				// 不写之后，短窗超时的节点会在记忆 TTL（10 分钟）到期后重新拿到
+				// 满窗 —— 循环断开了。
+				if openvpnWarmupWorthMarking(r.window) {
+					b.markOpenVPNFailed(r.node)
+				} else {
+					report(fmt.Sprintf(
+						"OpenVPN 出口：%s 只在 %s 的短窗里超时（不是满窗），不记失败记忆"+
+							"—— 否则它会永远只剩短窗", r.node, r.window))
+				}
 				continue
 			}
 			report(fmt.Sprintf("OpenVPN 出口：中继 %s 预热通过（第 %d 个候选先到）", r.node, r.idx+1))

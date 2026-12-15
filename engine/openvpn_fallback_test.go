@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestOpenvpnExitWarmupFailure 钉住「哪些失败值得降级成纯 WARP」。
@@ -70,5 +71,42 @@ func TestNoInProcessExitFallback(t *testing.T) {
 	// 但必须保留可操作的出路。
 	if !strings.Contains(src, "到 设置 → 出口 选「无」再连一次") {
 		t.Fatal("出口起不来时没有告诉用户怎么办：这句是替代自动降级的唯一出路")
+	}
+}
+
+// TestOpenvpnWarmupWorthMarking 钉住 0.2.210：短窗超时不许写进失败记忆。
+//
+// 真机 2026-12-16 07:1x：14 次连接仅 3 次成功，失败里 35 次卡在 8s（短窗）、
+// 17 次卡在 20s、3 次 12s。那 35 次几乎都是同一个自我实现的循环 ——
+//
+//	满窗失败一次 → 写进失败记忆 → 下次只给短窗 → 短窗内超时 → 又写一次记忆
+//
+// 而同一份日志里成功轮的中继是 8–10s 才预热完的（第 3 个候选正好在「已等待 10s」
+// 那一刻通过），短窗超时几乎什么都没证明。
+func TestOpenvpnWarmupWorthMarking(t *testing.T) {
+	cases := []struct {
+		name   string
+		window time.Duration
+		want   bool
+	}{
+		{"短窗（失败记忆给的）", nativeOpenVPNWarmupWindowDead, false},
+		{"单候选窗", nativeOpenVPNWarmupWindowSolo, true},
+		{"满窗", nativeOpenVPNWarmupWindow, true},
+		{"零值（异常路径）", 0, false},
+	}
+	for _, c := range cases {
+		if got := openvpnWarmupWorthMarking(c.window); got != c.want {
+			t.Fatalf("%s（%s）：期望 %v，得到 %v", c.name, c.window, c.want, got)
+		}
+	}
+	// 短窗必须明显短于满窗，否则「快速确认已知坏节点」这个存在理由就没了；
+	// 但也不能短到连正常预热（真机 8–10s）都装不下。
+	if nativeOpenVPNWarmupWindowDead >= nativeOpenVPNWarmupWindow {
+		t.Fatalf("短窗 %s 不小于满窗 %s：失败轮压不下去",
+			nativeOpenVPNWarmupWindowDead, nativeOpenVPNWarmupWindow)
+	}
+	if nativeOpenVPNWarmupWindowDead < 10*time.Second {
+		t.Fatalf("短窗 %s 小于 10s：真机成功轮的中继要 8–10s 才预热完，短窗会把它判死",
+			nativeOpenVPNWarmupWindowDead)
 	}
 }

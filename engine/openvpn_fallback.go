@@ -1,6 +1,9 @@
 package engine
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // openvpnExitWarmupFailure 判断「住宅出口这次失败值不值得降级成纯 WARP」（0.2.207）。
 //
@@ -51,4 +54,23 @@ func openvpnExitWarmupFailure(err error) bool {
 		}
 	}
 	return false
+}
+
+// openvpnWarmupWorthMarking 报告「这次预热失败够不够格写进失败记忆」（0.2.210）。
+//
+// 纯函数。判据只有一条：**这条候选是不是拿到了「像样的窗口」**。
+//
+// 真机 2026-12-16 07:1x 的日志里，14 次连接只有 3 次成功，失败里有
+// **35 次卡在 8s**（短窗）、17 次卡在 20s（满窗）、3 次 12s。那 35 次几乎全是
+// 同一个自我实现的循环：
+//
+//	满窗失败一次 → 写进失败记忆 → 下次只给 8s 短窗 → 8s 内超时 → 又写一次记忆
+//
+// 而同一份日志里成功轮的中继是 8–10s 才预热完的（第 3 个候选正好在「已等待 10s」
+// 那一刻通过）—— 短窗里超时几乎什么都没证明。
+//
+// 不记之后，这些节点在记忆 TTL（10 分钟）到期后会重新拿到满窗，循环就断开了。
+func openvpnWarmupWorthMarking(window time.Duration) bool {
+	// 只有比「短窗」更长的窗口才说明这条候选真的被给过机会。
+	return window > nativeOpenVPNWarmupWindowDead
 }
