@@ -1440,7 +1440,29 @@ class WarpVpnService : VpnService() {
                 if (again > bps) bps = again
             }
             if (bps <= 0) {
-                EngineBridge.note("[vpn] 出口测速没拿到数据（DNS 或测速端点不可达），本次不换点")
+                // 结论不能瞎猜（0.2.199）。
+                //
+                // 真机 0.2.198（2026-12-15 12:5x）第 2 轮原文，同一秒内三个组件
+                // 给出了三种说法：
+                //
+                //   [selfcheck] verdict=tunnel_unreachable hint=系统隧道测不出数据：
+                //               先看连通性（测速端点被墙 / 隧道没转发），不是速度问题
+                //   [selfcheck] DNS 自诊跳过：1.1.1.1:443（字面 IP，不吃 DNS）
+                //               此刻都不通 —— 这时任何 DNS 查询都会超时
+                //   [vpn] 出口测速没拿到数据（DNS 或测速端点不可达），本次不换点
+                //
+                // 前两条说得很清楚：字面 IP 都不通，**链路没在转发**，与 DNS 无关。
+                // 而 [vpn] 那句把原因归给 DNS/测速端点，正好是错的 —— 用户照着
+                // 这条日志去查 DNS 会白折腾。自检的结论引擎已经放进快照
+                // （selfcheck / selfcheckDetail），直接引用，别自己编。
+                val st = EngineBridge.state.value
+                val why = when {
+                    st.selfcheck == "tunnel_unreachable" ->
+                        "隧道没在转发，不是速度问题（出口停收包时引擎会自动切到备选中继）"
+                    st.selfcheck.isNotEmpty() -> "自检结论 ${st.selfcheck}"
+                    else -> "DNS 或测速端点不可达（端口不重测，本轮不换点）"
+                }
+                EngineBridge.note("[vpn] 出口测速没拿到数据：$why")
                 return
             }
             // **读数只能记到真正在转发的那个节点上**（0.2.197）。

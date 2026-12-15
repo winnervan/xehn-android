@@ -176,10 +176,34 @@ func ParseVPNGateCSV(text string) []VPNGateNode {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].LatencyMS != out[j].LatencyMS {
-			return out[i].LatencyMS < out[j].LatencyMS
+		a, b := out[i], out[j]
+		// 有实测延迟的排前面 —— 这里刚解析完 CSV，LatencyMS 一律是 0
+		// （探测还没跑），所以这一档基本不生效，保留是为了与 probeLatency
+		// 之后那处排序（见本文件下方）保持同一原则。
+		if (a.LatencyMS > 0) != (b.LatencyMS > 0) {
+			return a.LatencyMS > 0
 		}
-		return out[i].SpeedBps > out[j].SpeedBps
+		if a.LatencyMS != b.LatencyMS {
+			return a.LatencyMS < b.LatencyMS
+		}
+		// **不再拿自报 SpeedBps 当排序键**（0.2.199）。
+		//
+		// 本文件头写着「CSV 里的 Ping/Speed 是节点自报值，未经实测，不能当
+		// 可用性证据」，下方 probeLatency 那处排序也明确「没有实测的排在后面，
+		// 而不是拿自报 ping 冒充」—— 只有这里没有遵守，于是刚解析完的列表
+		// 顺序**完全由自报 Speed 决定**：
+		//
+		// 真机 0.2.198（2026-12-15 12:5x）原文：
+		//   第 1/3 个：JP家宽37（Japan 59.146.153.112:1518，家宽，未测，
+		//              自报 692047 KB/s，实测 未测）
+		// 692047 KB/s ≈ 676 MB/s，显然不是任何真实链路的吞吐，却让它当了首选。
+		// 同一份日志另两轮的首选自报 73760 / 163927 KB/s，同样与实测无关。
+		//
+		// 全都没实测时**保持 CSV 源顺序**（SliceStable + return false）。源顺序
+		// 是 VPNGate 自己的排名，至少不是节点自己报的名次；真正的取舍交给
+		// 预热（三个候选并行握手，赢家拿读数）——0.2.198 日志里备选中继
+		// JP家宽38 跑赢被点选的 JP家宽37，说明预热本来就能纠正。
+		return false
 	})
 	return out
 }
@@ -829,10 +853,11 @@ func buildFetchHTTPClient(stack *ipStack, activeSocks, subSocks string, timeout 
 // fetchVPNGateTextWithFallback 返回 CSV、临时会话以及（可选的）复用的本地 SOCKS。
 //
 // 绝不在未连隧道时尝试直连 vpngate.net（国内网络必超时）：
-//   ① 订阅模式：严格走 UnderlaySocks（不建 WARP）。
-//   ② 已处于 WARP 连接态：若已有本地 SOCKS 或进程在系统 VPN tun 内，优先直接复用现有隧道，
-//      避免在已有会话上再叠第二条同账号 WARP 撞车。
-//   ③ 未连接：起一条临时 WARP netstack（支持 awg→wg→masque→masque-h2 回退，最多换 3 次端点）。
+//
+//	① 订阅模式：严格走 UnderlaySocks（不建 WARP）。
+//	② 已处于 WARP 连接态：若已有本地 SOCKS 或进程在系统 VPN tun 内，优先直接复用现有隧道，
+//	   避免在已有会话上再叠第二条同账号 WARP 撞车。
+//	③ 未连接：起一条临时 WARP netstack（支持 awg→wg→masque→masque-h2 回退，最多换 3 次端点）。
 func fetchVPNGateTextWithFallback(ctx context.Context, o VPNGateFetchOptions) (string, *Session, string, error) {
 	if strings.TrimSpace(o.UnderlaySocks) != "" {
 		o.report("经订阅节点抓取 VPN Gate（不建 WARP）…")

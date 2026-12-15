@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -134,6 +135,55 @@ func TestParseASN(t *testing.T) {
 	} {
 		if got := parseASN(in); got != want {
 			t.Errorf("parseASN(%q) = %d，期望 %d", in, got, want)
+		}
+	}
+}
+
+// TestParseVPNGateCSVOrderIgnoresSelfReportedSpeed 钉住 0.2.199 的排序修正。
+//
+// 真机 0.2.198（2026-12-15 12:5x）三轮的首选，自报速度分别是
+// 73760 / 163927 / **692047** KB/s，而「实测」全是「未测」。692047 KB/s
+// ≈ 676 MB/s，不是任何真实链路能达到的吞吐。
+//
+// 根因：parseVPNGateCSV 解析完就按 SpeedBps 降序排，而本文件头写着
+// 「CSV 里的 Ping/Speed 是节点自报值，未经实测，不能当可用性证据」。
+// 于是列表顺序完全由节点自报的名次决定，第一个就成了「首选」。
+//
+// 修正后：都为未测时保持 CSV 源顺序，不许自报值抢先。
+func TestParseVPNGateCSVOrderIgnoresSelfReportedSpeed(t *testing.T) {
+	// 故意把自报 Speed 造得和源顺序**相反**：若还按 Speed 排，顺序会被翻过来。
+	mk := func(ip, speed string) string {
+		cfg := strings.Replace(sampleVPNGateConfig, "60.103.240.103", ip, 1)
+		b64 := base64.StdEncoding.EncodeToString([]byte(cfg))
+		// 列序：HostName,IP,Score,Ping,Speed,...
+		return fmt.Sprintf("h-%s,%s,0,12,%s,Thailand,TH,3,10,20,30,,op,,%s", ip, ip, speed, b64)
+	}
+	text := "*\n" +
+		"#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\n" +
+		mk("10.0.0.1", "1000") + "\n" + // 源顺序第 1，自报最小
+		mk("10.0.0.2", "692047") + "\n" + // 自报 676 MB/s（真机里那个荒谬值）
+		mk("10.0.0.3", "5000") + "\n"
+
+	nodes := ParseVPNGateCSV(text)
+	if len(nodes) != 3 {
+		t.Fatalf("解析出 %d 个节点，期望 3", len(nodes))
+	}
+	got := []string{nodes[0].IP, nodes[1].IP, nodes[2].IP}
+	want := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("顺序 = %v，期望保持 CSV 源顺序 %v"+
+				"（自报 Speed 不能决定首选的先后）", got, want)
+		}
+	}
+	// 自报值本身要原样保留：它仍是界面展示的参考，只是不再当排序键。
+	if nodes[1].SpeedBps != 692047 {
+		t.Fatalf("自报 Speed 被改动了：%d", nodes[1].SpeedBps)
+	}
+	// 解析完不该有实测延迟（探测还没跑），所以「未测」的语义不能被悄悄改成 0ms 实测。
+	for _, n := range nodes {
+		if n.LatencyMS != 0 {
+			t.Fatalf("%s 解析阶段就有实测延迟 %dms，不该发生", n.IP, n.LatencyMS)
 		}
 	}
 }
