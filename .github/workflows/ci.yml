@@ -60,6 +60,8 @@ jobs:
 
       - name: 安装 NDK
         run: |
+          set -o pipefail
+          exec > >(tee -a ci.log) 2>&1
           export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
@@ -74,12 +76,16 @@ jobs:
 
       - name: 安装 gomobile
         run: |
+          set -o pipefail
+          exec > >(tee -a ci.log) 2>&1
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: 自检单测（硬门禁）
         run: |
+          set -o pipefail
+          exec > >(tee -a ci.log) 2>&1
           set -o pipefail
           cd engine
           # 两个包：根包的 [selfcheck]/探测分类，warp 包的节点分类（家宽判定）。
@@ -91,6 +97,8 @@ jobs:
 
       - name: go vet（当前只记录，不拦截）
         run: |
+          set -o pipefail
+          exec > >(tee -a ci.log) 2>&1
           set -o pipefail
           cd engine && go vet ./... 2>&1 | tee ../vet.log || true
 
@@ -106,7 +114,7 @@ jobs:
           # 而退出原因只进了 Actions 界面 —— 又是「日志里看不见」这一类。
           # exec 重定向之后，脚本怎么死都会留下痕迹。
           set -o pipefail
-          exec > >(tee -a engine.log) 2>&1
+          exec > >(tee -a ci.log) 2>&1
           echo "[aar] 开始"
           echo "[aar] ANDROID_HOME=${ANDROID_HOME:-<空>}"
           echo "[aar] ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<空>}"
@@ -142,7 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          exec > >(tee -a apk.log) 2>&1
+          exec > >(tee -a ci.log) 2>&1
           set -eu
           ASSET=app/src/main/assets/psiphon/client.config
           mkdir -p "$(dirname "$ASSET")"
@@ -174,7 +182,9 @@ jobs:
             echo "workspace: $GITHUB_WORKSPACE"
             ls -l app/libs 2>&1 || echo "（app/libs 不存在）"
             ls -l app/libs/engine.aar 2>&1 || echo "（engine.aar 不存在）"
-          } | tee -a apk.log
+            echo "== ci.log so far =="
+            ls -l ci.log 2>&1 || echo "（ci.log 还没有：说明失败发生在第一个写日志的步骤之前）"
+          } | tee -a apk.log | tee -a ci.log
 
       # 优先取 engine job 的 artifact；**取不到就自己重建**（0.2.197）。
       #
@@ -193,6 +203,8 @@ jobs:
 
       - name: 准备 SDK 与镜像源
         run: |
+          set -o pipefail
+          exec > >(tee -a ci.log) 2>&1
           set -o pipefail
           bash .github/scripts/prepare-ci.sh 2>&1 | tee -a apk.log
 
@@ -274,7 +286,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           case "${JOB_STATUS:-failure}" in success) state=ok;; *) state=fail;; esac
-          bash .github/scripts/record.sh "$state" apk.log release.log engine.log
+          bash .github/scripts/record.sh "$state" ci.log apk.log release.log engine.log
 
   frontlive:
     needs: start
