@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,34 @@ func TestOpenvpnExitWarmupFailure(t *testing.T) {
 	}
 	if openvpnExitWarmupFailure(nil) {
 		t.Fatal("nil 错误不该触发降级")
+	}
+}
+
+// TestNoInProcessExitFallback 钉住 0.2.209 的决定：**不**在同一进程里重拨纯 WARP。
+//
+// 两份真机日志、六次触发，六次都是同一个错：
+//
+//	降级到纯 WARP 也没成功（没有可用端点：116 次尝试都没握手成功）
+//
+// 116 = 29 端点 × 4 端口，每次约 85ms（发送/配置阶段就失败，不是等超时），
+// 而当时前置心跳 2/2、4/4 通。0.2.208 已经排除过预扫描与退场时序：
+// `本轮从最快的 …` 行消失、预算确实压到了 20s，结果一模一样。
+//
+// 结论：在这个已经跑过一次出口的进程里，`warp.Dial` 的 fd 路径立不起来。
+// 这条路必须删掉 —— 它白烧约十秒，还把真正的错因埋在一句更响的错误后面。
+// 取而代之的是**给用户一条能走的路**（关掉出口重连＝App 建新 tun 的全新会话）。
+func TestNoInProcessExitFallback(t *testing.T) {
+	src, err := readFileForTest("warpbackend.go")
+	if err != nil {
+		t.Fatalf("读 warpbackend.go 失败: %v", err)
+	}
+	// 不许再出现「出口失败后再 dial 一次纯 WARP」的写法。
+	if strings.Contains(src, "plainWARPFallbackBudget") ||
+		strings.Contains(src, "pres.ExitFallback = \"warp\"") {
+		t.Fatal("进程内自动降级又回来了：两份日志六次全败，只会白烧十秒")
+	}
+	// 但必须保留可操作的出路。
+	if !strings.Contains(src, "到 设置 → 出口 选「无」再连一次") {
+		t.Fatal("出口起不来时没有告诉用户怎么办：这句是替代自动降级的唯一出路")
 	}
 }

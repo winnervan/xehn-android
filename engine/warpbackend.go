@@ -4922,55 +4922,24 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		report(fmt.Sprintf(
 			"住宅出口没能起来（%v）：WARP 前置本身是好的，先只用 WARP 连上 ——"+
 				"出口是 WARP 自己的地址，不是家宽节点", oerr))
-		// 前置协议必须重新拿回系统 tun：出口模式是把 fd 交给 mihomo 的，
-		// 纯 WARP 模式下 fd 归基础协议自己（见上面 backendTunFD 的说明）。
-		// 让旧内核先退干净（0.2.208）：subout.Stop() 是**异步**的 —— 它返回时
-		// mihomo 的 wireguard 设备可能还在收尾（这一点 0.2.201/0.2.202 已经从
-		// fd 抢号和日志串台上证实过）。这里紧接着就要用同一条链路重新握手，
-		// 撞上正在退场的设备只会得到一片握手失败。
-		time.Sleep(plainWARPFallbackSettleDelay)
-		warp.Apply(warp.Config{
-			IPv6:                 req.IPv6,
-			TunFD:                tunFD,
-			MTU:                  mtu,
-			MasqueCredsPath:      filepath.Join(b.workDir, "masque.json"),
-			MasqueOuterCredsPath: filepath.Join(b.workDir, "masque-outer.json"),
-			OuterCredsPath:       filepath.Join(b.workDir, "outer.json"),
-		})
-		// **降级路径不做端点速度预扫描**（minSpeedBps=0）。
+		// **不做进程内自动降级**（0.2.209）。
 		//
-		// scanUnderlaySpeeds 会临时把 tunFD 置 0，用**主账号真建几条 WARP 会话**去
-		// 量每个端点的速度，然后再建 fd 隧道。真机 0.2.207 的降级全部死在这里：
+		// 0.2.207 试过：出口失败后在本进程里重新 `warp.Dial` 建一条纯 WARP。
+		// 真机两份日志、六次触发，**六次全部**是同一个错：
 		//
-		//	数据面 = 系统 VPN（tun fd 173, MTU 1280）
-		//	候选端点 29 个 × 端口 [2408 500 1701 4500]（awg），预算 1m0s
-		//	本轮从最快的 8.6.112.195:2408（≈11833 KB/s）开始   ← 预扫描量到了 11.8 MB/s
 		//	降级到纯 WARP 也没成功（没有可用端点：116 次尝试都没握手成功）
 		//
-		// 预扫描能量到速度、紧接着的真握手却 116 次全败 —— 而 session.go 里那段
-		// 注释早就写着「同一个账号私钥同时存在两条活跃 WG 设备会互相竞争对端会话」。
-		// 降级时旧内核还在退场，会话叠会话，撞得更狠。
+		// 116 = 29 端点 × 4 端口，整池试完、每次约 85ms，也就是**发送/配置阶段就失败**，
+		// 不是等超时；而同一时刻前置心跳 2/2、4/4 都是通的。0.2.208 排除过预扫描
+		// （`scanUnderlaySpeeds` 会用主账号真建会话）和退场时序（加 2s 等待、预算压到
+		// 20s），日志里 `本轮从最快的 …` 已经消失、预算也确实是 20s，**结果一模一样**。
 		//
-		// 降级的目标是「**先随便连上一条**」，不是「挑最快的端点」——把扫描去掉，
-		// 只剩一条 fd 隧道，撞击面降到最低。
-		pres, perr := b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu,
-			plainWARPFallbackBudget, 0)
-		if perr != nil {
-			// 降级也失败：报**原始**错误（那才是用户真正的诉求没被满足的原因），
-			// 但把降级的尝试也写出来，免得排查时以为没试过。
-			report(fmt.Sprintf("降级到纯 WARP 也没成功（%v）", perr))
-			// **给一条能走的路**（0.2.208）。
-			//
-			// 真机 0.2.207：五次降级全失败，用户看到的是「连接失败」什么也没多 ——
-			// 而当时前置是好的（心跳 2/2、4/4 通），只要把出口关掉就能上网。
-			// 这句话就是把那一步告诉他，而不是让他自己猜。
-			return Result{}, fmt.Errorf(
-				"%w；WARP 前置本身是好的（心跳正常），只是住宅出口没起来："+
-					"到 设置 → 出口 选「无」再连一次就能只用 WARP 上网", oerr)
-		}
-		pres.ExitFallback = "warp"
-		report("已连上（纯 WARP）：这条连接**没有**家宽出口，别在上面做需要住宅 IP 的事")
-		return pres, nil
+		// 也就是说：在这个已经跑过一次出口的进程里，`warp.Dial` 这条 fd 路径就是立不起来。
+		// 与其继续赌，不如**别浪费这十秒**，直接把出路告诉用户 —— 关掉出口重新连一次
+		// 是 App 建新 tun、走全新会话的路径，那条路是好的（用户平时关出口连就是它）。
+		return Result{}, fmt.Errorf(
+			"%w；WARP 前置本身是好的（心跳正常），只是住宅出口没起来："+
+				"到 设置 → 出口 选「无」再连一次就能只用 WARP 上网", oerr)
 	}
 	// 普通 WARP（纯 WARP）—— 没有第二跳出口时就是这条路。
 	// 40 万字节/秒 = 400 KB/s 地板、60s 预算：与 0.2.206 之前完全一致。

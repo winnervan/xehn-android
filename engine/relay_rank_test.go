@@ -208,38 +208,3 @@ func TestFrontSpeedFloorRejectsSawtoothEndpoints(t *testing.T) {
 			"没有它，提高速度地板会让用户直接连不上")
 	}
 }
-
-// TestPlainWARPFallbackParams 钉住降级路径的两个参数（0.2.208）。
-//
-// 真机 0.2.207：降级触发 5 次、5 次全败，每次 `没有可用端点：116 次尝试都没握手
-// 成功`（116 = 29 端点 × 4 端口），而同一时刻前置心跳 2/2、4/4 通 —— 不是网络问题。
-// 预扫描 `本轮从最快的 8.6.112.195:2408（≈11833 KB/s）开始` 证明它自己建 WARP
-// 会话测速是通的，紧接着 fd 隧道握手却全败；而 session.go 早就写着「同一账号私钥
-// 同时存在两条活跃 WG 设备会互相竞争对端会话」。
-//
-// 所以降级这条路必须：① 给旧内核留退场时间；② 预算收紧，失败别把用户晾着；
-// ③ 不做端点速度预扫描（少一层会话撞击）。
-func TestPlainWARPFallbackParams(t *testing.T) {
-	if plainWARPFallbackSettleDelay < time.Second {
-		t.Fatalf("降级前只等 %s：subout.Stop() 是异步的，太短等于没等",
-			plainWARPFallbackSettleDelay)
-	}
-	if plainWARPFallbackSettleDelay > 5*time.Second {
-		t.Fatalf("降级前等 %s 太久：这是失败路径，用户已经在等了",
-			plainWARPFallbackSettleDelay)
-	}
-	if plainWARPFallbackBudget <= 0 || plainWARPFallbackBudget > 30*time.Second {
-		t.Fatalf("降级预算 %s 不合理：失败路径不该配 60s 满额", plainWARPFallbackBudget)
-	}
-	// 正常纯 WARP 路径的预算必须仍比降级宽 —— 别把正常连接的预算一起改小。
-	src, err := readFileForTest("warpbackend.go")
-	if err != nil {
-		t.Fatalf("读 warpbackend.go 失败: %v", err)
-	}
-	if !strings.Contains(src, "60*time.Second, 400_000)") {
-		t.Fatal("正常纯 WARP 路径的 (60s, 400KB/s) 参数不见了：降级参数不该影响正常连接")
-	}
-	if !strings.Contains(src, "plainWARPFallbackBudget, 0)") {
-		t.Fatal("降级路径没有关掉端点速度预扫描（minSpeedBps 应为 0）")
-	}
-}
