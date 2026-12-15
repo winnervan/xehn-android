@@ -108,11 +108,31 @@ const (
 	// nativeRelayRankMax 是参与排名的最多候选数（3 条都要量就太久了）。
 	nativeRelayRankMax = 3
 
-	// nativeRelayRankBudget 是给**单条**候选量速的时间上限。
+	// nativeRelayRankWarmup / Window / Budget 是给**单条**候选量速的三段参数。
 	//
-	// 只用来排序，不需要精确值：2.5s × 4 流已经能把「169 KB/s」和
-	// 「2600 KB/s」分开，而更长只会让连接更慢。
-	nativeRelayRankBudget = 2500 * time.Millisecond
+	// 只用来排序，不需要精确值；用比通用测速更短的预热与采样窗把代价压下来：
+	// 400ms 预热 + 1.2s 采样，稳态中位数照样能把「169 KB/s」和「2600 KB/s」分开。
+	//
+	// **budget 必须大于 warmup + window + 建连时间**（0.2.204）。
+	//
+	// 0.2.203 给的预算是 2.5s，而通用测速固定 800ms 预热 + 2s 采样 = 2.8s ——
+	// 预算比这两段还小，于是每条候选都在「预热刚结束、采样刚开始」时被 deadline
+	// 掐掉，理由写成「测速被取消」。真机 0.2.203 第 3 轮两条候选同一个死法：
+	//
+	//	候选 1/2 jp-219.104.134.176-26080 量不出速度（测速被取消），跳过
+	//	候选 2/2 jp-116.91.131.186-4528 量不出速度（测速被取消），跳过
+	//
+	// 不但没挑成，这两条**已经通过预热**的健康中继还被记进了失败记忆。
+	// 现在的余量：400ms + 1.2s + 建连（出口已预热，实测约 200ms）≈ 1.8s，
+	// 给到 4s。
+	//
+	// 为什么给 4s 而不是刚好 2s：**预算只在失败时才被耗尽**（成功时采样窗走完
+	// 就返回），所以放大上限不增加正常耗时，只把失败情形兜住 —— 而且 4s 连
+	// 「万一又换回 warp 通用默认（800ms 预热 + 2s 采样 + 建连）」也够用。
+	// 用例 TestRelayRankBudgetCoversProbeStages 同时钉住这两条下界。
+	nativeRelayRankWarmup = 400 * time.Millisecond
+	nativeRelayRankWindow = 1200 * time.Millisecond
+	nativeRelayRankBudget = 4000 * time.Millisecond
 
 	// nativeRelayRankStreams 是量速的并发流数（与出口测速一致）。
 	nativeRelayRankStreams = 4
@@ -708,11 +728,19 @@ func (b *warpBackend) rankWarmedRelays(
 				i+1, len(passed), w.node, err))
 			continue
 		}
-		bps, why := warp.MeasureViaLocalSocks(ctx, socksAddr, nativeRelayRankStreams, nativeRelayRankBudget)
+		bps, why := warp.MeasureViaLocalSocksTuned(ctx, socksAddr, nativeRelayRankStreams,
+			nativeRelayRankWarmup, nativeRelayRankWindow, nativeRelayRankBudget)
 		if bps <= 0 {
 			report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 量不出速度（%s），跳过",
 				i+1, len(passed), w.node, why))
-			b.markOpenVPNFailed(w.node)
+			// **「测速被取消」不许记失败记忆**（0.2.204）。
+			//
+			// 那个理由只可能来自我们自己给的预算/上下文，跟中继好不好没有任何关系。
+			// 0.2.203 就是把它当成「握手成功但不转发」，让两条已经通过预热的健康
+			// 中继进了 10 分钟失败名单 —— 下一轮排序把它们往后排，用户白等。
+			if !relayRankSelfCancelled(why) {
+				b.markOpenVPNFailed(w.node)
+			}
 			continue
 		}
 		report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 实测 ≈%d KB/s",
@@ -894,9 +922,27 @@ collect:
 		winner, rerr := b.rankWarmedRelays(ctx, apiPort, mixedPort, passed, report)
 		if rerr != nil {
 			lastErr = rerr
-			// 排名阶段全灭：继续走下面「并行预热全灭」的复核路径，别丢了这个机会。
-			passed = nil
-		} else {
+			// **排名失败不等于候选失败**（0.2.204）。
+			//
+			// 能进 passed 的都是真的预热通过过的候选；排名只是「谁更快」的取舍。
+			// 0.2.203 真机第 3 轮把它当成了全灭（两条都报「测速被取消」），直接
+			// 掉进下面的 mixed-port 复核分支，白绕一圈才连上：
+			//
+			//	候选 1/2 … 量不出速度（测速被取消），跳过
+			//	候选 2/2 … 量不出速度（测速被取消），跳过
+			//	并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）
+			//	mixed-port 复核通过：中继 jp-219.104.134.176-26080 其实在转发
+			//
+			// 这里退回「第一条 + 确认数据面」，绕不过去再让下游兜底。
+			if w, werr := b.rankWarmedRelays(ctx, apiPort, mixedPort, passed[:1], report); werr == nil {
+				report(fmt.Sprintf("OpenVPN 出口：排名没成，退回第一条通过的 %s（已确认在转发）", w.node))
+				winner, rerr = w, nil
+			} else {
+				lastErr = werr
+				passed = nil
+			}
+		}
+		if rerr == nil {
 			// **这里绝不能再 DELETE /connections（0.2.152）**。
 			//
 			// 0.2.149 及之前的顺序是「切组 → CloseAllConnections → 复核数据面」，
@@ -1249,4 +1295,14 @@ func (b *warpBackend) switchNativeEgressExit(apiPort int, exitName string) error
 		return fmt.Errorf("内核 API 未就绪")
 	}
 	return subout.SwitchGroup(apiPort, "订阅出口", exitName)
+}
+
+// relayRankSelfCancelled 报告「这次量速失败是引擎自己造成的」而不是中继的问题。
+//
+// warp 的量速函数在上下文结束时统一报「测速被取消」—— 那可能是调用方给的预算
+// 太短（0.2.203 的 bug：预算 2.5s < 800ms 预热 + 2s 采样），也可能是整次连接被
+// 取消。两种都不该写进中继的失败记忆：失败记忆会让这个节点在接下来 10 分钟里
+// 排到后面、只给短预热窗，等于把一条健康中继判了刑。
+func relayRankSelfCancelled(why string) bool {
+	return strings.Contains(why, "被取消")
 }

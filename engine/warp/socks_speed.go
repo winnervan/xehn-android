@@ -45,12 +45,44 @@ func SocksAddrUsable(addr string) (string, bool) {
 func MeasureViaLocalSocks(
 	ctx context.Context, socksAddr string, streams int, budget time.Duration,
 ) (int64, string) {
+	return MeasureViaLocalSocksTuned(ctx, socksAddr, streams,
+		speedProbeWarmup, speedProbeWindow, budget)
+}
+
+// MeasureViaLocalSocksTuned 是 MeasureViaLocalSocks 的可调版：预热段与采样窗都能指定。
+//
+// 存在的理由（0.2.204）：给「候选出口排名」用的量速必须**又快又便宜**
+// （每条候选两秒左右），而通用版固定 800ms 预热 + 2s 采样 —— 这两段加起来
+// 就已经 2.8s。0.2.203 正是踩了这个坑：排行给的预算 2.5s 比 2.8s 还小，
+// 于是每条候选都在「预热刚结束、采样刚开始」时被 deadline 掐掉，理由写成
+// 「测速被取消」。真机 0.2.203 第 3 轮原文（两条候选同一个死法）：
+//
+//	OpenVPN 出口：预热通过 2 条，按实测速度挑一条（每条量 2.5s，多花几秒）
+//	OpenVPN 出口：候选 1/2 jp-219.104.134.176-26080 量不出速度（测速被取消），跳过
+//	OpenVPN 出口：候选 2/2 jp-116.91.131.186-4528 量不出速度（测速被取消），跳过
+//	并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）
+//
+// 结果不但没挑成，还把两条**已经通过预热**的健康中继记进了失败记忆。
+//
+// budget 必须 > warmup + window + 建连时间，否则一定报「测速被取消」而不是
+// 「没有数据」—— 这两者含义完全不同，别让调用方误读。engine 侧的
+// rankWarmedRelays 参数由 TestRelayRankBudgetCoversProbeStages 钉住。
+func MeasureViaLocalSocksTuned(
+	ctx context.Context, socksAddr string, streams int,
+	warmup, window, budget time.Duration,
+) (int64, string) {
 	addr, ok := SocksAddrUsable(socksAddr)
 	if !ok {
 		return 0, "本地 SOCKS 地址不可用"
 	}
 	if budget <= 0 {
 		budget = 12 * time.Second
+	}
+	if warmup <= 0 {
+		warmup = speedProbeWarmup
+	}
+	if window <= 0 {
+		window = speedProbeWindow
 	}
 	dctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -59,5 +91,5 @@ func MeasureViaLocalSocks(
 		return dialViaSOCKS(d, addr, target, speedProbeConnectTO)
 	}
 	return speedProbeViaTO(dctx, open, probeSpeedHost, streams,
-		speedProbeWarmup, speedProbeWindow, speedProbeConnectTO)
+		warmup, window, speedProbeConnectTO)
 }

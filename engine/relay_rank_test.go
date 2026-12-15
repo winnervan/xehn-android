@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRelayRankSortAndMinGain 钉住 0.2.203 的「按实测速度挑一条」判据。
@@ -106,4 +107,64 @@ func TestRelayRankIsWiredIntoWinnerPath(t *testing.T) {
 func readFileForTest(name string) (string, error) {
 	b, err := os.ReadFile(name)
 	return string(b), err
+}
+
+// TestRelayRankBudgetCoversProbeStages 钉住 0.2.204 修的那个算术错误。
+//
+// 0.2.203 给的排行预算是 2.5s，而 warp 的量速函数固定 800ms 预热 + 2s 采样，
+// 两段加起来就 2.8s —— 预算比它们还小，于是每条候选都在「预热刚结束、采样刚
+// 开始」时被 deadline 掐掉。真机 0.2.203 第 3 轮原文（两条候选同一个死法）：
+//
+//	OpenVPN 出口：预热通过 2 条，按实测速度挑一条（每条量 2.5s，多花几秒）
+//	OpenVPN 出口：候选 1/2 jp-219.104.134.176-26080 量不出速度（测速被取消），跳过
+//	OpenVPN 出口：候选 2/2 jp-116.91.131.186-4528 量不出速度（测速被取消），跳过
+//	并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）
+//	mixed-port 复核通过：中继 jp-219.104.134.176-26080 其实在转发（delay 接口误判）
+//
+// 不但没挑成，两条健康中继还被记进失败记忆。这条用例保证预算永远大于
+// 「预热 + 采样 + 建连余量」，同一类错误不会再出现。
+func TestRelayRankBudgetCoversProbeStages(t *testing.T) {
+	// 建连余量：出口已经预热过，真机实测约 200ms；留 700ms。
+	const connectSlack = 700 * time.Millisecond
+	// ① 按本版用的调短参数算。
+	need := nativeRelayRankWarmup + nativeRelayRankWindow + connectSlack
+	// ② 再加一条更保守的下界：万一哪天又换回 warp 的通用默认
+	//    （800ms 预热 + 2s 采样），预算也必须够，否则同样的 bug 会重演。
+	if generic := 800*time.Millisecond + 2*time.Second + connectSlack; generic > need {
+		need = generic
+	}
+	if nativeRelayRankBudget <= need {
+		t.Fatalf("排行预算 %s 不够：预热 %s + 采样 %s + 建连余量 %s = %s，"+
+			"预算必须严格大于它，否则每条候选都会报「测速被取消」",
+			nativeRelayRankBudget, nativeRelayRankWarmup, nativeRelayRankWindow,
+			connectSlack, need)
+	}
+	if nativeRelayRankWarmup <= 0 || nativeRelayRankWindow <= 0 {
+		t.Fatalf("预热/采样窗必须为正：%s / %s", nativeRelayRankWarmup, nativeRelayRankWindow)
+	}
+}
+
+// TestRelayRankDoesNotBlameRelayForOwnCancel 钉住「引擎自己取消的量速不许记失败记忆」。
+//
+// 失败记忆会让节点在接下来 10 分钟排到后面、只给 8s 短预热窗 —— 把一条健康中继
+// 判刑。而「测速被取消」只可能来自我们给的预算或上下文，跟中继无关。
+func TestRelayRankDoesNotBlameRelayForOwnCancel(t *testing.T) {
+	for _, why := range []string{
+		"测速被取消",
+		"测速被取消（budget 用尽）",
+	} {
+		if !relayRankSelfCancelled(why) {
+			t.Fatalf("%q 应被认成「引擎自己取消」，不该记失败记忆", why)
+		}
+	}
+	// 真的没数据必须照旧记失败：这是「握手成功但不转发」，要记住（0.2.160）。
+	for _, why := range []string{
+		"没有收到数据（EOF）",
+		"首字节超时（等待 5s+2s）",
+		"所有测速流都没拿到数据",
+	} {
+		if relayRankSelfCancelled(why) {
+			t.Fatalf("%q 不该被认成自带取消：它说明这条中继确实没在转发", why)
+		}
+	}
 }
