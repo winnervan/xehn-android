@@ -3,6 +3,14 @@ name: ci
 on:
   push:
     branches: [main, xehn-android, 'ci/**']
+    # 纯文档/记录的提交不烧额度（0.2.211 补五）。
+    #
+    # 2026-12-16 起 Actions 对本仓库**完全不执行任何 workflow**（四个提交零 run，
+    # 独立 ref 的探针也零 run），最可能是私有仓库的免费分钟数用尽。
+    # 额度一旦回来，这条能省掉「只改一份 md」那一整轮。
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
     branches: [main, xehn-android]
   workflow_dispatch:
@@ -40,7 +48,9 @@ jobs:
   engine:
     needs: start
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # 历史上 engine 这一段跑完约 6–8 分钟（started 22:54 → engine-ok 23:02）。
+    # 60 分钟的 job 级上限等于「卡死时白烧一小时额度」，压到 30 分钟。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -160,6 +170,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     continue-on-error: true
+    # 默认不跑，按需开启（0.2.211 补五）。
+    #
+    # 它是实网复现台，本来就不是每轮都需要，却每轮固定吃掉最多 25 分钟额度 ——
+    # 在免费分钟数就是硬上限的情况下，这是最该省的 25 分钟。
+    #   手动跑：Actions 页面点 Run workflow（workflow_dispatch）
+    #   或提交信息里带 [frontlive]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[frontlive]')
     steps:
       - uses: actions/checkout@v4
 
@@ -187,7 +206,8 @@ jobs:
   apk:
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # 构建实测 20–35 分钟；45 分钟足够，同时把「卡死」的代价从 60 分钟压下来。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
