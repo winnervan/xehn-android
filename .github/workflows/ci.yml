@@ -136,7 +136,11 @@ jobs:
             fi
           } 2>&1 | tee -a engine.log
 
+      # 回写状态：这条路必须活得比「构建卡死」久，否则 ci-status 会撒谎。
+      # job 级超时（60 分钟）仍然存在，只作为最后一道保险 —— 正常情况下
+      # 上面那条 40 分钟的步骤级超时会先触发，让这一步有机会跑。
       - name: 回写日志
+        timeout-minutes: 10
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -256,7 +260,15 @@ jobs:
       - name: 准备 SDK 与镜像源
         run: bash .github/scripts/prepare-ci.sh
 
+      # **步骤级超时，不是只靠 job 级**（0.2.211）。
+      #
+      # GitHub 的 job 级 `timeout-minutes` 是**直接杀掉 job**：它连
+      # `if: always()` 的步骤都不会执行。于是 2026-12-16 这次超时之后，
+      # `ci-status` 永远停在 `engine-ok`、连 `apk.log` 都不存在 —— 从外部看
+      # 分不出「还在跑」和「已经死了」，我只能盯了 50 分钟才发现。
+      # 步骤级超时是普通失败：后续 `if: always()` 会照常回写状态。
       - name: 构建 APK
+        timeout-minutes: 40
         run: |
           set -o pipefail
           chmod +x gradlew
