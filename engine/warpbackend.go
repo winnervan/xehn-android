@@ -101,6 +101,22 @@ type warpBackend struct {
 	// ovpnFailed 记录最近失败过的节点（id → 失败时间）。Kotlin 侧给的候选顺序是稳定的，
 	// 靠这里把它们跳过去，下一轮才会落到「同国同类的下一个」。
 	ovpnFailed map[string]time.Time
+	// ovpnMarkedRound 是「本轮预热刚刚被写进失败记忆」的节点（0.2.213）。
+	//
+	// 只为一件事存在：**前置抖动轮写进去的账必须能撤回来**。那一轮的失败已经被
+	// 上层判成「不是节点的结论」（`中继全灭但前置一直在抖…换端点重来而不是换节点`），
+	// 记忆里却留着它们 —— 于是下一轮同一批中继只拿得到 11s 短窗，判定与记账自相矛盾。
+	//
+	// 真机 0.2.212（2026-12-16 22:5x）US 轮原文：
+	//
+	//	[tunnel] 中继 us-73.16.124.95-1960 未能起来（出口在 20s 内…: Timeout）
+	//	[tunnel] 中继 us-69.203.217.107-1489 未能起来（出口在 20s 内…: Timeout）
+	//	[tunnel] 中继全灭但前置一直在抖（最大心跳 850 ms ≥ 500 ms）：这轮不是节点的结论
+	//	…换端点重来…
+	//	[tunnel] 中继 us-73.16.124.95-1960 未能起来（出口在 11s 内…: Timeout）  ← 只剩短窗
+	//
+	// 所以：做抖动判定时把这一轮的记账整批撤销，让它们下次照旧拿满窗。
+	ovpnMarkedRound []string
 	// ovpnSilent 记「TCP 连上但 0 次重传都没回硬复位」的节点（id → 连续轮数 + 时间）。
 	//
 	// 与 ovpnFailed 分开的理由：那张表是「连接时跳过」的 10 分钟黑名单，
@@ -852,6 +868,39 @@ func (b *warpBackend) clearOpenVPNFailure(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.ovpnFailed, id)
+}
+
+// beginWarmupRound 清掉「本轮预热记账」的追踪（每轮预热开头调一次，0.2.213）。
+func (b *warpBackend) beginWarmupRound() {
+	b.mu.Lock()
+	b.ovpnMarkedRound = nil
+	b.mu.Unlock()
+}
+
+// noteWarmupMarked 记下「这个节点是本轮刚写进失败记忆的」（0.2.213）。
+//
+// 与 markOpenVPNFailed 分开调，而不是并进那个函数：撤账只该撤**本轮**的，
+// 上一轮（前置健康时）真金白银的满窗失败必须留着 —— 那才是有效证据。
+func (b *warpBackend) noteWarmupMarked(id string) {
+	b.mu.Lock()
+	b.ovpnMarkedRound = append(b.ovpnMarkedRound, id)
+	b.mu.Unlock()
+}
+
+// undoWarmupRoundMarks 撤销本轮预热的失败记账，返回被撤销的节点 ID（0.2.213）。
+//
+// 调用点只有一个：前置抖动那支判据（`fw.laggy()`）。那支已经对外说了
+// 「这轮不是节点的结论，换端点重来」，记忆里就不许再留它们 —— 否则「换端点
+// 重来」的第二轮拿到的还是 11s 短窗，等于判定说一套、记账做另一套。
+func (b *warpBackend) undoWarmupRoundMarks() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ids := b.ovpnMarkedRound
+	b.ovpnMarkedRound = nil
+	for _, id := range ids {
+		delete(b.ovpnFailed, id)
+	}
+	return ids
 }
 
 func (b *warpBackend) recentFailedOpenVPNIDs() map[string]bool {

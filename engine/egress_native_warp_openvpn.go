@@ -37,6 +37,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/xhwarp/android-engine/subout"
@@ -547,6 +548,19 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			report(fmt.Sprintf(
 				"中继全灭但前置一直在抖（最大心跳 %d ms ≥ %d ms）：这轮不是节点的结论，"+
 					"换端点重来而不是换节点", fw.maxLatencyMs(), frontLaggyMs))
+			// **说了「不是节点的结论」，记账就必须一起收回**（0.2.213）。
+			//
+			// 真机 0.2.212 US 轮：这一支判完「换端点重来」之后，两个中继还留在
+			// 失败记忆里 → 换端点后的第二轮只拿到 11s 短窗，两秒之内又全灭，
+			// 整轮 87.8s 收场。判据和记账各说一套，用户买到的是双倍的等待。
+			//
+			// 只撤**本轮**的（beginWarmupRound/noteWarmupMarked 负责圈定范围）：
+			// 上一轮前置健康时的满窗失败是有效证据，不许一起抹掉。
+			if ids := b.undoWarmupRoundMarks(); len(ids) > 0 {
+				report(fmt.Sprintf(
+					"前置抖动轮：撤销本轮 %d 个中继的失败记忆（%s）—— 它们下次照旧拿满窗",
+					len(ids), strings.Join(ids, "、")))
+			}
 			kerr = fmt.Errorf("%w：前置抖动导致中继预热窗不够（%v）", errWarpBaseNoDataPlane, kerr)
 		}
 		// 只有「前置不转发 / 前置抖动导致假死」这两种才值得换端点重来；其它失败

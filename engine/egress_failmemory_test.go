@@ -337,3 +337,90 @@ func TestCandidateGapLetsFailureMemoryRotate(t *testing.T) {
 		t.Fatalf("两次点击应覆盖 %d 个不同中继，实际 %d：%v", 2*slots, len(seen), seen)
 	}
 }
+
+// TestLaggyFrontUndoesWarmupMarks 守 0.2.213：**说了「不是节点的结论」，记账就得一起收回**。
+//
+// 真机 0.2.212（2026-12-16 22:5x）US 轮，同一轮里两句话自相矛盾：
+//
+//	中继 us-73.16.124.95-1960 未能起来（出口在 20s 内没能开始转发: Timeout）
+//	中继 us-69.203.217.107-1489 未能起来（出口在 20s 内没能开始转发: Timeout）
+//	中继全灭但前置一直在抖（最大心跳 850 ms ≥ 500 ms）：这轮不是节点的结论，换端点重来
+//	…换端点重来…
+//	中继 us-73.16.124.95-1960 未能起来（出口在 **11s** 内没能开始转发: Timeout）  ← 只剩短窗
+//
+// 判定说「不算节点的账」，可两个中继已经被写进失败记忆，换端点后的第二轮只拿到
+// 11s 短窗，两秒之内又全灭，整轮 87.8s 收场 —— 用户买的是双倍等待。
+func TestLaggyFrontUndoesWarmupMarks(t *testing.T) {
+	ids := []string{"us-73.16.124.95-1960", "us-69.203.217.107-1489"}
+	b := &warpBackend{}
+	b.beginWarmupRound()
+	for _, id := range ids {
+		b.markOpenVPNFailed(id)
+		b.noteWarmupMarked(id)
+	}
+
+	// 抖动判定之前：它们确实在记忆里（这就是矛盾的现场）。
+	for _, id := range ids {
+		if !b.openVPNRecentlyFailed(id) {
+			t.Fatalf("%s 应该已在失败记忆里（否则这条用例没测到矛盾）", id)
+		}
+	}
+
+	undone := b.undoWarmupRoundMarks()
+	if len(undone) != len(ids) {
+		t.Fatalf("撤销数应为 %d，实际 %v", len(ids), undone)
+	}
+	for _, id := range ids {
+		if b.openVPNRecentlyFailed(id) {
+			t.Fatalf("%s 撤销后仍在失败记忆里：下一轮还是只会拿到短窗", id)
+		}
+	}
+	// 顺序也必须复原：垫后是按记忆算的，记忆撤了就不该再垫。
+	got := b.freshOpenVPNIDs([]string{ids[0], "us-fresh"}, func(string) {})
+	if got[0] != ids[0] {
+		t.Fatalf("撤销后不该再垫后，实际 %v", got)
+	}
+	// 再撤一次必须无事可做（不许把别人的账也带下去）。
+	if again := b.undoWarmupRoundMarks(); len(again) != 0 {
+		t.Fatalf("重复撤销应为空，实际 %v", again)
+	}
+}
+
+// TestUndoWarmupMarksOnlyTouchesThisRound 守「撤账只撤本轮的」。
+//
+// 上一轮（前置健康时）满窗失败是**有效证据**，抖动轮不许连它一起抹掉 ——
+// 否则「换端点重来」会变成「把真正死掉的节点也洗白」。
+func TestUndoWarmupMarksOnlyTouchesThisRound(t *testing.T) {
+	b := &warpBackend{}
+	b.markOpenVPNFailed("us-old-dead") // 上一轮满窗失败，前置当时是健康的
+
+	b.beginWarmupRound() // 新一轮预热开始
+	b.markOpenVPNFailed("us-new-failed")
+	b.noteWarmupMarked("us-new-failed")
+
+	undone := b.undoWarmupRoundMarks()
+	if len(undone) != 1 || undone[0] != "us-new-failed" {
+		t.Fatalf("只该撤本轮那一个，实际 %v", undone)
+	}
+	if !b.openVPNRecentlyFailed("us-old-dead") {
+		t.Fatal("上一轮的账被一起抹掉了：有效证据不许撤")
+	}
+}
+
+// TestLaggyBranchUndoesMarksIsWired 是这条修复的**结构性合同**。
+//
+// 上面两条用例守的是「撤销函数本身对不对」，但把 `undoWarmupRoundMarks()` 从
+// 抖动那一支删掉，它们不会变红 —— 而真机的矛盾会原样回来（0.2.212 就是这样
+// 一路活到 87.8s 的）。所以这里钉住接线本身。
+func TestLaggyBranchUndoesMarksIsWired(t *testing.T) {
+	src := readEngineFile(t, "egress_native_warp_openvpn.go")
+	i := strings.Index(src, "中继全灭但前置一直在抖（最大心跳 %d ms ≥ %d ms）")
+	if i < 0 {
+		t.Fatal("找不到抖动判定的日志行：判据被改名或删掉了")
+	}
+	tail := src[i : i+min(len(src)-i, 2000)]
+	if !strings.Contains(tail, "undoWarmupRoundMarks") {
+		t.Error("抖动那一支没有撤销本轮失败记忆：判定说「不是节点的结论」，记账却留着，" +
+			"换端点重来只会拿到 11s 短窗（真机 0.2.212 US 轮 87.8s 的成因）")
+	}
+}

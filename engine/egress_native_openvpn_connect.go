@@ -885,6 +885,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	if cands == nil || len(cands.NodeIDs) == 0 {
 		return fmt.Errorf("没有可用的 OpenVPN 节点")
 	}
+	// 本轮预热的记账追踪从这里开始（0.2.213）：只有本轮写进去的才允许被抖动轮撤销。
+	b.beginWarmupRound()
 	// **并行预热**（0.2.137）。
 	//
 	// 真机 2026-12-11 07:5x：三个候选串行预热，前两个各 32s 超时、第三个 4s 成功
@@ -977,6 +979,7 @@ collect:
 				// 满窗 —— 循环断开了。
 				if openvpnWarmupWorthMarking(r.window) {
 					b.markOpenVPNFailed(r.node)
+					b.noteWarmupMarked(r.node)
 				} else {
 					report(fmt.Sprintf(
 						"OpenVPN 出口：%s 只在 %s 的短窗里超时（不是满窗），不记失败记忆"+
