@@ -1,0 +1,710 @@
+### frontlive.log
+=== RUN   TestLiveFrontFlap
+    front_flap_live_test.go:244: [live] 已注册前置专用账号（内核前端的 wireguard 用它，避免同一把私钥两条会话互踢）
+    front_flap_live_test.go:244: [live] 前置专用账号就绪=true
+time="2026-12-16T00:25:20.143276541Z" level=info msg="Start initial configuration in progress"
+time="2026-12-16T00:25:20.143490878Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:25:20.143499110Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-16T00:25:20.143619597Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:25:20.143702740Z" level=info msg="Sniffer is closed"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+time="2026-12-16T00:25:20.143826012Z" level=info msg="RESTful API listening at: 127.0.0.1:40617"
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:40617
+time="2026-12-16T00:25:20.144113456Z" level=info msg="Start initial compatible provider default"
+time="2026-12-16T00:25:20.144153545Z" level=warning msg="[CacheFile] can't open cache file: open /home/runner/.config/mihomo/cache.db: no such file or directory"
+    front_flap_live_test.go:175: [内核] [mihomo] [CacheFile] can't open cache file: open /home/runner/.config/mihomo/cache.db: no such file or directory
+time="2026-12-16T00:25:20.148583683Z" level=debug msg="[WG](warp-base) UAPI: Updating private key"
+time="2026-12-16T00:25:20.148669800Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_count"
+time="2026-12-16T00:25:20.148693175Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_min_size"
+time="2026-12-16T00:25:20.148701046Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_max_size"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating private key
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_count
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_min_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - started
+time="2026-12-16T00:25:20.148744561Z" level=debug msg="[WG](warp-base) UAPI: Updating i1"
+time="2026-12-16T00:25:20.148757965Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - started"
+time="2026-12-16T00:25:20.148773308Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - started"
+time="2026-12-16T00:25:20.148802581Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - started"
+time="2026-12-16T00:25:20.148814028Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - started"
+time="2026-12-16T00:25:20.148828960Z" level=debug msg="[WG](warp-base) Routine: event worker - started"
+time="2026-12-16T00:25:20.148675053Z" level=debug msg="[WG](warp-base) Routine: TUN reader - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_max_size
+time="2026-12-16T00:25:20.148910756Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Created"
+time="2026-12-16T00:25:20.148919058Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint"
+time="2026-12-16T00:25:20.148927170Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:25:20.148934260Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:25:20.148941812Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval"
+time="2026-12-16T00:25:20.148949233Z" level=debug msg="[WG](warp-base) UAPI: Using default init type"
+time="2026-12-16T00:25:20.148954891Z" level=debug msg="[WG](warp-base) UAPI: Using default response type"
+time="2026-12-16T00:25:20.148959968Z" level=debug msg="[WG](warp-base) UAPI: Using default underload type"
+time="2026-12-16T00:25:20.148966007Z" level=debug msg="[WG](warp-base) UAPI: Using default transport type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating i1
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Created
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default init type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default response type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default underload type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default transport type
+time="2026-12-16T00:25:20.149087857Z" level=debug msg="[WG](warp-base) Interface up requested"
+time="2026-12-16T00:25:20.149111302Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - started"
+time="2026-12-16T00:25:20.148685939Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface up requested
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UDP bind has been updated
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - started
+time="2026-12-16T00:25:20.148687862Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - started"
+time="2026-12-16T00:25:20.149230162Z" level=debug msg="[WG](warp-base) UDP bind has been updated"
+time="2026-12-16T00:25:20.149242961Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Starting"
+time="2026-12-16T00:25:20.149259355Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Starting
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:25:20.149276085Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started
+time="2026-12-16T00:25:20.149285123Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started
+time="2026-12-16T00:25:20.149293175Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+time="2026-12-16T00:25:20.149518517Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+time="2026-12-16T00:25:20.149702939Z" level=debug msg="[WG](warp-base) Interface state was Down, requested Up, now Up"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface state was Down, requested Up, now Up
+time="2026-12-16T00:25:20.565656724Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+time="2026-12-16T00:25:21.155853381Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:258: [warmup] +1s 通：1029 ms
+time="2026-12-16T00:25:25.155483046Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:258: [warmup] +5s 通：27 ms
+time="2026-12-16T00:25:30.154760781Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:258: [warmup] +10s 通：32 ms
+time="2026-12-16T00:25:30.181026226Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:259: 端点探测 8.6.112.88:2408：variant=warmup           probes=3 ok=3 first_fail=-1s flaps=0 handshakes=1
+    front_flap_live_test.go:244: [live] 选定端点：8.6.112.88:2408
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+time="2026-12-16T00:25:30.181632710Z" level=info msg="Start initial configuration in progress"
+time="2026-12-16T00:25:30.182192796Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:25:30.182205045Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-16T00:25:30.182316649Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:25:30.182426982Z" level=info msg="Sniffer is closed"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+time="2026-12-16T00:25:30.182758220Z" level=info msg="RESTful API listening at: 127.0.0.1:37303"
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+    front_flap_live_test.go:175: [内核] [mihomo] External controller serve error: http: Server closed
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:37303
+time="2026-12-16T00:25:30.183397473Z" level=info msg="Start initial compatible provider default"
+time="2026-12-16T00:25:30.183406727Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-16T00:25:30.188043255Z" level=debug msg="[WG](warp-base) UAPI: Updating private key"
+time="2026-12-16T00:25:30.188123794Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_count"
+time="2026-12-16T00:25:30.188129442Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_min_size"
+time="2026-12-16T00:25:30.188133898Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_max_size"
+time="2026-12-16T00:25:30.188158700Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - started"
+time="2026-12-16T00:25:30.188176852Z" level=debug msg="[WG](warp-base) UAPI: Updating i1"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating private key
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_count
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_min_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_max_size
+time="2026-12-16T00:25:30.188237596Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - started"
+time="2026-12-16T00:25:30.188251427Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - started"
+time="2026-12-16T00:25:30.188264296Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - started"
+time="2026-12-16T00:25:30.188275012Z" level=debug msg="[WG](warp-base) Routine: TUN reader - started"
+time="2026-12-16T00:25:30.188321836Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Created"
+time="2026-12-16T00:25:30.188329227Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint"
+time="2026-12-16T00:25:30.188337819Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:25:30.188345190Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:25:30.188353392Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval"
+time="2026-12-16T00:25:30.188361304Z" level=debug msg="[WG](warp-base) UAPI: Using default init type"
+time="2026-12-16T00:25:30.188367383Z" level=debug msg="[WG](warp-base) UAPI: Using default response type"
+time="2026-12-16T00:25:30.188372580Z" level=debug msg="[WG](warp-base) UAPI: Using default underload type"
+time="2026-12-16T00:25:30.188378319Z" level=debug msg="[WG](warp-base) UAPI: Using default transport type"
+time="2026-12-16T00:25:30.188415043Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - started"
+time="2026-12-16T00:25:30.188460100Z" level=debug msg="[WG](warp-base) Routine: event worker - started"
+time="2026-12-16T00:25:30.188474190Z" level=debug msg="[WG](warp-base) Interface up requested"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating i1
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Created
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default init type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default response type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default underload type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default transport type
+time="2026-12-16T00:25:30.188573907Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface up requested
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UDP bind has been updated
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - started
+time="2026-12-16T00:25:30.188677580Z" level=debug msg="[WG](warp-base) UDP bind has been updated"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Starting
+time="2026-12-16T00:25:30.188683724Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - started"
+time="2026-12-16T00:25:30.188684961Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Starting"
+time="2026-12-16T00:25:30.188796220Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+time="2026-12-16T00:25:30.188803972Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+time="2026-12-16T00:25:30.188842669Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started"
+time="2026-12-16T00:25:30.188865663Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started
+time="2026-12-16T00:25:30.189189941Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+time="2026-12-16T00:25:30.189365209Z" level=debug msg="[WG](warp-base) Interface state was Down, requested Up, now Up"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface state was Down, requested Up, now Up
+time="2026-12-16T00:25:30.226593848Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+time="2026-12-16T00:25:31.195130722Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +1s 通：1033 ms
+time="2026-12-16T00:25:35.194934391Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +5s 通：32 ms
+time="2026-12-16T00:25:40.188359299Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:25:40.195085311Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +10s 通：37 ms
+time="2026-12-16T00:25:45.195479086Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +15s 通：35 ms
+time="2026-12-16T00:25:45.245998614Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds"
+time="2026-12-16T00:25:45.246079378Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+time="2026-12-16T00:25:45.246297469Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+time="2026-12-16T00:25:45.253868643Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+time="2026-12-16T00:25:45.253947058Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:25:50.196622190Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +20s 通：32 ms
+time="2026-12-16T00:25:55.194558050Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +25s 通：28 ms
+time="2026-12-16T00:25:55.254305066Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:00.195294598Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +30s 通：29 ms
+time="2026-12-16T00:26:05.195324955Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +35s 通：32 ms
+time="2026-12-16T00:26:05.254671213Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:10.194537195Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +40s 通：32 ms
+time="2026-12-16T00:26:15.194991069Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10] +45s 通：32 ms
+time="2026-12-16T00:26:15.221775862Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:283: 结果：variant=awg-1280-ka10    probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2
+time="2026-12-16T00:26:15.222148091Z" level=info msg="Start initial configuration in progress"
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+time="2026-12-16T00:26:15.222330990Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:26:15.222338311Z" level=info msg="Geosite Matcher implementation: succinct"
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+time="2026-12-16T00:26:15.222461393Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:26:15.222563273Z" level=info msg="Sniffer is closed"
+time="2026-12-16T00:26:15.222602651Z" level=info msg="Start initial compatible provider default"
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+time="2026-12-16T00:26:15.223155676Z" level=info msg="RESTful API listening at: 127.0.0.1:42385"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+    front_flap_live_test.go:175: [内核] [mihomo] External controller serve error: http: Server closed
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:42385
+time="2026-12-16T00:26:15.223946081Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-16T00:26:15.225856878Z" level=debug msg="Closing outdated proxy [warp-base]"
+time="2026-12-16T00:26:15.225937337Z" level=debug msg="[WG](warp-base) Device closing"
+time="2026-12-16T00:26:15.225969124Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] Closing outdated proxy [warp-base]
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closing
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - stopped
+time="2026-12-16T00:26:15.226005928Z" level=debug msg="[WG](warp-base) Routine: event worker - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - stopped
+time="2026-12-16T00:26:15.226035772Z" level=debug msg="[WG](warp-base) Routine: TUN reader - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - stopped
+time="2026-12-16T00:26:15.226070213Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Stopping"
+time="2026-12-16T00:26:15.226079366Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped"
+time="2026-12-16T00:26:15.226093808Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Stopping
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped
+time="2026-12-16T00:26:15.226124052Z" level=debug msg="[WG](warp-base) Device closed"
+time="2026-12-16T00:26:15.226131804Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - stopped"
+time="2026-12-16T00:26:15.226143952Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closed
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - stopped
+time="2026-12-16T00:26:15.226172424Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - stopped
+time="2026-12-16T00:26:15.226188668Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - stopped"
+time="2026-12-16T00:26:15.226201937Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - stopped"
+time="2026-12-16T00:26:15.226213644Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - stopped
+time="2026-12-16T00:26:15.226800059Z" level=debug msg="[WG](warp-base) UAPI: Updating private key"
+time="2026-12-16T00:26:15.226881890Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_count"
+time="2026-12-16T00:26:15.226888359Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_min_size"
+time="2026-12-16T00:26:15.226894138Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_max_size"
+time="2026-12-16T00:26:15.226930031Z" level=debug msg="[WG](warp-base) UAPI: Updating i1"
+time="2026-12-16T00:26:15.227049717Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Created"
+time="2026-12-16T00:26:15.227055255Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint"
+time="2026-12-16T00:26:15.227060553Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:26:15.227065410Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:26:15.227070888Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval"
+time="2026-12-16T00:26:15.227075195Z" level=debug msg="[WG](warp-base) UAPI: Using default init type"
+time="2026-12-16T00:26:15.227078880Z" level=debug msg="[WG](warp-base) UAPI: Using default response type"
+time="2026-12-16T00:26:15.227082776Z" level=debug msg="[WG](warp-base) UAPI: Using default underload type"
+time="2026-12-16T00:26:15.227086591Z" level=debug msg="[WG](warp-base) UAPI: Using default transport type"
+time="2026-12-16T00:26:15.227127562Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - started"
+time="2026-12-16T00:26:15.227137456Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - started"
+time="2026-12-16T00:26:15.227147812Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - started"
+time="2026-12-16T00:26:15.227170385Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - started"
+time="2026-12-16T00:26:15.227177205Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - started"
+time="2026-12-16T00:26:15.227183414Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - started"
+time="2026-12-16T00:26:15.227190294Z" level=debug msg="[WG](warp-base) Routine: TUN reader - started"
+time="2026-12-16T00:26:15.227364081Z" level=debug msg="[WG](warp-base) Routine: event worker - started"
+time="2026-12-16T00:26:15.227374796Z" level=debug msg="[WG](warp-base) Interface up requested"
+time="2026-12-16T00:26:15.227381306Z" level=debug msg="[WG](warp-base) UDP bind has been updated"
+time="2026-12-16T00:26:15.227386123Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Starting"
+time="2026-12-16T00:26:15.227391190Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+time="2026-12-16T00:26:15.227395887Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+time="2026-12-16T00:26:15.227558727Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating private key
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_count
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_min_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_max_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating i1
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Created
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default init type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default response type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default underload type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default transport type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface up requested
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UDP bind has been updated
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Starting
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started
+time="2026-12-16T00:26:15.228008340Z" level=debug msg="[WG](warp-base) Interface state was Down, requested Up, now Up"
+time="2026-12-16T00:26:15.227587024Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface state was Down, requested Up, now Up
+time="2026-12-16T00:26:15.227588426Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - started"
+time="2026-12-16T00:26:15.227589408Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started"
+time="2026-12-16T00:26:15.260534236Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+time="2026-12-16T00:26:16.234776152Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +1s 通：1029 ms
+time="2026-12-16T00:26:20.233325842Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +5s 通：27 ms
+time="2026-12-16T00:26:25.230384321Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:25.233287930Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +10s 通：30 ms
+time="2026-12-16T00:26:30.233817298Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +15s 通：27 ms
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds
+time="2026-12-16T00:26:30.415513215Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds"
+time="2026-12-16T00:26:30.415621230Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+time="2026-12-16T00:26:30.415816478Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+time="2026-12-16T00:26:30.424062468Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+time="2026-12-16T00:26:30.424104419Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:35.233442891Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +20s 通：25 ms
+time="2026-12-16T00:26:40.234993730Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +25s 通：37 ms
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:40.424225659Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+time="2026-12-16T00:26:45.232976914Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +30s 通：25 ms
+time="2026-12-16T00:26:50.234291447Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +35s 通：27 ms
+time="2026-12-16T00:26:50.425077609Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:26:55.233028185Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +40s 通：28 ms
+time="2026-12-16T00:27:00.233486894Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-ka10-复跑] +45s 通：29 ms
+time="2026-12-16T00:27:00.256878104Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:283: 结果：variant=awg-1280-ka10-复跑 probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+time="2026-12-16T00:27:00.257171807Z" level=info msg="Start initial configuration in progress"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+time="2026-12-16T00:27:00.257480342Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:27:00.257512910Z" level=info msg="Geosite Matcher implementation: succinct"
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+time="2026-12-16T00:27:00.257679085Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:27:00.257806663Z" level=info msg="Sniffer is closed"
+time="2026-12-16T00:27:00.257828500Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-16T00:27:00.257817023Z" level=info msg="RESTful API listening at: 127.0.0.1:35947"
+time="2026-12-16T00:27:00.257865900Z" level=info msg="Start initial compatible provider default"
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+    front_flap_live_test.go:175: [内核] [mihomo] External controller serve error: http: Server closed
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:35947
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+time="2026-12-16T00:27:00.260449015Z" level=debug msg="Closing outdated proxy [warp-base]"
+time="2026-12-16T00:27:00.260489314Z" level=debug msg="[WG](warp-base) Device closing"
+time="2026-12-16T00:27:00.260515913Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] Closing outdated proxy [warp-base]
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closing
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - stopped
+time="2026-12-16T00:27:00.260558676Z" level=debug msg="[WG](warp-base) Routine: event worker - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - stopped
+time="2026-12-16T00:27:00.260585816Z" level=debug msg="[WG](warp-base) Routine: TUN reader - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - stopped
+time="2026-12-16T00:27:00.260617223Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Stopping"
+time="2026-12-16T00:27:00.260631113Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped"
+time="2026-12-16T00:27:00.260649060Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Stopping
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped
+time="2026-12-16T00:27:00.260680816Z" level=debug msg="[WG](warp-base) Device closed"
+time="2026-12-16T00:27:00.260689259Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - stopped"
+time="2026-12-16T00:27:00.260702689Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closed
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - stopped
+time="2026-12-16T00:27:00.260735888Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - stopped
+time="2026-12-16T00:27:00.260751901Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - stopped"
+time="2026-12-16T00:27:00.260766453Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - stopped"
+time="2026-12-16T00:27:00.260778010Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - stopped
+    front_flap_live_test.go:281: [awg-1240-ka10] +0s 失败：An error occurred in the delay test
+    front_flap_live_test.go:281: [awg-1240-ka10] +5s 失败：An error occurred in the delay test
+time="2026-12-16T00:27:10.264095351Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [awg-1240-ka10] +10s 失败：An error occurred in the delay test
+    front_flap_live_test.go:281: [awg-1240-ka10] +15s 失败：An error occurred in the delay test
+time="2026-12-16T00:27:15.542058057Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds"
+time="2026-12-16T00:27:15.542120489Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+time="2026-12-16T00:27:15.542326643Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Special junks sent"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Special junks sent
+time="2026-12-16T00:27:15.549837583Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+time="2026-12-16T00:27:15.549879215Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [awg-1240-ka10] +20s 失败：An error occurred in the delay test
+    front_flap_live_test.go:281: [awg-1240-ka10] +25s 失败：An error occurred in the delay test
+time="2026-12-16T00:27:25.550779101Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [awg-1240-ka10] +30s 失败：An error occurred in the delay test
+    front_flap_live_test.go:281: [awg-1240-ka10] +35s 失败：An error occurred in the delay test
+time="2026-12-16T00:27:35.551002901Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [awg-1240-ka10] +40s 失败：An error occurred in the delay test
+    front_flap_live_test.go:281: [awg-1240-ka10] +45s 失败：An error occurred in the delay test
+time="2026-12-16T00:27:45.265705036Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:283: 结果：variant=awg-1240-ka10    probes=10 ok=0 first_fail=0s flaps=1 handshakes=1
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+time="2026-12-16T00:27:45.265987723Z" level=info msg="Start initial configuration in progress"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+time="2026-12-16T00:27:45.266177122Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:27:45.266191143Z" level=info msg="Geosite Matcher implementation: succinct"
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+time="2026-12-16T00:27:45.266293594Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:27:45.266363768Z" level=info msg="Sniffer is closed"
+time="2026-12-16T00:27:45.266388514Z" level=info msg="Start initial compatible provider default"
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+time="2026-12-16T00:27:45.266800662Z" level=info msg="RESTful API listening at: 127.0.0.1:45459"
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+    front_flap_live_test.go:175: [内核] [mihomo] External controller serve error: http: Server closed
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:45459
+time="2026-12-16T00:27:45.267202325Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-16T00:27:45.269677998Z" level=debug msg="Closing outdated proxy [warp-base]"
+time="2026-12-16T00:27:45.269736243Z" level=debug msg="[WG](warp-base) Device closing"
+time="2026-12-16T00:27:45.269777124Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] Closing outdated proxy [warp-base]
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closing
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - stopped
+time="2026-12-16T00:27:45.269853637Z" level=debug msg="[WG](warp-base) Routine: event worker - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - stopped
+time="2026-12-16T00:27:45.269909299Z" level=debug msg="[WG](warp-base) Routine: TUN reader - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - stopped
+time="2026-12-16T00:27:45.269972432Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Stopping"
+time="2026-12-16T00:27:45.270001264Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped"
+time="2026-12-16T00:27:45.270029917Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Stopping
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - stopped
+time="2026-12-16T00:27:45.270104306Z" level=debug msg="[WG](warp-base) Device closed"
+time="2026-12-16T00:27:45.270130806Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - stopped"
+time="2026-12-16T00:27:45.270158917Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Device closed
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - stopped
+time="2026-12-16T00:27:45.270246366Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - stopped
+time="2026-12-16T00:27:45.270264493Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - stopped"
+time="2026-12-16T00:27:45.270280376Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - stopped"
+time="2026-12-16T00:27:45.270293325Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - stopped"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - stopped
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - stopped
+time="2026-12-16T00:27:45.270754295Z" level=debug msg="[WG](warp-base) UAPI: Updating private key"
+time="2026-12-16T00:27:45.270830378Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_count"
+time="2026-12-16T00:27:45.270836617Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_min_size"
+time="2026-12-16T00:27:45.270842245Z" level=debug msg="[WG](warp-base) UAPI: Updating junk_packet_max_size"
+time="2026-12-16T00:27:45.270979197Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Created"
+time="2026-12-16T00:27:45.270986488Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint"
+time="2026-12-16T00:27:45.270994139Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:27:45.271001460Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:27:45.271038024Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval"
+time="2026-12-16T00:27:45.271044954Z" level=debug msg="[WG](warp-base) UAPI: Using default init type"
+time="2026-12-16T00:27:45.271049771Z" level=debug msg="[WG](warp-base) UAPI: Using default response type"
+time="2026-12-16T00:27:45.271055149Z" level=debug msg="[WG](warp-base) UAPI: Using default underload type"
+time="2026-12-16T00:27:45.271060227Z" level=debug msg="[WG](warp-base) UAPI: Using default transport type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating private key
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_count
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_min_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating junk_packet_max_size
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Created
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default init type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default response type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default underload type
+time="2026-12-16T00:27:45.271191080Z" level=debug msg="[WG](warp-base) Routine: event worker - started"
+time="2026-12-16T00:27:45.271203118Z" level=debug msg="[WG](warp-base) Interface up requested"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Using default transport type
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - started
+time="2026-12-16T00:27:45.271251599Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - started"
+time="2026-12-16T00:27:45.271263507Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - started"
+time="2026-12-16T00:27:45.271271889Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - started"
+time="2026-12-16T00:27:45.271281243Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - started"
+time="2026-12-16T00:27:45.271293000Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - started"
+time="2026-12-16T00:27:45.271302374Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - started"
+time="2026-12-16T00:27:45.271312219Z" level=debug msg="[WG](warp-base) Routine: TUN reader - started"
+time="2026-12-16T00:27:45.272567130Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface up requested
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UDP bind has been updated
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - started
+time="2026-12-16T00:27:45.272701628Z" level=debug msg="[WG](warp-base) UDP bind has been updated"
+time="2026-12-16T00:27:45.272710391Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Starting"
+time="2026-12-16T00:27:45.272773735Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started"
+time="2026-12-16T00:27:45.272790780Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Starting
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started
+time="2026-12-16T00:27:45.272821014Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+time="2026-12-16T00:27:45.272827344Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+time="2026-12-16T00:27:45.273180204Z" level=debug msg="[WG](warp-base) Interface state was Down, requested Up, now Up"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface state was Down, requested Up, now Up
+time="2026-12-16T00:27:45.441810250Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+time="2026-12-16T00:27:45.447805895Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +0s 通：200 ms
+time="2026-12-16T00:27:50.276822534Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +5s 通：30 ms
+time="2026-12-16T00:27:55.276980816Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +10s 通：27 ms
+time="2026-12-16T00:28:00.277038211Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +15s 通：26 ms
+time="2026-12-16T00:28:05.276827663Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +20s 通：31 ms
+time="2026-12-16T00:28:10.277957282Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +25s 通：30 ms
+time="2026-12-16T00:28:15.277263852Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +30s 通：27 ms
+time="2026-12-16T00:28:20.277363376Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +35s 通：27 ms
+time="2026-12-16T00:28:25.277285990Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +40s 通：28 ms
+time="2026-12-16T00:28:30.276866261Z" level=debug msg="[WG](warp-base) awg: transport packet lined up with another msg type"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) awg: transport packet lined up with another msg type
+    front_flap_live_test.go:281: [awg-1280-无i1] +45s 通：27 ms
+time="2026-12-16T00:28:30.298294001Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:283: 结果：variant=awg-1280-无i1     probes=10 ok=10 first_fail=-1s flaps=0 handshakes=1
+time="2026-12-16T00:28:30.298595716Z" level=info msg="Start initial configuration in progress"
+time="2026-12-16T00:28:30.298761962Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-16T00:28:30.298852856Z" level=info msg="Geosite Matcher implementation: succinct"
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial configuration in progress
+    front_flap_live_test.go:175: [内核] [mihomo] Geodata Loader mode: memconservative
+    front_flap_live_test.go:175: [内核] [mihomo] Geosite Matcher implementation: succinct
+    front_flap_live_test.go:175: [内核] [mihomo] Initial configuration complete, total time: 0ms
+time="2026-12-16T00:28:30.298989958Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-16T00:28:30.299087016Z" level=info msg="Sniffer is closed"
+time="2026-12-16T00:28:30.299127546Z" level=info msg="Start initial compatible provider default"
+    front_flap_live_test.go:175: [内核] [mihomo] Sniffer is closed
+    front_flap_live_test.go:175: [内核] [mihomo] External controller serve error: http: Server closed
+    front_flap_live_test.go:175: [内核] [mihomo] Start initial compatible provider default
+    front_flap_live_test.go:175: [内核] [mihomo] RESTful API listening at: 127.0.0.1:45489
+time="2026-12-16T00:28:30.299178826Z" level=info msg="RESTful API listening at: 127.0.0.1:45489"
+time="2026-12-16T00:28:30.299188100Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-16T00:28:30.301389632Z" level=debug msg="Closing outdated proxy [warp-base]"
+    front_flap_live_test.go:175: [内核] [mihomo] Closing outdated proxy [warp-base]
+time="2026-12-16T00:28:30.302254333Z" level=debug msg="[WG](warp-base) UAPI: Updating private key"
+time="2026-12-16T00:28:30.302488909Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Created"
+time="2026-12-16T00:28:30.302602767Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint"
+time="2026-12-16T00:28:30.302616627Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:28:30.302624539Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip"
+time="2026-12-16T00:28:30.302632801Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UAPI: Updating private key
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Created
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: decryption worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 1 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: encryption worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: TUN reader - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: handshake worker 2 - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: event worker - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating endpoint
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Adding allowedip
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - UAPI: Updating persistent keepalive interval
+time="2026-12-16T00:28:30.302516850Z" level=debug msg="[WG](warp-base) Routine: encryption worker 1 - started"
+time="2026-12-16T00:28:30.302529609Z" level=debug msg="[WG](warp-base) Routine: decryption worker 2 - started"
+time="2026-12-16T00:28:30.302533494Z" level=debug msg="[WG](warp-base) Routine: decryption worker 1 - started"
+time="2026-12-16T00:28:30.302536409Z" level=debug msg="[WG](warp-base) Routine: handshake worker 1 - started"
+time="2026-12-16T00:28:30.302560014Z" level=debug msg="[WG](warp-base) Routine: encryption worker 2 - started"
+time="2026-12-16T00:28:30.302563509Z" level=debug msg="[WG](warp-base) Routine: TUN reader - started"
+time="2026-12-16T00:28:30.302566864Z" level=debug msg="[WG](warp-base) Routine: handshake worker 2 - started"
+time="2026-12-16T00:28:30.302570028Z" level=debug msg="[WG](warp-base) Routine: event worker - started"
+time="2026-12-16T00:28:30.303035209Z" level=debug msg="[WG](warp-base) Interface up requested"
+time="2026-12-16T00:28:30.303049130Z" level=debug msg="[WG](warp-base) Routine: receive incoming receive - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface up requested
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) UDP bind has been updated
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Routine: receive incoming receive - started
+time="2026-12-16T00:28:30.303185611Z" level=debug msg="[WG](warp-base) UDP bind has been updated"
+time="2026-12-16T00:28:30.303193443Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Starting"
+time="2026-12-16T00:28:30.303263736Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started"
+time="2026-12-16T00:28:30.303285218Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Starting
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential receiver - started
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Routine: sequential sender - started
+time="2026-12-16T00:28:30.303317606Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+time="2026-12-16T00:28:30.303324466Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+time="2026-12-16T00:28:30.303597759Z" level=debug msg="[WG](warp-base) Interface state was Down, requested Up, now Up"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) Interface state was Down, requested Up, now Up
+time="2026-12-16T00:28:30.364138224Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+    front_flap_live_test.go:281: [wg-1280-ka10] +0s 通：91 ms
+    front_flap_live_test.go:281: [wg-1280-ka10] +5s 通：31 ms
+time="2026-12-16T00:28:40.305485397Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [wg-1280-ka10] +10s 通：27 ms
+    front_flap_live_test.go:281: [wg-1280-ka10] +15s 通：28 ms
+time="2026-12-16T00:28:45.497275138Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds"
+time="2026-12-16T00:28:45.497339923Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Retrying handshake because we stopped hearing back after 15 seconds
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending handshake initiation
+time="2026-12-16T00:28:45.505351437Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Received handshake response"
+time="2026-12-16T00:28:45.505394911Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Received handshake response
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [wg-1280-ka10] +20s 通：27 ms
+    front_flap_live_test.go:281: [wg-1280-ka10] +25s 通：26 ms
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+time="2026-12-16T00:28:55.505859136Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:281: [wg-1280-ka10] +30s 通：25 ms
+    front_flap_live_test.go:281: [wg-1280-ka10] +35s 通：26 ms
+time="2026-12-16T00:29:05.506489744Z" level=debug msg="[WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet"
+    front_flap_live_test.go:175: [内核] [mihomo] [WG](warp-base) peer(bmXO…fgyo) - Sending keepalive packet
+    front_flap_live_test.go:281: [wg-1280-ka10] +40s 通：26 ms
+    front_flap_live_test.go:281: [wg-1280-ka10] +45s 通：26 ms
+time="2026-12-16T00:29:15.329594845Z" level=warning msg="Mihomo shutting down"
+    front_flap_live_test.go:283: 结果：variant=wg-1280-ka10     probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2
+    front_flap_live_test.go:287: awg-1280-ka10          通 10/10 首败 -1s 重握手 1 握手回应 2 
+    front_flap_live_test.go:287: awg-1280-ka10-复跑       通 10/10 首败 -1s 重握手 1 握手回应 2 
+    front_flap_live_test.go:287: awg-1240-ka10          通 0/10 首败 0s 重握手 1 握手回应 1 
+    front_flap_live_test.go:287: awg-1280-无i1           通 10/10 首败 -1s 重握手 0 握手回应 1 
+    front_flap_live_test.go:287: wg-1280-ka10           通 10/10 首败 -1s 重握手 1 握手回应 2 
+    front_flap_live_test.go:290: FRONT-LIVE endpoint=8.6.112.88:2408 variant=awg-1280-ka10    probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2 | variant=awg-1280-ka10-复跑 probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2 | variant=awg-1240-ka10    probes=10 ok=0 first_fail=0s flaps=1 handshakes=1 | variant=awg-1280-无i1     probes=10 ok=10 first_fail=-1s flaps=0 handshakes=1 | variant=wg-1280-ka10     probes=10 ok=10 first_fail=-1s flaps=1 handshakes=2
+    front_flap_live_test.go:175: [内核] [mihomo] Mihomo shutting down
+--- PASS: TestLiveFrontFlap (238.46s)
+PASS
+ok  	github.com/xhwarp/android-engine/subout	238.471s
+
