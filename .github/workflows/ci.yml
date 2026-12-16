@@ -39,8 +39,18 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # **记录状态失败绝不能挡住构建**（0.2.211）。
+      #
+      # 2026-12-16 的事故链：仓库 Settings → Actions → General → Workflow
+      # permissions 被设成 "Read repository contents and packages permissions"
+      # （只读），于是 GITHUB_TOKEN 推不动 ci-status → `set -eu` 让这一步失败 →
+      # `start` 失败 → `needs: start` 的 engine/frontlive/apk **一个都不跑**。
+      # 外面看到的就是「run 4 秒红叉、ci-status 一个字都没有」，完全看不出根因。
+      #
+      # 记录只是可观测性，观测手段挂了不该让被测的东西也停摆。
       - name: 标记开始
         if: github.event_name != 'pull_request'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/record.sh started
@@ -147,6 +157,7 @@ jobs:
           } 2>&1 | tee -a engine.log
 
       - name: 回写日志
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -197,6 +208,7 @@ jobs:
           go test -run TestLiveFrontFlap -count=1 -v -timeout 15m ./subout 2>&1 | tee ../frontlive.log
 
       - name: 回写日志（不参与状态）
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -276,7 +288,12 @@ jobs:
       - name: 准备 SDK 与镜像源
         run: bash .github/scripts/prepare-ci.sh
 
+      # **步骤级超时**：GitHub 的 job 级 timeout-minutes 是直接杀 job，
+      # 连 `if: always()` 的回写步骤都不会执行（2026-12-16 实际发生过：apk job
+      # 跑满 60 分钟被杀，ci-status 永远停在 engine-ok、连 apk.log 都没有）。
+      # 步骤级超时是普通失败，后面的回写才有机会跑。
       - name: 构建 APK
+        timeout-minutes: 38
         run: |
           set -o pipefail
           chmod +x gradlew
@@ -360,6 +377,7 @@ jobs:
           PYEOF
 
       - name: 回写日志
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
