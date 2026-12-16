@@ -351,7 +351,11 @@ jobs:
           assert any(n.endswith(".apk") for n in names), "Release 里没有 APK 资产"
           PYEOF
 
+      # 这一步必须活得比「构建卡死」久，否则 ci-status 会撒谎：
+      # job 级 timeout-minutes 是**直接杀 job**，连 if: always() 都不会执行，
+      # 于是超时之后状态永远停在上一态的中间值（2026-12-16 实际发生过）。
       - name: 回写日志
+        timeout-minutes: 10
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
