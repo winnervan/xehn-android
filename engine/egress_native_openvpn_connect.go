@@ -411,9 +411,29 @@ func orderCandidatesByProto(list []egressCandidate, wantTCP bool) []egressCandid
 //	候选数 ≥ 2 → 20s（并行，谁先到用谁；慢的还有机会）
 //	候选数 = 1 → 12s（不存在「先到」，等满 20s 只是把失败轮拖长）
 func nativeWarmupWindowFor(candidates int) time.Duration {
-	if candidates <= 1 {
-		return nativeOpenVPNWarmupWindowSolo
-	}
+	// **单候选不再给短窗**（0.2.211）。
+	//
+	// 0.2.183 把单候选的窗口压到 12s（`nativeOpenVPNWarmupWindowSolo`），理由是
+	// 「只有一个候选时不存在『谁先到』，等满 20s 只等于把失败轮拖长」。那个理由
+	// 只在「这个候选反正要失败」时成立 —— 它忽略了另一半：**单候选一旦超时，
+	// 整轮就是彻底失败**，没有第二个候选能接。
+	//
+	// 而 0.2.160 定 20s 的依据正是「成功轮次从开始连接到『中继预热通过』最慢
+	// **15.7s**」。12s 的窗口比这个观测值还短，等于结构上就允许丢掉一条本该
+	// 成功的节点。
+	//
+	// 真机 2026-12-16 08:0x（0.2.210）就是这样死的：
+	//
+	//	[tunnel] WARP 模式：OpenVPN 出口候选 1 个（首选 kr-183.101.245.95-44110 + 0 个备选中继）
+	//	[tunnel] 中继 kr-183.101.245.95-44110 未能起来（出口在 12s 内没能开始转发: Timeout）
+	//	[engine] 连接失败: 试了 1 个 OpenVPN 中继都没能开始转发
+	//
+	// 该轮前置上游 5525 KB/s、心跳正常，纯粹是窗口不够。
+	//
+	// 代价：单候选的失败轮从 12s 变 20s（多等 8s）。但「多等 8 秒」和「整轮失败、
+	// 用户再点一次」相比是便宜的 —— 而且这个窗口只对**唯一**的候选生效，
+	// 多候选的并行预热行为一点没变。
+	_ = candidates
 	return nativeOpenVPNWarmupWindow
 }
 
