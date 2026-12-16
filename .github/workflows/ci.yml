@@ -15,6 +15,9 @@ on:
     branches: [main, xehn-android]
   workflow_dispatch:
 
+# 2026-12-16：仓库已转为公开 + Workflow permissions 改为 Read and write。
+# 此前的 run 全部「3 秒结束、0 个 step、runner_name 为空」——任务根本没被分配到
+# runner，是私有仓库免费分钟数用尽的签名；公开仓库的标准 runner 免费无上限。
 # 同一分支的新推送直接取消旧跑，不排队等 40 分钟。
 concurrency:
   group: ci-${{ github.ref }}
