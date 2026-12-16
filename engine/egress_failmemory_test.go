@@ -3,6 +3,8 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -252,4 +254,86 @@ func readEngineFile(t *testing.T, name string) string {
 		t.Fatalf("读 %s 失败：%v", name, err)
 	}
 	return string(b)
+}
+
+// TestCandidateGapLetsFailureMemoryRotate 守 0.2.212 的「候选轮换」。
+//
+// 真机 0.2.211（2026-12-16 19:4x，整份 vpn.log）三次点击全灭、共 189.8s：
+//
+//	本次第 1/3 个 … US家宽01（76.121.66.199:1212）   出口组 = 76.121.66.199 / 169-1194 / 174-1194
+//	本次第 2/3 个 … US机房04（89.187.173.169:1194）  出口组 = 同一批（只换了「首选」标签）
+//	本次第 3/3 个 … US机房05（89.187.173.174:1194）  出口组 = 同一批
+//
+// 三个中继都在 10 分钟失败记忆里 → 每轮 11s 短窗 ×3 + 17s mixed-port 复核，必然全灭；
+// 而同一批 6 个同国备选里，20 分钟前刚跑通过的 64.201.104.213-1448 一次都没再被试过。
+//
+// 根因是**候选数 = 出口组名额**：App 只交 3 个，引擎一轮也只渲染 3 个，
+// freshOpenVPNIDs 的「失败过的垫到最后」于是永远排不动（3 = 3，排了等于没排）。
+//
+// 这一版把 App 的候选提到 OPENVPN_GROUP_CAP=8（并跳过本次已试过的），
+// 这条用例同时守两侧：App 侧常量必须大于名额数，引擎侧必须在同一份候选上
+// 逐轮换出新中继。
+func TestCandidateGapLetsFailureMemoryRotate(t *testing.T) {
+	slots := 1 + nativeEgressAltCount // 一轮真正渲染/尝试的出口组名额
+
+	// ① App 侧：候选数必须大于名额数，否则失败记忆重排没有余地（3=3 就是本 bug）。
+	//    读的是 Kotlin 源码 —— 跨语言，读不到就跳过（engine 单包 checkout 的场合）。
+	if kt, err := os.ReadFile(filepath.Join("..", "app", "src", "main", "java",
+		"com", "xiaohe", "vpn", "WarpVpnService.kt")); err == nil {
+		src := string(kt)
+		m := regexp.MustCompile(`OPENVPN_GROUP_CAP\s*=\s*(\d+)`).FindStringSubmatch(src)
+		if m == nil {
+			t.Fatalf("WarpVpnService.kt 里找不到 OPENVPN_GROUP_CAP，" +
+				"候选又会退回「3 个名额配 3 个候选」")
+		}
+		capN, _ := strconv.Atoi(m[1])
+		if capN <= slots {
+			t.Fatalf("App 交给引擎的候选数 %d 必须大于出口组名额 %d，"+
+				"否则 freshOpenVPNIDs 的垫后逻辑永远排不动（0.2.211 真机 189.8s 全灭的根因）",
+				capN, slots)
+		}
+		if !strings.Contains(src, "if (n.id in tried) continue") {
+			t.Error("组候选时没跳过本次已试过的节点：第 2、3 次点击只会重放同一批")
+		}
+	}
+
+	// ② 引擎侧：同一份 7 个同国候选，逐轮把「这一轮渲染进去的」记成失败，
+	//    第 2 轮必须换出全新的一批（真机那批的 ID 原样照抄）。
+	b := &warpBackend{}
+	b.mu.Lock()
+	b.ovpnFailed = map[string]time.Time{}
+	b.mu.Unlock()
+	ids := []string{
+		"us-76.121.66.199-1212",
+		"us-89.187.173.169-1194",
+		"us-89.187.173.174-1194",
+		"us-64.201.104.213-1448",
+		"us-89.187.173.169-80",
+		"us-89.187.173.174-80",
+		"us-104.28.230.248-1838",
+	}
+	seen := map[string]bool{}
+	for round := 0; round < 2; round++ {
+		got := b.freshOpenVPNIDs(ids, func(string) {})
+		if len(got) < slots {
+			t.Fatalf("候选不该被删：回 %d 个，少于名额 %d", len(got), slots)
+		}
+		for _, id := range got[:slots] {
+			if b.openVPNRecentlyFailed(id) {
+				t.Fatalf("第 %d 轮又渲染到了失败记忆里的 %s：整组 %v", round+1, id, got)
+			}
+			if seen[id] {
+				t.Fatalf("第 %d 轮和上一轮重复了 %s：整组 %v", round+1, id, got)
+			}
+			seen[id] = true
+		}
+		b.mu.Lock()
+		for _, id := range got[:slots] {
+			b.ovpnFailed[id] = time.Now()
+		}
+		b.mu.Unlock()
+	}
+	if len(seen) != 2*slots {
+		t.Fatalf("两次点击应覆盖 %d 个不同中继，实际 %d：%v", 2*slots, len(seen), seen)
+	}
 }

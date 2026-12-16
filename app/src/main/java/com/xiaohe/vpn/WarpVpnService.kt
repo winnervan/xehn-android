@@ -229,6 +229,24 @@ class WarpVpnService : VpnService() {
         private const val OPENVPN_MAX_TRIES = 3
 
         /**
+         * 一次交给引擎多少个**同国**候选（0.2.212）。
+         *
+         * 引擎只把前 `1 + nativeEgressAltCount`（=3）个渲染成出口组，但它在渲染
+         * **之前**会按失败记忆重排（`freshOpenVPNIDs`：10 分钟内失败过的垫到最后）。
+         * 这条重排只有在「候选数 > 名额数」时才有意义 —— 原来是 3 = 3，重排等于没排。
+         *
+         * 真机 0.2.211（本轮日志）的代价写得很清楚：固定 US家宽01 加同国 6 个备选，
+         * 三次点击的出口组**完全是同一批 3 个中继**（76.121.66.199-1212、
+         * 89.187.173.169-1194、89.187.173.174-1194），它们都在失败记忆里 →
+         * 每轮 11s×3 短窗 + 17s mixed-port 复核 = 45s/70s 全灭，189.8s 一无所获；
+         * 而同一批里 20 分钟前刚跑通过的 64.201.104.213-1448 一次都没再被试过。
+         *
+         * 给满 8 个之后：引擎每轮渲染的 3 个名额都是**没失败过的**，三次点击最多
+         * 覆盖 7 个不同中继，而不是同一批重放。
+         */
+        private const val OPENVPN_GROUP_CAP = 8
+
+        /**
          * 出口测速要下载的字节数 —— 与电脑版 `openvpnSpeedProbeBytes` 一致（512 KiB）。
          *
          * 电脑版的注释写得很清楚：通用验证那档 128 KiB 会被 TCP 慢启动主导，
@@ -1280,7 +1298,7 @@ class WarpVpnService : VpnService() {
                     "自报 ${if (first.speedBps > 0) "${first.speedBps / 1024} KB/s" else "未知"}，" +
                     "实测 ${first.measuredText}）"
             )
-            // 给引擎**同国的前 3 个**候选，而不是只给 1 个（0.2.99）。
+            // 给引擎**同国的一批**候选，而不是只给 1 个（0.2.99 → 0.2.212 扩到 8 个）。
             //
             // 老路径「一次只给 1 个」是因为它每换一个节点就要重新 establish 一次
             // 系统 VPN，真机上第 3~5 次之后进程直接消失（见上面 tried 的注释）。
@@ -1291,12 +1309,17 @@ class WarpVpnService : VpnService() {
             // 它握手超时后整次连接直接失败 —— 用户看到的就是「延迟排名第一的
             // 节点连不上」。同国候选有 3 个的话，引擎会自己换。
             //
+            // 0.2.212 扩到 [OPENVPN_GROUP_CAP]：3 个名额 + 3 个候选 = 引擎的失败
+            // 记忆重排永远排不动（见该常量的注释）。同时**跳过本次已试过的节点**
+            // （tried），否则第 2、3 次点击只是把同一组换了个「首选」标签。
+            //
             // 只取同国：用户的地区选择不能被静默越过（跨国会换掉出口国家）。
             val group = buildList {
                 add(first)
                 for (n in ranked) {
-                    if (size >= 3) break
+                    if (size >= OPENVPN_GROUP_CAP) break
                     if (n.id == first.id) continue
+                    if (n.id in tried) continue
                     // 统一按 ISO 国家码（cc）匹配同国备选，避免 RiseupVPN 等源把城市/区域名
                     // 填进 country 导致整组备选被误过滤掉。
                     val same = if (first.cc.isNotBlank()) {
