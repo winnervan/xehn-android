@@ -3,6 +3,25 @@ name: ci
 on:
   push:
     branches: [main, xehn-android, 'ci/**']
+    # **只改文档/说明的提交不再触发整条流水线**（0.2.211）。
+    #
+    # 现状：一次推送 = engine（Go 全量测试 + gomobile bind）+ frontlive（实网 4 分钟）
+    # + apk（Gradle 全量构建），实际占用约 30–40 个作业分钟。而很多提交只动了
+    # `docs/release-*.md` 或会话笔记 —— 那些内容不需要重新编译一个 APK。
+    #
+    # 用白名单而不是 paths-ignore：新增的「无关目录」默认不烧钱，比默认烧钱、
+    # 再逐个排除更省心。
+    paths:
+      - 'engine/**'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/**'
+      - '.github/scripts/**'
   pull_request:
     branches: [main, xehn-android]
   workflow_dispatch:
@@ -31,11 +50,21 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # **记录状态失败绝不能挡住构建**（0.2.211）。
+      #
+      # 2026-12-16 的事故：`record.sh` 要往 ci-status 推一次提交，一旦推不动
+      # （典型原因：仓库 Settings → Actions → General → Workflow permissions
+      # 被设成 read-only，workflow 里声明的 contents: write 会被压低），`set -eu`
+      # 就让这一步失败 → `start` 失败 → `needs: start` 的 engine/apk **一个都不跑**。
+      # 表现出来就是「run 5 秒红叉、ci-status 一个字都没有」，从外面完全看不出根因。
+      #
+      # 记录只是可观测性，观测手段挂了不该让被测的东西也停摆。
       - name: 标记开始
         if: github.event_name != 'pull_request'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .github/scripts/record.sh started
+        run: bash .github/scripts/record.sh started || echo "::warning::写 ci-status 失败（构建继续）"
 
   engine:
     needs: start
@@ -141,6 +170,7 @@ jobs:
       # 上面那条 40 分钟的步骤级超时会先触发，让这一步有机会跑。
       - name: 回写日志
         timeout-minutes: 10
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -182,6 +212,7 @@ jobs:
           go test -run TestLiveFrontFlap -count=1 -v -timeout 15m ./subout 2>&1 | tee ../frontlive.log
 
       - name: 回写日志（不参与状态）
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -194,6 +225,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # **先写一条「已进入 apk 阶段」的状态**（0.2.211）。
+      #
+      # 2026-12-16 那次事故里，apk job 被 job 级超时直接杀掉，而「回写状态」是它的
+      # 最后一步 —— 结果 `ci-status` 永远停在 `engine-ok`：从外部看，「还在构建」
+      # 和「早就死了」完全一样，我盯了五十多分钟才发现。有了这条标记，状态序列
+      # 会变成 started → engine-ok → apk-run → ok/fail；停在 `apk-run` 超过 40 分钟
+      # 就是明确的「卡在 apk 里」，而不是一片沉默。
+      - name: 标记进入 apk 阶段
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/record.sh apk-run
 
       - uses: actions/setup-java@v4
         with:
@@ -356,6 +400,7 @@ jobs:
       # 于是超时之后状态永远停在上一态的中间值（2026-12-16 实际发生过）。
       - name: 回写日志
         timeout-minutes: 10
+        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
