@@ -26,6 +26,7 @@ package engine
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -40,6 +41,9 @@ import (
 // 只认 `ping-restart timeout`：`sent ping packet after 20s idle` 是正常保活，
 // `handshake complete` 是正常握手，`Closing outdated proxy` 是重载，都不是故障。
 var openvpnDeadRe = regexp.MustCompile(`\[OpenVPN\]\((openvpn-exit(?:~\d+)?)\)\s+ping-restart timeout`)
+
+// openvpnExitNameRe 取出任意一行里的出口名（握手 / 保活 / 死亡行都适用，0.2.214）。
+var openvpnExitNameRe = regexp.MustCompile(`\[OpenVPN\]\((openvpn-exit(?:~\d+)?)\)`)
 
 // openvpnDeadExitName 报告这一行是否代表「这条出口已经死了」，并取出出口名。
 // 纯函数，便于用例钉住。
@@ -114,6 +118,24 @@ type openvpnWatch struct {
 	// （0.2.180 真机两轮各烧一次，见 verifyNativeOpenVPNEgress 的注释）。
 	handshakeSeen bool
 
+	// hsCount 记每条出口在**本轮**里完成过几次握手（0.2.214）。
+	//
+	// 与 handshakeSeen 的区别是「一次」和「反复」：同一秒里同一个 peer-id 只握一次
+	// 是正常建立；而**一个窗口内同一出口握着握着又重握、peer-id 一直换**，说明这条
+	// 中继自己挂不住 —— 那不是「delay 接口测不出」，复核救不回来，只会再接 17 秒。
+	//
+	// 真机 2026-12-17 07:0x（0.2.213 那份日志）失败轮原文，同一轮两分钟内：
+	//
+	//	[OpenVPN](openvpn-exit~2) handshake complete: … peer-id=163 …
+	//	[OpenVPN](openvpn-exit~1) handshake complete: … peer-id=133 …
+	//	[OpenVPN](openvpn-exit~2) handshake complete: … peer-id=165 …
+	//	[OpenVPN](openvpn-exit~1) handshake complete: … peer-id=24 …
+	//	[OpenVPN](openvpn-exit~1) sent ping packet after 11s idle
+	//	[tunnel] 并行预热全灭：改用 mixed-port 串行复核一次 …
+	//	[tunnel] OpenVPN 出口握手中…（17s，第 3 次）        ← 17 秒，再得出同一个结论
+	//	[diag]   连接结束（成功=false） … 耗时=67.7s
+	hsCount map[string]int
+
 	// authFailed 记「凭据被拒」的行数（0.2.188）。只做诊断，不记失败记忆。
 	authFailed int
 }
@@ -131,7 +153,43 @@ func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatc
 		byName:   make(map[string]string, 3),
 		dead:     make(map[string]bool, 3),
 		reported: make(map[string]bool, 3),
+		hsCount:  make(map[string]int, 3),
 	}
+}
+
+// repeatHandshake 报告「本轮有没有哪条出口反复重握手」（0.2.214）。
+//
+// 判据：同一条出口在本轮完成过 ≥2 次 `handshake complete`。一条稳定建立、
+// 之后只发 keepalive 的隧道永远只有 1 次；握上又掉、掉完再握才会到 2。
+func (w *openvpnWatch) repeatHandshake() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, n := range w.hsCount {
+		if n >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// repeatHandshakeExits 返回反复重握手的出口名（只用于日志，按名排序保证可复现）。
+func (w *openvpnWatch) repeatHandshakeExits() []string {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for name, n := range w.hsCount {
+		if n >= 2 {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // setSwitch 装上「出口死了就切走」的能力（0.2.165）。
@@ -212,8 +270,20 @@ func (w *openvpnWatch) observe(line string) {
 	}
 	// 先记「握手过 / 在保活」这个证据（0.2.181），再做死亡判定。
 	if openvpnHandshakeLine(line) {
+		name := ""
+		if m := openvpnExitNameRe.FindStringSubmatch(line); m != nil {
+			name = m[1]
+		}
 		w.mu.Lock()
 		w.handshakeSeen = true
+		// 只数 `handshake complete`：`sent ping packet` 是同一条隧道的保活，
+		// 数进去会把「一直很稳」也数成「反复重建」（0.2.214）。
+		if name != "" && strings.Contains(line, "handshake complete") {
+			if w.hsCount == nil {
+				w.hsCount = make(map[string]int, 3)
+			}
+			w.hsCount[name]++
+		}
 		w.mu.Unlock()
 		return
 	}

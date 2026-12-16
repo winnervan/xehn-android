@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -19,25 +20,33 @@ import (
 // 那一整轮里**一条 `handshake complete` 都没有** —— 复核只能得出同一个结论。
 func TestEgressMixedPortConfirmGate(t *testing.T) {
 	cases := []struct {
-		name          string
-		knowsEvidence bool
-		sawHandshake  bool
-		delayBroken   bool
-		want          bool
+		name            string
+		knowsEvidence   bool
+		sawHandshake    bool
+		delayBroken     bool
+		repeatHandshake bool
+		want            bool
 	}{
 		// 没有观察口（订阅模式）：保持 0.2.174 旧行为，照做复核。
-		{"没有观察口", false, false, false, true},
-		{"没有观察口但已握手", false, true, false, true},
+		{"没有观察口", false, false, false, false, true},
+		{"没有观察口但已握手", false, true, false, false, true},
 		// 有观察口、见过握手/保活：这正是 0.2.174 要救的形状（delay 测不出）。
-		{"见过握手", true, true, false, true},
+		{"见过握手", true, true, false, false, true},
 		// 有观察口、一条都没握上：复核没有依据，白烧一个窗口。
-		{"一条都没握上", true, false, false, false},
+		{"一条都没握上", true, false, false, false, false},
 		// 0.2.186：delay 检测自己报错 = 探测废了，不是链路死，仍值得复核。
-		{"delay 检测报错", true, false, true, true},
-		{"delay 报错且已握手", true, true, true, true},
+		{"delay 检测报错", true, false, true, false, true},
+		{"delay 报错且已握手", true, true, true, false, true},
+		// 0.2.214：同一出口一个窗口里握了又掉、掉了再握（peer-id 一直换）——
+		// 那是中继自己挂不住，不是 delay 测不出，复核只会再烧一个窗口。
+		{"反复重握手", true, true, false, true, false},
+		// delay 报错是独立证据：接口废了，与出口抖不抖无关，仍复核。
+		{"反复重握手但 delay 报错", true, true, true, true, true},
+		// 反复重握手在「没握过手」的轮次里不改变结论（本来就不复核）。
+		{"反复重握手且无握手证据", true, false, false, true, false},
 	}
 	for _, c := range cases {
-		if got := egressMixedPortConfirmAllowed(c.knowsEvidence, c.sawHandshake, c.delayBroken); got != c.want {
+		if got := egressMixedPortConfirmAllowed(c.knowsEvidence, c.sawHandshake, c.delayBroken, c.repeatHandshake); got != c.want {
 			t.Errorf("%s：应为 %v，实际 %v", c.name, c.want, got)
 		}
 	}
@@ -141,5 +150,38 @@ func TestOpenVPNAuthFailedIsDiagnosticOnly(t *testing.T) {
 	clean := newOpenVPNWatch(func(string) {}, func(string) {})
 	if got := clean.authFailSummary(); got != "" {
 		t.Fatalf("一次都没有时不该打小结，实际 %q", got)
+	}
+}
+
+// TestRepeatedHandshakeCounting 守 0.2.214 的计数口径。
+//
+// 门的判据是「同一条出口**反复**重握手」，所以计数的两条边界必须钉住：
+//   - 一次握手 + 任意多条 `sent ping packet`（保活）**不算**反复 —— 那是隧道很稳；
+//   - 同一条出口 ≥2 次 `handshake complete` 才算 —— 真机 2026-12-17 07:0x 那轮
+//     出现 4 次、peer-id 依次 163/133/165/24，正是「握上又掉、掉完再握」。
+func TestRepeatedHandshakeCounting(t *testing.T) {
+	w := newOpenVPNWatch(func(string) {}, func(string) {})
+	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) handshake complete: " +
+		"prefixes=[fd15:53b6:dead::2/64 10.42.0.146/21] routes=[] peer-id=133 dns=[10.42.0.1]")
+	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) sent ping packet after 20s idle")
+	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) sent ping packet after 10s idle")
+	if w.repeatHandshake() {
+		t.Fatal("一次握手 + 保活不算反复：判定会把「这条隧道很稳」也判成抖")
+	}
+	if !w.everHandshook() {
+		t.Fatal("握手证据没记上（0.2.181 的门就靠它）")
+	}
+	for i := 0; i < 3; i++ {
+		w.observe(fmt.Sprintf("[mihomo] [OpenVPN](openvpn-exit~2) handshake complete: "+
+			"prefixes=[10.42.0.158/21] routes=[] peer-id=%d", 160+i))
+	}
+	if !w.repeatHandshake() {
+		t.Fatal("同一条出口 4 次 handshake complete 必须判成反复重握手")
+	}
+	if got := w.repeatHandshakeExits(); len(got) != 1 || got[0] != "openvpn-exit~2" {
+		t.Fatalf("只有 exit~2 反复，实际 %v", got)
+	}
+	if !strings.Contains(strings.Join(w.repeatHandshakeExits(), ","), "openvpn-exit~2") {
+		t.Fatal("日志里要点名是哪条出口在抖")
 	}
 }

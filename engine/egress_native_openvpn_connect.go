@@ -1094,7 +1094,13 @@ collect:
 	// 误判，复核只能再等 17 秒然后得出同一个结论。51.5s 里 17s 是这样白烧的。
 	//
 	// ow == nil 的路径（订阅模式，0.2.181 还没接线）没有观察口 → 保持 0.2.174 旧行为。
-	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook(), delayBroken) &&
+	// **反复重握手的出口不算「delay 测不出」**（0.2.214）。
+	//
+	// 真机 2026-12-17 07:0x 的失败轮：一个窗口里 `handshake complete` 出现 4 次、
+	// peer-id 依次 163 / 133 / 165 / 24 —— 这条中继自己挂不住，可 0.2.181 的门
+	// 只问「有没有握过手」，于是照样放行，又烧了 17 秒（67.7s 那轮的最后一段）。
+	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook(), delayBroken,
+		ow.repeatHandshake()) &&
 		mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
 		// 组此时仍指向首选；用首选那一条做代表。
@@ -1116,7 +1122,12 @@ collect:
 	//
 	// 只在「真的全灭」时才记 —— 单个候选失败不算，否则会白白把 udp 中继挤到后面。
 	b.noteAllOpenVPNFailed()
-	if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
+	if ow != nil && ow.repeatHandshake() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
+		report(fmt.Sprintf(
+			"并行预热全灭，且出口在本轮反复重握手（%s 各 ≥2 次 handshake complete）："+
+				"它不是「delay 测不出」而是自己挂不住，跳过 mixed-port 复核（省下一个窗口）",
+			strings.Join(ow.repeatHandshakeExits(), "、")))
+	} else if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
 	}
 	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
@@ -1141,11 +1152,19 @@ collect:
 // 那句 `An error occurred in the delay test` 是 mihomo 的 REST 层在说「这次探测
 // 本身没做成」，和 `Timeout`（探到了，没转发）完全是两件事。把它当成「没有握手
 // 证据」一起跳掉，等于把 0.2.174 想救的那类情况重新扔掉。
-func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken bool) bool {
+func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken, repeatHandshake bool) bool {
 	if !knowsEvidence {
 		return true
 	}
-	return sawHandshake || delayBroken
+	// delay 接口自己报错 = 探测废了，与链路无关，仍值得复核（0.2.186）。
+	if delayBroken {
+		return true
+	}
+	// 同一出口反复重握手 = 它自己挂不住，复核只能再得出同一个结论（0.2.214）。
+	if repeatHandshake {
+		return false
+	}
+	return sawHandshake
 }
 
 // openvpnDelayBroken 报告这段预热失败是不是「delay 检测本身出错」。
