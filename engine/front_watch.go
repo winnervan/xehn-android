@@ -408,9 +408,28 @@ func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
 			}
 			msg, ms, err := subout.ProbeProxyDelay(
 				port, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
-			w.note(ms, msg, err)
+			w.noteHeartbeat(msg, ms, err)
 		}
 	}()
+}
+
+// noteHeartbeat 把一次后台心跳的结果记下来（0.2.220）。
+//
+// 必须先问 frontControllerDown：控制器不可达 = 「问题没问出去」，不能记成
+// 「前置不通」。0.2.177 的合同在 probeNow 里守住了，后台心跳这支漏了 ——
+// 0.2.219 真机：换端点重建内核，旧心跳还在敲旧端口 35673，得 connection refused，
+// 被 note() 记成「前置心跳 5 失败」，小结写成「心跳 4/5 通（最长连续失败 1 次）」：
+// 旧端点的 4 次成功和新端点的 1 次失败混成了一轮，读的人会以为前置有 1 次不通。
+// 同一道分流，这里补上（0.2.177 的 notePortDown 不计入 ok/fail/streak）。
+func (w *frontWatch) noteHeartbeat(msg string, ms int, err error) {
+	if w == nil {
+		return
+	}
+	if frontControllerDown(msg, err) {
+		w.notePortDown(msg, err)
+		return
+	}
+	w.note(ms, msg, err)
 }
 
 // frontLaggyVerdict 判断「这轮中继全灭，能不能归因到前置在抖」。

@@ -117,3 +117,64 @@ func TestFrontWatchPortFailLeavesStreakAlone(t *testing.T) {
 		t.Fatalf("ok/fail = %d/%d，应为 1/0", w.ok, w.fail)
 	}
 }
+
+// TestFrontControllerDownHeartbeatNotCounted 守 0.2.220：后台心跳也必须先问
+// frontControllerDown。
+//
+// 真机 0.2.219（第 899 行 KR 失败轮）的原文：
+//
+//	[tunnel] [mihomo] RESTful API listening at: 127.0.0.1:36883   ← 新内核
+//	[tunnel] [front] 前置心跳 5 失败：控制器请求失败: … 127.0.0.1:35673 …
+//	                 connect: connection refused（连续 1 次）
+//	[tunnel] [front] 前置小结：心跳 4/5 通（最长连续失败 1 次）
+//
+// 0.2.177 把这一档从 probeNow 里清掉了，但后台心跳走的是 note() 直记，
+// 又把它读成「前置不通」。这里守两件事：refused 只进 portFail，不进 ok/fail；
+// 真的 Timeout 仍要记失败（不许把真故障一起抹平）。
+func TestFrontControllerDownHeartbeatNotCounted(t *testing.T) {
+	var lines []string
+	w := newFrontWatch(func(s string) { lines = append(lines, s) })
+
+	w.note(170, "", nil) // 旧端点上的成功心跳
+	w.noteHeartbeat(
+		`控制器请求失败: Get "http://127.0.0.1:35673/proxies/warp-base/delay?expected=200-499": `+
+			`dial tcp 127.0.0.1:35673: connect: connection refused`, 0, nil)
+	w.noteHeartbeat("Timeout", 0, nil) // 真不通，照旧记失败
+
+	if w.ok != 1 || w.fail != 1 || w.worst != 1 {
+		t.Fatalf("ok/fail/worst = %d/%d/%d，应为 1/1/1（超时算连续 1 次）", w.ok, w.fail, w.worst)
+	}
+	if w.portFail != 1 {
+		t.Fatalf("portFail = %d，应为 1", w.portFail)
+	}
+	sum := w.summary()
+	if !strings.Contains(sum, "心跳 1/2 通") {
+		t.Fatalf("端口失效被算进成败了：%s", sum)
+	}
+	if !strings.Contains(sum, "1 次没问到") {
+		t.Fatalf("小结没写出「没问到」的次数：%s", sum)
+	}
+	if len(lines) != 3 {
+		t.Fatalf("应打 3 行（1 成功 + 1 未取到 + 1 超时），实际 %d 行：%v", len(lines), lines)
+	}
+	if !strings.Contains(lines[1], "不计入心跳成败") {
+		t.Fatalf("未取到的行必须写明不计入：%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "Timeout") {
+		t.Fatalf("真超时必须仍记为失败：%s", lines[2])
+	}
+}
+
+// TestFrontControllerDownHeartbeatIsWired 守接线：startHeartbeat 必须走
+// noteHeartbeat，而不是直接 note() —— 否则上面的函数本身再对也没用。
+func TestFrontControllerDownHeartbeatIsWired(t *testing.T) {
+	src := readEngineFile(t, "front_watch.go")
+	i := strings.Index(src, "func (w *frontWatch) startHeartbeat")
+	if i < 0 {
+		t.Fatal("找不到 startHeartbeat：调用点被改名或删掉了")
+	}
+	tail := src[i : i+min(len(src)-i, 1200)]
+	if !strings.Contains(tail, "noteHeartbeat(") {
+		t.Error("后台心跳还在直接 note()：端口失效又会被读成「前置不通」（0.2.219 第 845 行）")
+	}
+}
