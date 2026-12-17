@@ -185,3 +185,57 @@ func TestRepeatedHandshakeCounting(t *testing.T) {
 		t.Fatal("日志里要点名是哪条出口在抖")
 	}
 }
+
+// TestFrontSessionDeadSkipsWarmup 守 0.2.215：前置会话断了就别再预热中继。
+//
+// 真机 0.2.214（2026-12-17 08:0x）55.2s 那轮：内核自报前置重握手 1/2/3 次，每次都是
+// `Handshake did not complete after 5 seconds`，中间还插了一句
+// `前置 10s 内没能确认可过数据，仍然尝试拉起 OpenVPN 出口（可能超时）` ——
+// 中继是跑在前置**里面**的，前置的 wireguard 会话都没建起来，中继再健康也不可能转发。
+// 那一轮等于拿 20s×3 个候选去重复确认一件已知的事。
+func TestFrontSessionDeadSkipsWarmup(t *testing.T) {
+	for _, c := range []struct {
+		flaps int
+		want  bool
+	}{
+		{0, false}, // 健康轮：flaps 是 0–1
+		{1, false},
+		{2, false}, // 探测那边的早判线，不是这里的
+		{3, true},  // 日志里数到 3 就是会话已断
+		{5, true},
+	} {
+		if got := frontSessionDead(c.flaps); got != c.want {
+			t.Errorf("flaps=%d 应为 %v，实际 %v", c.flaps, c.want, got)
+		}
+	}
+	// 阈值必须与日志口径一致：<3 不许早退，否则会砍掉「前置抖一下但中继能起来」的轮次。
+	if frontFlapsDead < 3 {
+		t.Fatalf("frontFlapsDead=%d 太激进：0.2.185 的探测早判线就是 2 次，", frontFlapsDead)
+	}
+}
+
+// TestFrontSessionDeadGateIsWired 是这条早退的**接线合同**。
+//
+// 断言它必须出现在「给候选起预热 goroutine」之前，并且真的返回
+// errWarpBaseNoDataPlane（否则上层不会走「换端点重来」那一支，只会整轮失败）。
+func TestFrontSessionDeadGateIsWired(t *testing.T) {
+	src := readEngineFile(t, "egress_native_openvpn_connect.go")
+	gate := strings.Index(src, "frontSessionDead(n)")
+	if gate < 0 {
+		t.Fatal("找不到前置会话早退判据：要么被删了，要么改名了")
+	}
+	spawn := strings.Index(src, "for i, nodeID := range cands.NodeIDs")
+	if spawn < 0 {
+		t.Fatal("找不到候选预热循环")
+	}
+	if gate > spawn {
+		t.Error("早退判据在预热循环之后：那时 20s×候选 已经烧掉了")
+	}
+	tail := src[gate:spawn]
+	if !strings.Contains(tail, "errWarpBaseNoDataPlane") {
+		t.Error("早退必须返回 errWarpBaseNoDataPlane：那是「换端点重来」的唯一暗号")
+	}
+	if !strings.Contains(tail, "return") {
+		t.Error("早退必须 return，不许继续往下走")
+	}
+}

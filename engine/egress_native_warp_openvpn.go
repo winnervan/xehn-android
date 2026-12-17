@@ -795,7 +795,7 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 		// 是这一轮日志最需要回答的问题。
 		fw.startHeartbeat(ctx, apiPort)
 	}
-	if verr := b.verifyNativeOpenVPNEgress(ctx, apiPort, mixedPort, cands, ow, report); verr != nil {
+	if verr := b.verifyNativeOpenVPNEgress(ctx, apiPort, mixedPort, cands, ow, fw, report); verr != nil {
 		return apiPort, mixedPort, verr
 	}
 	// 数据面已通：进入替换保护期。真机症状是「连上后 2–4 秒被整份替换，刚验证过

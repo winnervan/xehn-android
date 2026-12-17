@@ -3125,8 +3125,10 @@ func (b *warpBackend) StartSubMode(
 		// 握不上的就整次连接失败，等于把网络质量的随机性甩给用户。
 		// ow 传 nil：订阅模式这条路径还没接出口观察器（必读 §7 第 5 条），
 		// 「没有观察口就保持 0.2.174 的旧行为」，见 egressMixedPortConfirmAllowed。
+		// fw 传 nil：订阅模式这条路径没有前置观察器（见 ow 那条注释），
+		// 「前置会话已断」这条早退判据对它不适用（0.2.215）。
 		if err := b.verifyNativeOpenVPNEgress(
-			upCtx, apiPort, mixedPort, nativeCands, nil, report); err != nil {
+			upCtx, apiPort, mixedPort, nativeCands, nil, nil, report); err != nil {
 			return fail(err)
 		}
 		// 数据面已通：进入替换保护期，别让任何后台路径在接下来几十秒里把这份

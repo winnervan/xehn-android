@@ -880,13 +880,34 @@ func (b *warpBackend) rankWarmedRelays(
 // 2 个备选的代价接近零，却能做到「不重建配置就换中继」。
 func (b *warpBackend) verifyNativeOpenVPNEgress(
 	ctx context.Context, apiPort, mixedPort int, cands *nativeEgressCandidates,
-	ow *openvpnWatch, report func(string),
+	ow *openvpnWatch, fw *frontWatch, report func(string),
 ) error {
 	if cands == nil || len(cands.NodeIDs) == 0 {
 		return fmt.Errorf("没有可用的 OpenVPN 节点")
 	}
 	// 本轮预热的记账追踪从这里开始（0.2.213）：只有本轮写进去的才允许被抖动轮撤销。
 	b.beginWarmupRound()
+	// **前置会话已经断了，就别再花一个窗口去预热中继**（0.2.215）。
+	//
+	// 真机 2026-12-17 08:0x（0.2.214 那份日志）第二次失败轮 55.2s：
+	//
+	//	[front] 内核自报前置重握手（第 1 次）：… Handshake did not complete after 5 seconds
+	//	[front] 内核自报前置重握手（第 2 次）…
+	//	[tunnel] 前置 10s 内没能确认可过数据，仍然尝试拉起 OpenVPN 出口（可能超时）
+	//	[front] 内核自报前置重握手（第 3 次）…
+	//	[engine] 连接失败: 前置交接后数据面不通：第 1 次探测超时，内核已自报前置重握手 3 次
+	//
+	// 中继是跑在前置**里面**的：前置的 wireguard 会话握不上，中继再健康也不可能转发。
+	// 那一轮等于拿 20s×3 个候选去反复确认同一件已知的事。判据用日志自己的口径：
+	// 3 次 = 会话已断（探测那边早就在用这个数，见 probeWarpBaseDataPlane 的早判）。
+	if fw != nil {
+		if n := fw.flapsNow(); frontSessionDead(n) {
+			report(fmt.Sprintf(
+				"前置会话已断（内核自报重握手 %d 次 ≥ %d）：本轮不再预热中继，"+
+					"直接换端点/换节点", n, frontFlapsDead))
+			return fmt.Errorf("%w：前置会话已断（内核自报重握手 %d 次）", errWarpBaseNoDataPlane, n)
+		}
+	}
 	// **并行预热**（0.2.137）。
 	//
 	// 真机 2026-12-11 07:5x：三个候选串行预热，前两个各 32s 超时、第三个 4s 成功
@@ -1165,6 +1186,19 @@ func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken, rep
 		return false
 	}
 	return sawHandshake
+}
+
+// frontFlapsDead 是「内核自报重握手几次就算前置会话已断」（0.2.215）。
+//
+// 3 次不是拍的：0.2.185 起探测那边就用「第 1 次探测超时 + 内核自报重握手 ≥2 次」
+// 提前收工，而真机 0.2.214 那轮一路数到 3 次、每次都是
+// `Handshake did not complete after 5 seconds` —— 那是 wireguard 会话本身没建起来，
+// 中继跑在它里面，再等也不会转发。
+const frontFlapsDead = 3
+
+// frontSessionDead 报告「前置会话是不是已经断了」（0.2.215）。纯函数，便于用例钉住。
+func frontSessionDead(flaps int) bool {
+	return flaps >= frontFlapsDead
 }
 
 // openvpnDelayBroken 报告这段预热失败是不是「delay 检测本身出错」。
