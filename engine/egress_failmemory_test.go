@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -311,6 +312,12 @@ func TestCandidateGapLetsFailureMemoryRotate(t *testing.T) {
 		"us-89.187.173.169-80",
 		"us-89.187.173.174-80",
 		"us-104.28.230.248-1838",
+	}
+	// 0.2.216 把并行宽度从 3 提到 5（nativeEgressAltCount=4），所以这里要凑够
+	// 「2 轮 × 宽度」个候选，否则第 2 轮必然要复用第 1 轮试过的 —— 那是池子太小，
+	// 不是轮换失效。真实池子里同国有 6–24 个，多补几个即可。
+	for len(ids) < 2*slots {
+		ids = append(ids, fmt.Sprintf("us-test-%d", len(ids)))
 	}
 	seen := map[string]bool{}
 	for round := 0; round < 2; round++ {
