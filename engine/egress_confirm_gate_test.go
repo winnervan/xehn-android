@@ -2,6 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -238,4 +242,44 @@ func TestFrontSessionDeadGateIsWired(t *testing.T) {
 	if !strings.Contains(tail, "return") {
 		t.Error("早退必须 return，不许继续往下走")
 	}
+}
+
+// TestParallelWarmupWidth 守 0.2.216：一次点击要覆盖多于 3 条中继。
+//
+// 真机两份日志（0.2.214 / 0.2.215，2026-12-17 08:0x 与 11:1x）里，
+// `出口在 20s 内没能开始转发` 共出现 5 次 + 12 次，每一次都是**同一批 3 条**在
+// 一个窗口里团灭 —— 而 App 明明交了 8 个同国候选进来（0.2.212），剩下 5 个
+// 一次都没被试过，只能等用户再点一次。
+//
+// 预热是并行的，所以加宽不增加失败轮时长；这条用例守住「别再退回 3 条」。
+func TestParallelWarmupWidth(t *testing.T) {
+	width := 1 + nativeEgressAltCount
+	if width < 5 {
+		t.Fatalf("并行预热宽度降到 %d：死批团灭时一次点击只覆盖 %d 条中继，"+
+			"而同国候选经常有 6–24 个（0.2.212 起 App 交 8 个）", width, width)
+	}
+	// 排名必须是**比宽度更严的**上限：条数一多就逐条量 4s，成功路径会被拖慢。
+	if nativeRelayRankMax > width {
+		t.Fatalf("排名上限 %d 超过渲染宽度 %d：会出现「渲染了却不让它参与排名」", nativeRelayRankMax, width)
+	}
+	// App 侧必须交得够：组里的候选数少于渲染宽度时，多出来的槽位等于浪费。
+	if kt, err := readAppFile("WarpVpnService.kt"); err == nil {
+		m := regexp.MustCompile(`OPENVPN_GROUP_CAP\s*=\s*(\d+)`).FindStringSubmatch(kt)
+		if m == nil {
+			t.Fatal("读不到 App 的 OPENVPN_GROUP_CAP")
+		}
+		if n, _ := strconv.Atoi(m[1]); n < width {
+			t.Fatalf("App 只交 %d 个候选，引擎却要渲染 %d 条：多出来的槽位没有候选可填", n, width)
+		}
+	}
+}
+
+// readAppFile 读 App 侧的 Kotlin 源码（跨语言合同用例用；读不到就跳过）。
+func readAppFile(name string) (string, error) {
+	p := filepath.Join("..", "app", "src", "main", "java", "com", "xiaohe", "vpn", name)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
