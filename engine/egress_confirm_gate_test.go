@@ -283,3 +283,33 @@ func readAppFile(name string) (string, error) {
 	}
 	return string(b), nil
 }
+
+// TestPickConfirmExit 守 0.2.218：全灭之后的复核要打**给出证据的那条**出口。
+//
+// 真机 2026-12-17 19:0x 的 81.1s 轮：证据来自备选（`[OpenVPN](openvpn-exit~1) sent
+// ping packet after 15s idle`），五条候选全超时，复核却固定打首选 —— 17 秒白烧。
+func TestPickConfirmExit(t *testing.T) {
+	cands := &nativeEgressCandidates{NodeIDs: []string{"ru-a", "ru-b", "ru-c"}}
+	alt1, ok := cands.AltName(1)
+	if !ok {
+		t.Fatal("候选 1 应有出口名")
+	}
+	// ① 有证据的是备选 → 复核打它。
+	name, node := pickConfirmExit(cands, alt1, "ru-b")
+	if name != alt1 || node != "ru-b" {
+		t.Fatalf("有证据的备选应被选中，实际 %q/%q", name, node)
+	}
+	// ② 证据不属于本次候选集（比如上一轮的内核）→ 退回首选。
+	name, node = pickConfirmExit(cands, "openvpn-exit~9", "ru-old")
+	if first, _ := cands.AltName(0); name != first || node != "ru-a" {
+		t.Fatalf("拿不到有效证据时应退回首选，实际 %q/%q", name, node)
+	}
+	// ③ 完全没有证据 → 首选（0.2.174 的旧行为）。
+	if name, node = pickConfirmExit(cands, "", ""); node != "ru-a" {
+		t.Fatalf("没证据时用首选，实际 %q/%q", name, node)
+	}
+	// ④ nil 安全。
+	if name, node = pickConfirmExit(nil, "openvpn-exit~1", "ru-b"); name != "" || node != "" {
+		t.Fatalf("没有候选时应返回空，实际 %q/%q", name, node)
+	}
+}

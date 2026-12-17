@@ -162,6 +162,18 @@ type openvpnWatch struct {
 	// 其中一条还只拿到 11s 短窗 —— 自己把自己池子掏空了。
 	// 0.2.216 把并行宽度提到 5（4 条备选）之后，这个损耗直接翻倍，所以在这里堵住。
 	activeName string
+	// evidencedExit 是**最近一次给出「这条出口还活着」证据**的出口名（0.2.218）。
+	//
+	// 只服务一件事：并行预热全灭之后那次 mixed-port 复核该打在**哪条**出口上。
+	// 复核原来固定打首选（`cands.AltName(0)`），可真机上给出证据的往往是备选：
+	//
+	//	[OpenVPN](openvpn-exit~1) sent ping packet after 15s idle     ← 备选还活着
+	//	OpenVPN 出口：中继 ru-5.143.102.95-3872 未能起来（20s Timeout）← 首选/备选全超时
+	//	并行预热全灭：改用 mixed-port 串行复核一次
+	//	OpenVPN 出口握手中…（17s，第 3 次）                            ← 却去复核首选
+	//
+	// 证据属于 exit~1、复核却打 exit，17 秒必然白烧。
+	evidencedExit string
 	// activeFn 由引擎注入：直接问「出口组现在指哪条」（0.2.217）。
 	// 有它时以它为准 —— 出口切换有 5 个调用点，抄名字容易漏。
 	activeFn func() string
@@ -281,6 +293,45 @@ func (w *openvpnWatch) bind(cands *nativeEgressCandidates) {
 	}
 }
 
+// evidencedExitName 返回最近给出「还活着」证据的出口名（0.2.218）。
+func (w *openvpnWatch) evidencedExitName() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.evidencedExit
+}
+
+// nodeOfExit 返回出口名对应的节点 ID（还没 bind 到就返回空）。
+func (w *openvpnWatch) nodeOfExit(name string) string {
+	if w == nil || name == "" {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.byName[name]
+}
+
+// pickConfirmExit 决定「全灭之后的 mixed-port 复核打在哪条出口上」（0.2.218）。
+//
+// 纯函数。优先用**有活着证据**的那条（证据属于谁就查谁）；拿不到证据就用首选。
+// 返回出口名与节点 ID。
+func pickConfirmExit(cands *nativeEgressCandidates, evidenced, evidencedNode string) (string, string) {
+	if cands == nil || len(cands.NodeIDs) == 0 {
+		return "", ""
+	}
+	if evidenced != "" && evidencedNode != "" {
+		for i := range cands.NodeIDs {
+			if name, ok := cands.AltName(i); ok && name == evidenced {
+				return evidenced, evidencedNode
+			}
+		}
+	}
+	name, _ := cands.AltName(0)
+	return name, cands.NodeIDs[0]
+}
+
 // setActiveFn 注入「当前出口名」的查询函数（0.2.217）。
 func (w *openvpnWatch) setActiveFn(fn func() string) {
 	if w == nil {
@@ -356,6 +407,9 @@ func (w *openvpnWatch) observe(line string) {
 		}
 		w.mu.Lock()
 		w.handshakeSeen = true
+		if name != "" {
+			w.evidencedExit = name
+		}
 		// 只数 `handshake complete`：`sent ping packet` 是同一条隧道的保活，
 		// 数进去会把「一直很稳」也数成「反复重建」（0.2.214）。
 		if name != "" && strings.Contains(line, "handshake complete") {

@@ -1142,15 +1142,26 @@ collect:
 		ow.repeatHandshake()) &&
 		mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
-		// 组此时仍指向首选；用首选那一条做代表。
-		if next, ok := cands.AltName(0); ok {
-			if err := b.switchNativeEgressExit(apiPort, next); err == nil {
-				if b.warmupNativeViaMixedPort(ctx, mixedPort, cands.NodeIDs[0],
+		// **复核打在有证据的那条出口上**（0.2.218）。
+		//
+		// 原来固定打首选。真机 2026-12-17 19:0x 的 81.1s 轮里，证据来自备选：
+		//
+		//	[OpenVPN](openvpn-exit~1) sent ping packet after 15s idle     ← 还活着的是 exit~1
+		//	中继 ru-5.143.102.95-3872 未能起来（20s）… 五条全超时
+		//	并行预热全灭：改用 mixed-port 串行复核一次
+		//	OpenVPN 出口握手中…（17s，第 3 次）                            ← 却在复核 exit（首选）
+		//
+		// 证据属于 exit~1、复核却打 exit，那 17 秒注定白烧。
+		confirmName, confirmNode := pickConfirmExit(cands,
+			ow.evidencedExitName(), ow.nodeOfExit(ow.evidencedExitName()))
+		if confirmName != "" {
+			if err := b.switchNativeEgressExit(apiPort, confirmName); err == nil {
+				if b.warmupNativeViaMixedPort(ctx, mixedPort, confirmNode,
 					nativeOpenVPNWarmupWindow, report) == nil {
-					if derr := b.confirmEgressDataPlane(ctx, mixedPort, cands.NodeIDs[0], report); derr == nil {
+					if derr := b.confirmEgressDataPlane(ctx, mixedPort, confirmNode, report); derr == nil {
 						report(fmt.Sprintf(
-							"mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", cands.NodeIDs[0]))
-						b.markNativeEgressReady(cands.NodeIDs[0])
+							"mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", confirmNode))
+						b.markNativeEgressReady(confirmNode)
 						return nil
 					}
 				}
