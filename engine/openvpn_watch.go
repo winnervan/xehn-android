@@ -109,6 +109,14 @@ type openvpnWatch struct {
 	// 第一次死亡恰好是最该记的那次。
 	reported map[string]bool
 
+	// idleReported 只记「已经报过『备选闲着超时』」的出口名（0.2.217）。
+	//
+	// **必须与 reported 分开**：reported 属于「还没对上节点」那条路径，而同一个出口
+	// 完全可能先在 bind 之前死一次（记进 reported）、bind 之后又作为备选闲置超时。
+	// 共用一个 map 的话，后者会被前者吃掉，一行都不打 —— CI 的
+	// TestOpenVPNWatchMarksOnce 当场抓到了这个（2026-12-17 18:10）。
+	idleReported map[string]bool
+
 	// handshakeSeen 记「本次连接里至少有一条出口真的完成过握手」（0.2.181）。
 	//
 	// 它只服务一件事：并行预热全灭之后要不要再花一个窗口做 mixed-port 复核。
@@ -170,12 +178,13 @@ func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatc
 		mark = func(string) {}
 	}
 	return &openvpnWatch{
-		report:   report,
-		mark:     mark,
-		byName:   make(map[string]string, 3),
-		dead:     make(map[string]bool, 3),
-		reported: make(map[string]bool, 3),
-		hsCount:  make(map[string]int, 3),
+		report:       report,
+		mark:         mark,
+		byName:       make(map[string]string, 3),
+		dead:         make(map[string]bool, 3),
+		reported:     make(map[string]bool, 3),
+		idleReported: make(map[string]bool, 3),
+		hsCount:      make(map[string]int, 3),
 	}
 }
 
@@ -382,8 +391,8 @@ func (w *openvpnWatch) observe(line string) {
 	// **备选闲着超时 ≠ 这个节点不行**（0.2.217）。
 	active := w.activeExitNameOf()
 	if !openvpnDeathIsNodeVerdict(name, active) {
-		first := !w.reported[name]
-		w.reported[name] = true
+		first := !w.idleReported[name]
+		w.idleReported[name] = true
 		w.mu.Unlock()
 		if first {
 			w.report(fmt.Sprintf(
