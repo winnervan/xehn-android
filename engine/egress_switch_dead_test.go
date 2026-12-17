@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -80,16 +79,18 @@ func TestOpenVPNWatchSwitchesOnce(t *testing.T) {
 	w.bind(fakeCands("kr-a", "kr-b"))
 	w.setSwitch(1080, func(deadName string) { calls = append(calls, deadName) })
 
-	dead := "[mihomo] [OpenVPN](openvpn-exit~1) ping-restart timeout: no packet received for 1m17s"
+	// **在用的那条死了才切**（0.2.217）：出口组初始指向首选 openvpn-exit。
+	dead := "[mihomo] [OpenVPN](openvpn-exit) ping-restart timeout: no packet received for 1m17s"
 	w.observe(dead)
-	// 第二条出口也死：shouldSwitch 已经用掉，不该再切。
-	w.observe("[mihomo] [OpenVPN](openvpn-exit) ping-restart timeout: no packet received for 40s")
+	// 备选随后也超时（它没在用，只报不记）：shouldSwitch 也已用掉，不该再切。
+	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) ping-restart timeout: no packet received for 40s")
 
 	if len(calls) != 1 {
 		t.Fatalf("切换应只发生一次，实际 %d 次：%v", len(calls), calls)
 	}
-	if !strings.Contains(calls[0], "openvpn-exit~1") {
-		t.Fatalf("第一次切换应针对最先死的那条，实际 %q", calls[0])
+	// 回调收到的是「死掉的那条」，而它必须是在用的首选 —— 备选超时不再触发切换。
+	if calls[0] != "openvpn-exit" {
+		t.Fatalf("切换应由「在用的那条」触发，实际 %q", calls[0])
 	}
 }
 

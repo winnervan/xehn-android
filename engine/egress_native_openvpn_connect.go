@@ -1448,7 +1448,22 @@ func (b *warpBackend) switchNativeEgressExit(apiPort int, exitName string) error
 	if apiPort <= 0 {
 		return fmt.Errorf("内核 API 未就绪")
 	}
-	return subout.SwitchGroup(apiPort, "订阅出口", exitName)
+	if err := subout.SwitchGroup(apiPort, "订阅出口", exitName); err != nil {
+		return err
+	}
+	// **这里是「当前在用哪条出口」的唯一收口点**（0.2.217）。
+	// 前置观察器靠它区分「在用那条死了（=这个节点不行）」和「备选闲着超时（=它没被用过）」。
+	b.mu.Lock()
+	b.activeExitName = exitName
+	b.mu.Unlock()
+	return nil
+}
+
+// activeExit 返回当前出口组指向的出口名（空 = 还没切过，仍是首选）。
+func (b *warpBackend) activeExit() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.activeExitName
 }
 
 // relayRankSelfCancelled 报告「这次量速失败是引擎自己造成的」而不是中继的问题。

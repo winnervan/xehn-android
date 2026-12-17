@@ -117,6 +117,9 @@ type warpBackend struct {
 	//
 	// 所以：做抖动判定时把这一轮的记账整批撤销，让它们下次照旧拿满窗。
 	ovpnMarkedRound []string
+	// activeExitName 是出口组当前指向的出口实例名（0.2.217）。
+	// 唯一写入点是 switchNativeEgressExit；openvpnWatch 用它判断「死了的那条是不是在用的那条」。
+	activeExitName string
 	// ovpnSilent 记「TCP 连上但 0 次重传都没回硬复位」的节点（id → 连续轮数 + 时间）。
 	//
 	// 与 ovpnFailed 分开的理由：那张表是「连接时跳过」的 10 分钟黑名单，

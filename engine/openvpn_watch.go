@@ -136,6 +136,28 @@ type openvpnWatch struct {
 	//	[diag]   连接结束（成功=false） … 耗时=67.7s
 	hsCount map[string]int
 
+	// activeName 是**当前真正在用的那条出口**（0.2.217）。
+	//
+	// 内核把所有渲染进去的出口都拉起来握手、发保活，但出口组只往其中一条送流量。
+	// 没被选中的备选**从不承载数据**，于是它自己的 `ping-restart timeout: no packet
+	// received for 1m45s` 只是「闲着」，不是「这个节点死了」。
+	//
+	// 真机 2026-12-17 17:4x（0.2.216）原文，两条备选先后被这么判死：
+	//
+	//	[出口] 内核自报出口 openvpn-exit~3（节点 kr-59.151.232.87-1195）已停止收包：10m0s 内不再选它
+	//	[出口] 内核自报出口 openvpn-exit~2（节点 kr-61.75.19.150-34962）已停止收包：10m0s 内不再选它
+	//	[mihomo] [OpenVPN](openvpn-exit~2) ping-restart timeout: no packet received for 1m45s
+	//	[mihomo] [OpenVPN](openvpn-exit~2) sent ping packet after 20s idle
+	//
+	// 结果：两条**从没被用过**的中继进了 10 分钟黑名单，下一轮同国候选从 5 个掉到 2 个
+	// （`OpenVPN 出口候选 2 个（首选 kr-183.101.245.95-46513 + 1 个备选中继）`），
+	// 其中一条还只拿到 11s 短窗 —— 自己把自己池子掏空了。
+	// 0.2.216 把并行宽度提到 5（4 条备选）之后，这个损耗直接翻倍，所以在这里堵住。
+	activeName string
+	// activeFn 由引擎注入：直接问「出口组现在指哪条」（0.2.217）。
+	// 有它时以它为准 —— 出口切换有 5 个调用点，抄名字容易漏。
+	activeFn func() string
+
 	// authFailed 记「凭据被拒」的行数（0.2.188）。只做诊断，不记失败记忆。
 	authFailed int
 }
@@ -243,7 +265,56 @@ func (w *openvpnWatch) bind(cands *nativeEgressCandidates) {
 			continue
 		}
 		w.byName[name] = nodeID
+		if i == 0 {
+			// 首选即当前出口：出口组初始就指向它。
+			w.activeName = name
+		}
 	}
+}
+
+// setActiveFn 注入「当前出口名」的查询函数（0.2.217）。
+func (w *openvpnWatch) setActiveFn(fn func() string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.activeFn = fn
+	w.mu.Unlock()
+}
+
+// activeExitNameOf 回答「当前在用的是哪条出口」：注入了查询函数就以它为准，
+// 否则用 bind 时记下的首选。调用方必须已持锁。
+func (w *openvpnWatch) activeExitNameOf() string {
+	if w.activeFn != nil {
+		if v := w.activeFn(); v != "" {
+			return v
+		}
+	}
+	return w.activeName
+}
+
+// setActive 记录「出口组现在用哪条出口」（换中继之后调，0.2.217）。
+func (w *openvpnWatch) setActive(name string) {
+	if w == nil || name == "" {
+		return
+	}
+	w.mu.Lock()
+	w.activeName = name
+	w.mu.Unlock()
+}
+
+// openvpnDeathIsNodeVerdict 报告这次「出口停止收包」算不算这个节点的结论（0.2.217）。
+//
+// 纯函数。只有**当前在用的那条**死了才说明节点不行；备选闲着超时只是「没流量」。
+// activeName 为空（还没 bind，或老路径单出口）时按结论处理 —— 保持旧行为，宁可多记。
+func openvpnDeathIsNodeVerdict(deadName, activeName string) bool {
+	if deadName == "" {
+		return false
+	}
+	if activeName == "" {
+		return true
+	}
+	return deadName == activeName
 }
 
 // observe 看一行内核日志；命中「出口死了」就记一次并把中继标记为失败过。
@@ -305,6 +376,19 @@ func (w *openvpnWatch) observe(line string) {
 		w.mu.Unlock()
 		if first {
 			w.report(fmt.Sprintf("[出口] 内核自报出口 %s 已停止收包（还没对上节点，先不记）", name))
+		}
+		return
+	}
+	// **备选闲着超时 ≠ 这个节点不行**（0.2.217）。
+	active := w.activeExitNameOf()
+	if !openvpnDeathIsNodeVerdict(name, active) {
+		first := !w.reported[name]
+		w.reported[name] = true
+		w.mu.Unlock()
+		if first {
+			w.report(fmt.Sprintf(
+				"[出口] 备选出口 %s 空闲超时（在用那条是 %s）：它从没被用过，不记失败记忆",
+				name, active))
 		}
 		return
 	}

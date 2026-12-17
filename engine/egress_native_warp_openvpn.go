@@ -341,6 +341,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	// 中继死因（0.2.160）：内核自报某条出口 ping-restart 超时 = 它已经不转发，
 	// 立刻记进失败记忆，下一轮排序不再选它（见 openvpn_watch.go）。
 	ow := newOpenVPNWatch(report, b.markOpenVPNFailed)
+	// 让观察器知道「出口组现在指哪条」：备选闲着超时不算节点的账（0.2.217）。
+	ow.setActiveFn(b.activeExit)
 	if userSocksListen != "" && userSocksListen != bridgeListen {
 		report(fmt.Sprintf("本地代理监听 %s 在 WARP 前置就绪后另开（前置桥用 %s）",
 			userSocksListen, bridgeListen))
