@@ -100,6 +100,19 @@ func selfcheckRetryWorth(why string) bool {
 		//   [vpn] 测速流中断：Unable to resolve host "speed.cloudflare.com":
 		//         No address associated with hostname
 		"No address associated with",
+		// **「测速被取消」不是连通性的结论**（0.2.219）。
+		//
+		// 真机 0.2.218（2026-12-17 20:0x）第四轮：
+		//
+		//	[engine] 出口测速（经 mixed-port）≈194 KB/s
+		//	[selfcheck] 隧道测速失败原因：proof.ovh.net → 测速被取消
+		//	[selfcheck] … egress=194KB/s tunnel=n/a verdict=tunnel_unreachable
+		//
+		// 「被取消」只说明这次测速没跑完（调用方 deadline / 会话收尾），
+		// 与「隧道不转发」是两件事。直接判 tunnel_unreachable 会让用户去查一条
+		// 根本没坏的路 —— 和 0.2.204「引擎自己取消的量速不许记失败记忆」同一个病。
+		"测速被取消",
+		"被取消",
 	} {
 		if strings.Contains(why, m) {
 			return true

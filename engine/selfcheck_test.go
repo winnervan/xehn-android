@@ -75,6 +75,9 @@ func TestSelfcheckRetryWorth(t *testing.T) {
 		"proof.ovh.net → 没有收到数据（连接: dial tcp: lookup proof.ovh.net: i/o timeout）（DNS：宿主栈解析域名超时 —— 这条坏了时所有「用域名」的功能都会失败，不只是测速；先用 1.1.1.1:443 这类字面 IP 验证隧道是否在转发）",
 		"speed.cloudflare.com → lookup speed.cloudflare.com: i/o timeout",
 		`Unable to resolve host "speed.cloudflare.com": No address associated with hostname`,
+		// 0.2.219：真机 0.2.218 第四轮原文 —— 这次失败只说明测速没跑完，
+		// 不是「隧道不转发」，直接判 tunnel_unreachable 会把人带去查一条没坏的路。
+		"proof.ovh.net → 测速被取消",
 	}
 	for _, why := range yes {
 		if !selfcheckRetryWorth(why) {
@@ -224,5 +227,28 @@ func TestSelfcheckRetryWorthStall(t *testing.T) {
 		if got := selfcheckRetryWorth(c.why); got != c.want {
 			t.Fatalf("selfcheckRetryWorth(%q)=%v，期望 %v", c.why, got, c.want)
 		}
+	}
+}
+
+// TestSelfcheckRetryWorthCancelled 是 0.2.219 的独立合同（0.2.218 真机）。
+//
+//	[engine] 出口测速（经 mixed-port）≈194 KB/s
+//	[selfcheck] 隧道测速失败原因：proof.ovh.net → 测速被取消
+//	[selfcheck] … egress=194KB/s tunnel=n/a verdict=tunnel_unreachable
+//
+// 「取消」= 这次没测成，不是「隧道不转发」。必须重测一次再下结论。
+func TestSelfcheckRetryWorthCancelled(t *testing.T) {
+	for _, why := range []string{
+		"proof.ovh.net → 测速被取消",
+		"测速被取消",
+		"speed.cloudflare.com → 测速被取消（deadline）",
+	} {
+		if !selfcheckRetryWorth(why) {
+			t.Errorf("「测速被取消」必须重测一次，不许直接判 tunnel_unreachable：%q", why)
+		}
+	}
+	// 字面 IP 真拨不通仍然不许重测（那会白等 18 秒）。
+	if selfcheckRetryWorth("1.1.1.1 → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）") {
+		t.Error("字面 IP 拨不通是真结论，不该重测")
 	}
 }
