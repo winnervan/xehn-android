@@ -173,8 +173,11 @@ func TestFrontControllerDownHeartbeatIsWired(t *testing.T) {
 	if i < 0 {
 		t.Fatal("找不到 startHeartbeat：调用点被改名或删掉了")
 	}
-	tail := src[i : i+min(len(src)-i, 1200)]
-	if !strings.Contains(tail, "noteHeartbeat(") {
+	j := strings.Index(src[i:], "func (w *frontWatch) noteHeartbeat")
+	if j <= 0 {
+		t.Fatal("找不到 noteHeartbeat：函数被改名或删掉了")
+	}
+	if !strings.Contains(src[i:i+j], "noteHeartbeat(") {
 		t.Error("后台心跳还在直接 note()：端口失效又会被读成「前置不通」（0.2.219 第 845 行）")
 	}
 }
