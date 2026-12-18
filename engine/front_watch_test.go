@@ -247,3 +247,81 @@ func TestFrontWatchResetsPerEndpoint(t *testing.T) {
 		t.Fatalf("端点没变时不许清零，实际 %d", got)
 	}
 }
+
+// TestFrontWatchEndpointResetsSession 钉住「换端点 = 换会话」连心跳账一起清（0.2.221）。
+//
+// 真机 0.2.220 第 1 轮：端点 A 心跳 maxMs=908ms 触发「换端点重来」，端点 B 随后
+// 10/10 全通（166–177ms、重握手 0 次），但 laggy() 仍拿旧的 maxMs=908 判「前置
+// 一直在抖」，再次撤销中继失败记忆、再换端点，整轮 123.3s 以失败结束。换端点后
+// 新会话必须有自己的心跳账，不能继承旧端点的延迟、失败或自愈计数。
+func TestFrontWatchEndpointResetsSession(t *testing.T) {
+	var lines []string
+	w := newFrontWatch(func(s string) { lines = append(lines, s) })
+	flap := "[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying (try 2)"
+	heal := "[mihomo] [WG](warp-base) peer(x) - Received handshake response"
+
+	w.noteEndpoint("8.6.112.124:2408")
+
+	// 端点 A 的一整本账：一次 908ms 成功、一次失败、一次控制器没问到、
+	// 一次重握手后自愈。
+	w.note(908, "", nil)
+	w.note(0, "Timeout", nil)
+	w.notePortDown("connection refused", nil)
+	w.observe(flap)
+	w.observe(heal)
+
+	if !w.laggy() {
+		t.Fatal("端点 A 自己观察到 908ms，laggy() 应成立")
+	}
+	if got := w.maxLatencyMs(); got != 908 {
+		t.Fatalf("端点 A 的 maxLatencyMs 应为 908，实际 %d", got)
+	}
+	if s := w.summary(); !strings.Contains(s, "另有 1 次重握手后自愈") || !strings.Contains(s, "1 次没问到") {
+		t.Fatalf("端点 A 的小结应含自愈与没问到计数，实际 %q", s)
+	}
+
+	// 换端点：整本会话账清零。
+	w.noteEndpoint("8.6.112.252:2408")
+	if w.laggy() {
+		t.Fatal("换端点后仍拿旧端点的最大延迟判抖：新端点会被旧结论连坐")
+	}
+	if got := w.maxLatencyMs(); got != 0 {
+		t.Fatalf("换端点后 maxLatencyMs 必须清零，实际 %d", got)
+	}
+	if got := w.flapsNow(); got != 0 {
+		t.Fatalf("换端点后 flaps 必须清零，实际 %d", got)
+	}
+	if got := w.summary(); got != "" {
+		t.Fatalf("换端点后、新会话还没有任何心跳与重握手时，小结应为空，实际 %q", got)
+	}
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "换了前置端点") {
+		t.Errorf("换端点要落一行说明，实际：\n%s", joined)
+	}
+
+	// 新会话只记自己的账：一次 170ms 心跳，不抖、不继承旧失败与自愈次数。
+	w.note(170, "", nil)
+	if w.laggy() {
+		t.Fatal("新端点 170ms 心跳被判成抖")
+	}
+	if got := w.maxLatencyMs(); got != 170 {
+		t.Fatalf("新端点的 maxLatencyMs 应为 170，实际 %d", got)
+	}
+	s := w.summary()
+	if !strings.Contains(s, "心跳 1/1 通") {
+		t.Fatalf("新端点的小结只该算它自己的心跳，实际 %q", s)
+	}
+	if strings.Contains(s, "自愈") || strings.Contains(s, "没问到") || strings.Contains(s, "最长连续失败 1 次") {
+		t.Fatalf("新端点的小结继承了旧端点的账：%q", s)
+	}
+
+	// 同一个端点再报一次：不许清零（否则计数器永远涨不上去）。
+	w.note(908, "", nil)
+	w.noteEndpoint("8.6.112.252:2408")
+	if got := w.maxLatencyMs(); got != 908 || !w.laggy() {
+		t.Fatalf("端点没变时不许清零，maxLatencyMs=%d laggy=%v", got, w.laggy())
+	}
+
+	// nil 不能 panic。
+	var nilW *frontWatch
+	nilW.noteEndpoint("8.6.112.7:2408")
+}

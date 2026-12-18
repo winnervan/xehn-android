@@ -212,6 +212,12 @@ type frontWatch struct {
 	// 5 次重握手，第 6 次一到就被摘掉 —— 它自己一次都没失败过。
 	//
 	// 换端点 = 换会话，账必须清零（见 noteEndpoint）。
+	// 0.2.221 起连心跳账（ok/fail/streak/worst/rounds/lastMs/maxMs/healedFlaps/
+	// idleReported/portFail）一起清 —— 0.2.180 只清了重握手那几项，换端点后
+	// 旧端点的 maxMs 会让新端点的 laggy() 判据继承旧结论（真机 0.2.220 第 1 轮：
+	// 旧端点心跳最大 908ms 触发「换端点重来」，新端点 10/10 全通 166–177ms，
+	// 小结却被写成「心跳 10/10 通…最大 908ms 一直在抖」，再次撤销中继失败记忆
+	// 并换端点，整轮 123.3s 失败）。
 	endpoint string
 
 	// portOK / portFail 记「控制器本身取不到」的次数（0.2.177）。
@@ -330,6 +336,10 @@ func (w *frontWatch) setFloodHook(fn func(flaps int)) {
 //
 // 而 8.6.112.106 是**刚换上的新端点**，上游实测 577KB/s 达标，它自己还没失败过一次 ——
 // 那 6 次里有 5 次属于上一个端点。计数不归零 = 让新端点替旧端点背锅。
+//
+// 0.2.221：账不只是重握手那几项。心跳的 ok/fail/streak/worst/rounds/lastMs/maxMs、
+// 自愈计数和「没问到」计数也都是这一条会话的账，换端点必须一起清 —— 否则旧端点的
+// maxMs 会让 laggy() 在新端点上继续成立，把「前置一直在抖」的结论带过去。
 func (w *frontWatch) noteEndpoint(ep string) {
 	if w == nil {
 		return
@@ -341,14 +351,33 @@ func (w *frontWatch) noteEndpoint(ep string) {
 	}
 	prev := w.endpoint
 	w.endpoint = ep
-	w.flaps = 0
-	w.unresolved = false
-	w.floodFired = false
+	w.resetSessionLocked()
 	w.mu.Unlock()
 	if prev != "" && ep != "" {
 		w.report(fmt.Sprintf(
-			"[front] 换了前置端点（%s → %s）：重握手计数清零，新会话自己重新记账", prev, ep))
+			"[front] 换了前置端点（%s → %s）：心跳与重握手计数清零，新会话自己重新记账", prev, ep))
 	}
+}
+
+// resetSessionLocked 把「这一条前置会话的账」全部清零（0.2.221）。
+//
+// 调用方必须持有 w.mu。只清统计字段，不动配置（report / onFlood / apiPort）。
+// 换端点时调用；任何后续新增的会话统计字段都必须在这里一起清掉。
+func (w *frontWatch) resetSessionLocked() {
+	w.flaps = 0
+	w.ok = 0
+	w.fail = 0
+	w.streak = 0
+	w.worst = 0
+	w.rounds = 0
+	w.lastMs = 0
+	w.maxMs = 0
+	w.healedFlaps = 0
+	w.idleReported = false
+	w.portOK = 0
+	w.portFail = 0
+	w.unresolved = false
+	w.floodFired = false
 }
 
 // setAPIPort 记下当前内核的 REST 端口（0.2.177）。
