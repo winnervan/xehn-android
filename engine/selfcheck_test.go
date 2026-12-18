@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xhwarp/android-engine/warp"
 )
 
 // TestSelfcheckVerdict 钉住 [selfcheck] 的四条结论。
@@ -18,22 +20,38 @@ func TestSelfcheckVerdict(t *testing.T) {
 		tunnel   int64
 		egress   int64
 		verdict  string
+		// wantHint / notHint 只给「文案本身是判据的一部分」的那几档用：
+		// both_low 的 hint 必须把「分不清」说出来，绝不能写「出口自测够快」。
+		wantHint string
+		notHint  string
 	}{
 		// 两档都低：端点抽奖 / 运营商。0.2.110 的 5 Mbps 端点就是这一格。
-		{"both slow", good / 8, good / 4, 0, "upstream_low"},
+		{"both slow", good / 8, good / 4, 0, "upstream_low", "", ""},
 		// 上游高、隧道低：本机转发段。0.2.107 的 9615 vs 500 KB/s 就是这一格。
-		{"upstream fast tunnel slow", good * 8, good / 2, 0, "forward_slow"},
+		{"upstream fast tunnel slow", good * 8, good / 2, 0, "forward_slow", "", ""},
 		// 隧道够快：链没问题。
-		{"ok", good * 4, good * 2, 0, "ok"},
+		{"ok", good * 4, good * 2, 0, "ok", "", ""},
 		// 没有上游基线（订阅/直连节点）时不能下「换节点」的结论。
-		{"no baseline", 0, good / 4, 0, "tunnel_slow_no_baseline"},
+		{"no baseline", 0, good / 4, 0, "tunnel_slow_no_baseline", "", ""},
 		// 测不出来 ≠ 慢。
-		{"unreachable", good, 0, 0, "tunnel_unreachable"},
+		{"unreachable", good, 0, 0, "tunnel_unreachable", "", ""},
 		// 真机原样：WARP 前置 10 MB/s，JP 出口节点自测 263 KB/s，隧道 249 KB/s。
 		// 结论必须是「出口节点是瓶颈」，而不是「本机转发慢」。
-		{"egress is the cap", 10361 * 1024, 249 * 1024, 263 * 1024, "egress_limited"},
+		{"egress is the cap", 10361 * 1024, 249 * 1024, 263 * 1024, "egress_limited", "", ""},
 		// 同上但出口自测 5 MB/s 而隧道只有 200 KB/s：这才是我们转发段的问题。
-		{"egress fast tunnel slow", 10361 * 1024, 200 * 1024, 5 * 1024 * 1024, "forward_slow"},
+		{"egress fast tunnel slow", 10361 * 1024, 200 * 1024, 5 * 1024 * 1024, "forward_slow", "", ""},
+		// 真机 0.2.221 的原文：出口 634 KB/s、隧道 172 KB/s，两个都低于地板。
+		// 出口并不比隧道快 1.5 倍以上，但也够不上「出口够快」—— 这一档以前落到
+		// default 被判成 forward_slow（「换节点无效」），把用户指向了错的方向。
+		{
+			"both low with egress", 10361 * 1024, 172 * 1024, 634 * 1024, "both_low",
+			"出口和隧道都低，分不清是节点波动还是转发，先同口径复测",
+			"出口自测够快",
+		},
+		// 出口刚好等于地板：这才够格说「出口够快」，隧道只有 172 KB/s → 转发段。
+		{"egress at floor", 10361 * 1024, 172 * 1024, good, "forward_slow", "", ""},
+		// 地板下一字节：仍然是「都低」，不许指认转发段。
+		{"egress just below floor", 10361 * 1024, 172 * 1024, good - 1, "both_low", "", ""},
 	}
 	for _, c := range cases {
 		got, hint := selfcheckVerdict(c.upstream, c.tunnel, c.egress)
@@ -42,6 +60,12 @@ func TestSelfcheckVerdict(t *testing.T) {
 		}
 		if hint == "" {
 			t.Fatalf("%s: hint 不能为空 —— 结论要能直接贴给用户看", c.name)
+		}
+		if c.wantHint != "" && !strings.Contains(hint, c.wantHint) {
+			t.Fatalf("%s: hint 里缺 %q（拿到 %q）", c.name, c.wantHint, hint)
+		}
+		if c.notHint != "" && strings.Contains(hint, c.notHint) {
+			t.Fatalf("%s: hint 不该出现 %q（拿到 %q）", c.name, c.notHint, hint)
 		}
 	}
 }
@@ -250,5 +274,55 @@ func TestSelfcheckRetryWorthCancelled(t *testing.T) {
 	// 字面 IP 真拨不通仍然不许重测（那会白等 18 秒）。
 	if selfcheckRetryWorth("1.1.1.1 → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）") {
 		t.Error("字面 IP 拨不通是真结论，不该重测")
+	}
+}
+
+// ── 0.2.222：判据两侧必须同口径，回退必须说清时间差 ─────────────────────────
+
+// TestSelfcheckProbeWindowsAligned 钉住「隧道测速与出口测速用同一对窗口」。
+//
+// 真机 0.2.221 的两个数是 634KB/s（出口，800ms 预热 + 2s 采样）和
+// 172KB/s（隧道，600ms + 1.2s）。窗口不同就不是同一个量，拿它们比出来的
+// forward_slow 不成立。现在两边都读 warp.SelfcheckProbeWindows()，
+// 这里把这对数字钉死：谁要调窗口，就得同时面对判据和这条用例。
+func TestSelfcheckProbeWindowsAligned(t *testing.T) {
+	warmup, window := warp.SelfcheckProbeWindows()
+	if warmup != 800*time.Millisecond {
+		t.Fatalf("预热窗口 = %v，期望 800ms（与历史真机口径一致）", warmup)
+	}
+	if window != 2*time.Second {
+		t.Fatalf("采样窗口 = %v，期望 2s（与历史真机口径一致）", window)
+	}
+}
+
+// TestSelfcheckEgressAge 钉住「回退到 App 回传基线时能说出它多久以前量的」。
+//
+// [selfcheck] 在出口复测失败时会把时间差写进日志（见 runSelfcheck）。
+// 时刻只挂在 session 上，不进 Snapshot —— 界面用不到，也不动给 Kotlin 的 JSON。
+func TestSelfcheckEgressAge(t *testing.T) {
+	s := newSession()
+	if age := s.egressAge(); age != 0 {
+		t.Fatalf("没测过时 egressAge 应为 0，得到 %v", age)
+	}
+	s.setEgressBps(634 * 1024)
+	age := s.egressAge()
+	if age <= 0 {
+		t.Fatal("刚写入的出口读数必须有非零年龄")
+	}
+	if age > 2*time.Second {
+		t.Fatalf("刚写入的读数年龄不该是 %v", age)
+	}
+	// 写 0 表示「这次没测到」：不许清掉已有基线，也不许把时刻刷新成现在。
+	s.setEgressBps(0)
+	if got := s.snapshot().EgressBps; got != 634*1024 {
+		t.Fatalf("setEgressBps(0) 不该清掉基线，现在 %d", got)
+	}
+	if s.egressAge() <= 0 {
+		t.Fatal("setEgressBps(0) 不该把测量时刻清掉")
+	}
+	// 新会话开始：上一轮的读数与时刻一起清掉，否则新连接会带着旧时间差。
+	s.setExit("awg", "8.8.8.8:2408", "", "")
+	if age := s.egressAge(); age != 0 {
+		t.Fatalf("新会话开始时 egressAge 应归零，得到 %v", age)
 	}
 }

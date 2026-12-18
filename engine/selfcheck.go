@@ -121,7 +121,7 @@ func selfcheckRetryWorth(why string) bool {
 	return false
 }
 
-// selfcheckVerdict 把数字压成一个结论 + 一句人话。// selfcheckVerdict 把数字压成一个结论 + 一句人话。
+// selfcheckVerdict 把数字压成一个结论 + 一句人话。
 // 纯函数，方便单测（selfcheck_test.go）。
 //
 // egressBps > 0 表示这条会话叠了第二跳出口，并且出口自己量到过速度。那时
@@ -132,6 +132,14 @@ func selfcheckRetryWorth(why string) bool {
 //
 // 10 MB/s 是 WARP 前置，隧道里走的是「WARP → JP 节点」，那节点只有 263 KB/s。
 // 结论原本写成「本机转发慢、换节点无效」，正好说反了。
+//
+// **出口和隧道都低于地板时不许判 forward_slow**（0.2.222）。
+//
+// 真机 0.2.221：egress=634KB/s、tunnel=172KB/s，两者都低于 1 MB/s 的地板，
+// 却是**两次不同口径的测量**（出口 800ms 预热 + 2s 采样，隧道 600ms + 1.2s），
+// 中间还隔着十几秒。这种读数只能说「这条链此刻就是慢」，分不出慢在节点还是
+// 慢在转发段 —— 判成 forward_slow 会让用户去换一台根本换不动的机器。
+// 以前 `default` 分支不检查 egress 是否够快，就是这个误判的来源。
 func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint string) {
 	if tunnelBps <= 0 {
 		// 隧道测不出数据只有两种可能：隧道没在转发，或测速端点本身被墙。
@@ -168,6 +176,11 @@ func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint st
 			// 隧道跑到了出口能力的 2/3 以上：这就是出口节点的上限。
 			return "egress_limited",
 				"瓶颈在出口节点本身：隧道速度≈该节点自测速度，换国家/换节点才有用"
+		case egressBps < selfcheckGoodBps:
+			// 两个数都低于地板：谁也别怪。hint 里绝不能出现「出口自测够快」——
+			// 那正是这一档被误判时写错的那句话。
+			return "both_low",
+				"出口和隧道都低，分不清是节点波动还是转发，先同口径复测"
 		default:
 			return "forward_slow",
 				"出口节点自测够快而隧道慢：瓶颈在本机转发段，换节点无效"
@@ -273,14 +286,32 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 		upstreamBps = wb.verifiedBpsFor(proto, endpoint)
 	}
 	// 出口自己量到的速度（Kotlin 侧回传）：有它就用它当基线，见 selfcheckVerdict。
-	egressBps := e.sess.snapshot().EgressBps
+	snap := e.sess.snapshot()
+	egressBps, egressKind := snap.EgressBps, snap.Egress
+	// 判据马上就要用出口这个数，而它可能是十几秒前用**另一个窗口**量的（0.2.222）。
+	//
+	// 隧道这一次刚量完，现在紧接它再量一次出口：两边都用 800ms 预热 + 2s 采样，
+	// 中间不夹睡眠，这才是「同口径背靠背」。量不到就回退回传基线，但把
+	// 「那个数是多久以前量的」写进日志 —— 读者得能看出两个数不同时刻。
+	egressNote := ""
+	if tunnelBps > 0 && tunnelBps < selfcheckGoodBps && egressKind != "" {
+		if !e.selfcheckStillOn(endpoint) {
+			return
+		}
+		if bps, note := e.remeasureEgressBackToBack(); bps > 0 {
+			egressBps, egressNote = bps, note
+		} else {
+			egressNote = fmt.Sprintf("%s；改用 App 回传基线 %s（实测于 %s 前，与隧道测速不同窗口）",
+				note, kbPerSec(egressBps), e.sess.egressAge().Round(time.Second))
+		}
+		e.sess.logf("[selfcheck] 出口复测：%s", egressNote)
+	}
 	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps, egressBps)
 	// 同一份结论写两处：日志给人看过程，快照给界面看结果（首页那颗胶囊）。
 	//
 	// 有出口时打印**出口**的速度而不是上游：真机日志里出现过
 	// `upstream=n/a tunnel=534KB/s`，读的人根本不知道 534 是「走完 JP 节点之后」
 	// 的速度，而 JP 节点自己只有 284 KB/s —— 那才是这条链的瓶颈。
-	egressKind := e.sess.snapshot().Egress
 	e.sess.setSelfcheck(verdict, hint, upstreamBps/1024, tunnelBps/1024, egressBps/1024, egressKind)
 	switch {
 	case egressBps > 0:
@@ -294,6 +325,34 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 		e.sess.logf("[selfcheck] ep=%s proto=%s upstream=%s tunnel=%s verdict=%s hint=%s",
 			endpoint, proto, kbPerSec(upstreamBps), kbPerSec(tunnelBps), verdict, hint)
 	}
+}
+
+// remeasureEgressBackToBack 紧接隧道测速之后再量一次出口，**窗口与隧道一致**。
+//
+// 0.2.222：判据用到的两个数必须同口径。隧道那一次走
+// warp.systemTunnelBpsVia，出口这一次走 warp.MeasureViaLocalSocks ——
+// 后者是**不带 Tuned 的通用版**，两边都用 800ms 预热 + 2s 采样。
+// 这里刻意不用 MeasureViaLocalSocksTuned：窗口写死在调用点时，
+// 将来谁调了 speedProbeWarmup/Window，这两条路就会悄悄分叉，
+// 而误判正是这么来的。
+//
+// 返回 (0, 原因) 表示这次没量到，调用方回退到 App 回传的基线。
+func (e *Engine) remeasureEgressBackToBack() (int64, string) {
+	wb := e.warpBackendOf()
+	if wb == nil {
+		return 0, "没有隧道会话，量不了出口"
+	}
+	addr, kind := egressSpeedProxyAddr(wb.nativeEgressMixedPort(), wb.SocksAddr())
+	if addr == "" {
+		return 0, "mixed-port 与会话 SOCKS 都还没起来，量不了出口"
+	}
+	// 预算给够：预热 + 采样 2.8s，再加 4 条流的建连余量。
+	bps, why := warp.MeasureViaLocalSocks(context.Background(), addr, 4, 12*time.Second)
+	if bps <= 0 {
+		return 0, fmt.Sprintf("经 %s %s 没拿到数据（%s）", kind, addr, why)
+	}
+	return bps, fmt.Sprintf("经 %s %s 同窗口复测 %s（预热/采样与隧道测速一致）",
+		kind, addr, kbPerSec(bps))
 }
 
 // logDNSDiagnosis 打一行 DNS 自诊 + 一行判读（0.2.176）。

@@ -696,6 +696,12 @@ private fun StatusCard(
                                 tr(lang, "出口节点慢·换节点", "Exit node slow"),
                                 scheme.secondaryContainer, scheme.onSecondaryContainer,
                             )
+                            // 0.2.222：出口与隧道都低于地板。这一档不许指认转发段 ——
+                            // 两个数都低时分不清是节点在抖还是我们这段慢，只说「先复测」。
+                            "both_low" -> Triple(
+                                tr(lang, "都慢·先复测", "Both slow"),
+                                scheme.surfaceVariant, scheme.onSurfaceVariant,
+                            )
                             "tunnel_unreachable" -> Triple(
                                 tr(lang, "隧道测不出数据", "Tunnel silent"),
                                 scheme.errorContainer, scheme.onErrorContainer,

@@ -116,13 +116,18 @@ var tunnelProbeTargets = []struct {
 // 四种的下一刀完全不同（修 DNS / 换 IP / 换目标 / 修转发）。所以把原因带出来。
 func measureSystemTunnelBpsWithReason(ctx context.Context, streams int) (int64, string) {
 	var lastWhy string
-	// 每条目标各自一份预算：第一条 12s 是历史值（单次拨号 5s + 预热 600ms +
-	// 采样 1200ms 留够余量），后面两条只给 8s —— 到那时候已经是兜底，
-	// 不该再让整份 [selfcheck] 拖过 30 秒。
+	// 每条目标各自一份预算：第一条 13s（拨号 3s + TLS 握手 5s + 预热 800ms +
+	// 采样 2s，留够余量），后面只给 10s —— 到那时候已经是兜底，不该再让
+	// 整份 [selfcheck] 拖过 30 秒。
+	//
+	// 0.2.222：窗口从 600ms/1200ms 改成 speedProbeWarmup/speedProbeWindow
+	// （800ms/2s），与出口测速**逐字一致**。判据要拿这两个数相比，
+	// 窗口不同就是在比两种口径的量 —— 真机 0.2.221 的 634KB/s vs 172KB/s
+	// 正是这样被误判成 forward_slow 的。
 	for i, target := range tunnelProbeTargets {
-		budget := 12 * time.Second
+		budget := 13 * time.Second
 		if i > 0 {
-			budget = 8 * time.Second
+			budget = 10 * time.Second
 		}
 		bps, why := systemTunnelBpsVia(ctx, target.host, target.path, streams, budget)
 		if bps > 0 {
@@ -183,8 +188,12 @@ func systemTunnelBpsVia(ctx context.Context, host, path string, streams int, bud
 	// 用带 path 的那一版：不同源的大文件路径不一样（`/__down?bytes=`、
 	// `/files/10Mb.dat`、`/10mb.test`），复用 speedProbeVia 会一律去要
 	// `/__down?bytes=...`，proof.ovh 和 cachefly 上就是 404。
+	//
+	// 预热/采样窗口与出口测速（MeasureViaLocalSocks）**同源**（0.2.222）：
+	// 两边都读 SelfcheckProbeWindows()，谁改了都是两边一起变。
+	warmup, window := SelfcheckProbeWindows()
 	return speedProbePathViaTO(dctx, open, host, path, streams,
-		600*time.Millisecond, 1200*time.Millisecond, speedProbeConnectTO)
+		warmup, window, speedProbeConnectTO)
 }
 
 // ProbeSystemTunnelBpsWithReason 是 measureSystemTunnelBpsWithReason 的导出壳（0.2.171）。

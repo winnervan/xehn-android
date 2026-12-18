@@ -38,6 +38,18 @@ const (
 	speedProbeBytes = 64 << 20
 )
 
+// SelfcheckProbeWindows 是 [selfcheck] 判据两侧共用的测量窗口（预热、采样）。
+//
+// 判据要拿「系统隧道」和「出口节点」两个数相比，窗口不同就是在比两种口径的量
+// （0.2.222，真机 0.2.221：出口 634KB/s 用 800ms+2s 量、隧道 172KB/s 用
+// 600ms+1.2s 量，被判成 forward_slow）。现在 diag_system.go 的
+// systemTunnelBpsVia 和 socks_speed.go 的 MeasureViaLocalSocks 都读这个函数，
+// 常量只有一处，改了两侧一起变；engine 侧的
+// TestSelfcheckProbeWindowsAligned 把这对数字钉住。
+func SelfcheckProbeWindows() (warmup, window time.Duration) {
+	return speedProbeWarmup, speedProbeWindow
+}
+
 // speedProbeDialer 打开一条到测速端点的**裸 TCP 连接**；TLS 由本文件负责，
 // 这样各条路径（gVisor netstack / Psiphon 隧道 / SOCKS）只要会拨 TCP 就能复用。
 type speedProbeDialer func(ctx context.Context) (net.Conn, error)

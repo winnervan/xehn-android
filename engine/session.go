@@ -79,8 +79,12 @@ type Snapshot struct {
 	ExitColo      string `json:"exitColo"`
 	ExitInfoState string `json:"exitInfoState"` // "" | pending | ok | failed
 
-	// Selfcheck 是连上约 8 秒后那条 [selfcheck] 的结论（"" = 还没跑完）：
-	// ok / forward_slow / upstream_low / tunnel_slow_no_baseline / tunnel_unreachable。
+	// Selfcheck 是连上约 15 秒后那条 [selfcheck] 的结论（"" = 还没跑完）：
+	// ok / forward_slow / upstream_low / tunnel_slow_no_baseline /
+	// tunnel_unreachable / egress_limited / both_low。
+	//
+	// both_low（0.2.222）是「出口和隧道都低于地板」那一档：两个数都低时分不出
+	// 慢在节点还是慢在本机转发，界面给「先同口径复测」，不指向任何一台机器。
 	//
 	// 为什么塞进快照而不是只写日志：判据（docs/kb-index.md 那三条）是确定的，
 	// 用户不该为了看一个结论去分享日志。首页读它显示一颗小胶囊就够；
@@ -141,10 +145,14 @@ type Snapshot struct {
 // single process, so a mutex is the whole concurrency story (see
 // docs/porting-analysis.md, section 5).
 type session struct {
-	mu      sync.Mutex
-	snap    Snapshot
-	log     []string
-	logSink LogSink
+	mu   sync.Mutex
+	snap Snapshot
+	log  []string
+	// egressAt 是 EgressBps 的测量时刻（零值 = 没测过）。不放进 Snapshot：
+	// 它只服务于 [selfcheck] 的日志（「这个数是多久以前量的」），界面用不到，
+	// 也没必要动给 Kotlin 的 JSON 契约。
+	egressAt time.Time
+	logSink  LogSink
 }
 
 // logRingMax 控制进程内 Go 日志缓冲容量（完整日志按滚动上限落盘在 VpnLog）。
@@ -217,6 +225,7 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 	s.snap.SelfUpKBps, s.snap.SelfTunKBps, s.snap.SelfEgressKBps = 0, 0, 0
 	s.snap.SelfEgressKind = ""
 	s.snap.EgressBps = 0
+	s.egressAt = time.Time{}
 	s.mu.Unlock()
 }
 
@@ -242,8 +251,23 @@ func (s *session) setEgressBps(bps int64) {
 	s.mu.Lock()
 	if bps > 0 {
 		s.snap.EgressBps = bps
+		s.egressAt = time.Now()
 	}
 	s.mu.Unlock()
+}
+
+// egressAge 返回「当前 EgressBps 是多久以前量的」（0 = 还没测过）。
+//
+// [selfcheck] 用它把「两个数不同时刻」写进日志（0.2.222）：出口测速在
+// App 侧连上出口后就跑，而隧道测速要等到 15 秒后 —— 复测失败回退时，
+// 读者必须看得出这两个数不是同一瞬间的。
+func (s *session) egressAge() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snap.EgressBps <= 0 || s.egressAt.IsZero() {
+		return 0
+	}
+	return time.Since(s.egressAt)
 }
 
 // setSelfcheck 写入 [selfcheck] 的结论与两个数字（KB/s）。

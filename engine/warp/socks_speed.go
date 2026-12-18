@@ -45,8 +45,9 @@ func SocksAddrUsable(addr string) (string, bool) {
 func MeasureViaLocalSocks(
 	ctx context.Context, socksAddr string, streams int, budget time.Duration,
 ) (int64, string) {
-	return MeasureViaLocalSocksTuned(ctx, socksAddr, streams,
-		speedProbeWarmup, speedProbeWindow, budget)
+	// 窗口走共用访问器：与系统隧道测速逐字同源（见 SelfcheckProbeWindows）。
+	warmup, window := SelfcheckProbeWindows()
+	return MeasureViaLocalSocksTuned(ctx, socksAddr, streams, warmup, window, budget)
 }
 
 // MeasureViaLocalSocksTuned 是 MeasureViaLocalSocks 的可调版：预热段与采样窗都能指定。

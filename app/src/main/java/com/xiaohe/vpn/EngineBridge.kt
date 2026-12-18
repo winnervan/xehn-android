@@ -1248,9 +1248,12 @@ data class VpnState(
      */
     val socks: String = "",
     /**
-     * 连上约 8 秒后引擎给的链路结论（[selfcheck]）：
-     * ok / forward_slow / upstream_low / tunnel_slow_no_baseline / tunnel_unreachable。
+     * 连上约 15 秒后引擎给的链路结论（[selfcheck]）：
+     * ok / forward_slow / upstream_low / tunnel_slow_no_baseline / tunnel_unreachable /
+     * egress_limited / both_low。
      * "" = 还没跑完（或尚未连接）。判据见 docs/kb-index.md 那三条。
+     * both_low（0.2.222）= 出口与隧道都低于地板：分不清是节点波动还是转发，
+     * 界面只提示「先同口径复测」，不指向任何一台机器。
      */
     val selfcheck: String = "",
     /** 结论的一句话说明（引擎给的 hint，直接用，不在界面里重写判据）。 */
