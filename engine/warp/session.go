@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	urlpkg "net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -338,8 +339,11 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 	// **必须在 newTunnel(run) 建立 fd 隧道之前完成**：如果先建 fd 隧道，同一个
 	// WARP 账号私钥同时存在两条活跃 WireGuard 设备，会互相竞争对端会话并把刚建好
 	// 的状态踢乱。
+	// 已经有历史可用端点或速度记录时不做 fd 预扫描：预扫描要等满 15s 才出结果，
+	// 而优先候选本来就要马上握手；按 KnownBps 排好序直接试更快（0.2.223）。
 	var pick endpointPick
-	if o.MinSpeedBps > 0 && tunFD > 0 && o.Endpoint == "" && len(o.Ports) > 0 && len(cands) > 0 {
+	if o.MinSpeedBps > 0 && tunFD > 0 && o.Endpoint == "" && len(o.Ports) > 0 && len(cands) > 0 &&
+		len(o.PreferList) == 0 && len(o.KnownBps) == 0 {
 		budget := 15 * time.Second
 		if left := time.Until(deadline); left < budget {
 			budget = left
@@ -520,6 +524,7 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 					tryBudget, o.HandshakeTimeout))
 			}
 			if !tn.handshake(ctx, endpoint, tryBudget) {
+				o.report(fmt.Sprintf("%s 握手没完成（预算 %s），换下一个端点", endpoint, tryBudget))
 				continue
 			}
 			o.report(fmt.Sprintf("%s 握手成功，验证出口…", endpoint))
@@ -713,6 +718,94 @@ func candidates(o Options) ([]netip.Addr, error) {
 		for _, ip := range ips {
 			if ip != a {
 				out = append(out, ip)
+			}
+		}
+		ips = out
+	}
+	// 有实测速度记录时按速度排候选：命中的端点（ip:port 的端口在本次要试的端口里）
+	// 按 bps 降序排到前面，同 IP 跨端口取最大 bps；没命中的保持原序。
+	// 这样「先到先得」变成「先试历史最快的」，也避免把整段预算花在慢端点上了才轮到好端点。
+	// Prefer 是上一次成功的端点，优先级最高；接着才是 PreferList 的历史
+	// 可用端点。两者都不能被 KnownBps 的速度排序挤到后面。
+	var prefIPs []netip.Addr
+	{
+		seenPref := make(map[netip.Addr]bool, len(o.PreferList)+1)
+		if a, ok := parseEndpointIP(o.Prefer); ok {
+			a = a.Unmap()
+			seenPref[a] = true
+			prefIPs = append(prefIPs, a)
+		}
+		for _, s := range o.PreferList {
+			if a, ok := parseEndpointIP(s); ok {
+				a = a.Unmap()
+				if !seenPref[a] {
+					seenPref[a] = true
+					prefIPs = append(prefIPs, a)
+				}
+			}
+		}
+	}
+	var speedHead []netip.Addr
+	{
+		portOK := make(map[int]bool, len(o.Ports))
+		for _, p := range o.Ports {
+			portOK[p] = true
+		}
+		ipBps := make(map[netip.Addr]int64, len(o.KnownBps))
+		for ep, bps := range o.KnownBps {
+			if bps <= 0 {
+				continue
+			}
+			host, portStr, err := net.SplitHostPort(ep)
+			if err != nil {
+				host = ep
+				portStr = ""
+			}
+			if portStr != "" {
+				if port, perr := strconv.Atoi(portStr); perr != nil || !portOK[port] {
+					continue
+				}
+			}
+			a, perr := netip.ParseAddr(host)
+			if perr != nil {
+				continue
+			}
+			a = a.Unmap()
+			if prev, ok := ipBps[a]; !ok || bps > prev {
+				ipBps[a] = bps
+			}
+		}
+		if len(ipBps) > 0 {
+			speedHead = make([]netip.Addr, 0, len(ipBps))
+			for a := range ipBps {
+				speedHead = append(speedHead, a)
+			}
+			sort.SliceStable(speedHead, func(i, j int) bool {
+				return ipBps[speedHead[i]] > ipBps[speedHead[j]]
+			})
+		}
+	}
+	if len(speedHead) > 0 {
+		out := make([]netip.Addr, 0, len(ips)+len(speedHead))
+		seen := make(map[netip.Addr]bool, len(ips)+len(speedHead))
+		// PreferList 的端点必须留在最前（用户/上次成功的首选语义）；
+		// 其余候选里，有历史速度记录的按 bps 降序排到前面，没记录的保持原序。
+		for _, a := range prefIPs {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
+			}
+		}
+		for _, a := range speedHead {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
+			}
+		}
+		for _, a := range ips {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
 			}
 		}
 		ips = out

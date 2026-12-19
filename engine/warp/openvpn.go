@@ -278,6 +278,8 @@ type OpenVPNOptions struct {
 	// UnderlayPreferList 是「历史验证过能用」的上游端点，整体排到候选最前。
 	// 见 warp.Options.PreferList：只重排不排除，失效了后面的池子照试。
 	UnderlayPreferList []string
+	// UnderlayKnownBps 是上游端点（ip:port）→ 历史实测吞吐，用来按速度排序候选。
+	UnderlayKnownBps map[string]int64
 	// UnderlayOnVerified 在某个上游端点通过出口验证时回调（用于落盘复用）。
 	UnderlayOnVerified func(endpoint string, bps int64)
 	IPv6               bool
@@ -1183,6 +1185,7 @@ func OpenUnderlay(ctx context.Context, o OpenVPNOptions) (*Session, error) {
 		Endpoint:         o.UnderlayEndpoint,
 		Prefer:           o.UnderlayPrefer,
 		PreferList:       o.UnderlayPreferList,
+		KnownBps:         o.UnderlayKnownBps,
 		OnVerified:       o.UnderlayOnVerified,
 		IPv6:             o.IPv6,
 		Sample:           2,

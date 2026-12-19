@@ -413,14 +413,14 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			Proto:      req.Proto,
 			Endpoint:   req.Endpoint,
 			Prefer:     b.preferEndpoint(req.Proto),
-			PreferList: b.loadVerified(req.Proto, 8),
-			KnownBps:   b.loadVerifiedBps(req.Proto, 8),
+			PreferList: b.loadVerified(req.Proto, 24),
+			KnownBps:   b.loadVerifiedBps(req.Proto, 24),
 			OnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(req.Proto, endpoint, bps)
 			},
 			IPv6:             req.IPv6,
 			Sample:           2,
-			HandshakeTimeout: 20 * time.Second,
+			HandshakeTimeout: 4 * time.Second,
 			VerifyTimeout:    8 * time.Second,
 			// 上游速度地板：见 nativeFrontMinSpeedBps 的说明（0.2.206 从 400 KB/s 提到 800 KB/s）。
 			MinSpeedBps:   nativeFrontMinSpeedBps,

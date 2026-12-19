@@ -361,7 +361,8 @@ func (b *warpBackend) RefreshVPNGateNodes(ctx context.Context, subMode bool, rep
 		return warp.FetchVPNGate(ctx, warp.VPNGateFetchOptions{
 			UnderlayProto:      "awg",
 			UnderlayPrefer:     b.preferEndpoint("awg"),
-			UnderlayPreferList: b.loadVerified("awg", 8),
+			UnderlayPreferList: b.loadVerified("awg", 24),
+			UnderlayKnownBps:   b.loadVerifiedBps("awg", 24),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified("awg", endpoint, bps)
 			},
@@ -601,7 +602,8 @@ func (b *warpBackend) connectOpenVPN(
 	// 等于把网络质量的随机性直接甩给用户；这里最多试 openvpnMaxTries 个。
 	const openvpnMaxTries = 5
 	prefer := b.preferEndpoint(req.Proto)
-	preferList := b.loadVerified(req.Proto, 8)
+	preferList := b.loadVerified(req.Proto, 24)
+	knownBps := b.loadVerifiedBps(req.Proto, 24)
 	ids = b.freshOpenVPNIDs(ids, report)
 
 	tried := 0
@@ -627,6 +629,7 @@ func (b *warpBackend) connectOpenVPN(
 			UnderlayEndpoint:   req.Endpoint,
 			UnderlayPrefer:     prefer,
 			UnderlayPreferList: preferList,
+			UnderlayKnownBps:   knownBps,
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(req.Proto, endpoint, bps)
 			},
@@ -1153,7 +1156,8 @@ func (b *warpBackend) TestOpenVPNNodes(
 		under, err = warp.OpenUnderlayWithFallback(ctx, warp.OpenVPNOptions{
 			UnderlayProto:      proto,
 			UnderlayPrefer:     b.preferEndpoint(proto),
-			UnderlayPreferList: b.loadVerified(proto, 8),
+			UnderlayPreferList: b.loadVerified(proto, 24),
+			UnderlayKnownBps:   b.loadVerifiedBps(proto, 24),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(proto, endpoint, bps)
 			},
@@ -2724,7 +2728,8 @@ func (b *warpBackend) connectPsiphon(
 		UnderlayProto:      req.Proto,
 		UnderlayEndpoint:   req.Endpoint,
 		UnderlayPrefer:     b.preferEndpoint(req.Proto),
-		UnderlayPreferList: b.loadVerified(req.Proto, 8),
+		UnderlayPreferList: b.loadVerified(req.Proto, 24),
+		UnderlayKnownBps:   b.loadVerifiedBps(req.Proto, 24),
 		UnderlayOnVerified: func(endpoint string, bps int64) {
 			b.rememberVerified(req.Proto, endpoint, bps)
 		},
@@ -5098,7 +5103,7 @@ func (b *warpBackend) connectPlainWARP(
 		//
 		// 原因就是这个 Dial 调用：全项目只有 OpenVPN / Psiphon / vpngate 三条
 		// 路径传了 OnVerified，**用户最常用的普通 WARP 连接一条都没记**。
-		PreferList: b.loadVerified(req.Proto, 8),
+		PreferList: b.loadVerified(req.Proto, 24),
 		OnVerified: func(endpoint string, bps int64) {
 			b.rememberVerified(req.Proto, endpoint, bps)
 		},
@@ -5113,7 +5118,7 @@ func (b *warpBackend) connectPlainWARP(
 		// 下面那段速度地板整段跳过（session.go 要求 tn.stack() != nil），
 		// 于是取「第一个握手成功」的。KnownBps 让上一轮量到的速度能复用，
 		// SpeedTries=2 让本次能真比两个端点。
-		KnownBps: b.loadVerifiedBps(req.Proto, 8),
+		KnownBps: b.loadVerifiedBps(req.Proto, 24),
 		IPv6:     req.IPv6,
 		Sample:   2, // 14 个 /24 × 2 = 28 个候选
 		// 单次尝试短一点，才能在被墙的端口上快速换下一个；具体值来自设置。

@@ -592,6 +592,7 @@ type VPNGateFetchOptions struct {
 	// UnderlayPreferList / UnderlayOnVerified：复用「实测能过数据」的端点，
 	// 避免每次刷新都从 29 个随机端点重扫一遍（见 warp.Options.PreferList）。
 	UnderlayPreferList []string
+	UnderlayKnownBps   map[string]int64
 	UnderlayOnVerified func(endpoint string, bps int64)
 	// UnderlaySkip / UnderlaySkips 指定本次不要试的端点（ip 或 ip:port），用于重试切换。
 	UnderlaySkip  string
@@ -925,6 +926,25 @@ func fetchVPNGateTextWithFallback(ctx context.Context, o VPNGateFetchOptions) (s
 				for _, ep := range deadEndpoints {
 					attemptOpts.UnderlayPreferList = filterEndpointOut(attemptOpts.UnderlayPreferList, ep)
 				}
+				if len(attemptOpts.UnderlayKnownBps) > 0 {
+					known := make(map[string]int64, len(attemptOpts.UnderlayKnownBps))
+					for k, v := range attemptOpts.UnderlayKnownBps {
+						known[k] = v
+					}
+					for _, ep := range deadEndpoints {
+						delete(known, ep)
+						// 速度缓存的 key 可能只记了 IP 或换了端口写法：同 IP 的记录一并清掉，
+						// 免得排序时又把刚死掉的端点顶到前面。
+						if ip, ok := parseEndpointIP(ep); ok {
+							for k := range known {
+								if kip, kok := parseEndpointIP(k); kok && kip == ip {
+									delete(known, k)
+								}
+							}
+						}
+					}
+					attemptOpts.UnderlayKnownBps = known
+				}
 			}
 			// 前两轮如果抓列表本身都在快协议上失败，记一次快协议失败触发回退到 wg/masque/masque-h2。
 			if attempt >= 2 {
@@ -1070,6 +1090,7 @@ func dialFetchUnderlay(ctx context.Context, o VPNGateFetchOptions) (*Session, er
 			SkipList:         o.UnderlaySkips,
 			Prefer:           o.UnderlayPrefer,
 			PreferList:       o.UnderlayPreferList,
+			KnownBps:         o.UnderlayKnownBps,
 			OnVerified:       o.UnderlayOnVerified,
 			IPv6:             o.IPv6,
 			Sample:           2,

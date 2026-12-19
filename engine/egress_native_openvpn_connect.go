@@ -134,12 +134,12 @@ const (
 	nativeFrontMinSpeedBps = 800_000
 	nativeFrontSpeedTries  = 2
 
-	// nativeRelayRankCollectWindow 是「第一条候选预热通过之后，再多等多久」
-	// 去收集其它候选的成绩。
+	// nativeRelayRankCollectWindow 是「第一条候选预热通过之后」的最长收集窗。
 	//
-	// 3s 而不是等满预热窗：等满等于每次连接多花十几秒，而 0.2.201 的日志里
-	// 备选通常比第一条晚 0–3s 通过（第 3 个候选 14s 才通过时，前两个根本没通过，
-	// 那种情况等再久也等不到）。
+	// 新逻辑：第一条通过后继续等剩余候选跑完再排名（0.2.223）。这个 3s 只用来
+	// 在候选迟迟不返回时报告进度、提醒正在等；真正结束收集的条件是「剩余候选
+	// 都出了结果」或「通过数到 nativeRelayRankMax」或总预算到点，不再因为
+	// 窗口到了就提前按已有成绩挑（那样会丢掉随后通过且更快的备选）。
 	nativeRelayRankCollectWindow = 3 * time.Second
 
 	// nativeRelayRankMax 是参与排名的最多候选数（3 条都要量就太久了）。
@@ -173,13 +173,6 @@ const (
 
 	// nativeRelayRankStreams 是量速的并发流数（与出口测速一致）。
 	nativeRelayRankStreams = 4
-
-	// nativeRelayRankMinGain 是「值得换掉第一条」的最小倍数。
-	//
-	// 同一条链路的历史单次读数宽得离谱（63 / 300 / 439 / 1365 / 3060 KB/s），
-	// 所以 1.0–1.4 倍的「更快」全是噪声。1.5 倍才认为是真的更快 ——
-	// 而 0.2.201 里那种数量级差异照样能选出来。
-	nativeRelayRankMinGain = 1.5
 
 	//
 	// 必须**大于**出站自己的握手上限才有效：4s 会让每次请求都在握手中间被取消，
@@ -283,8 +276,8 @@ func egressProbeURL(attempt int) string {
 // 剩下 5 个**一次都没被试过**，只能靠用户再点一次连接才轮到。5 条并行预热把
 // 「一次点击能覆盖的中继数」从 3 提到 5，失败轮时长不变。
 //
-// 成功路径不受影响：第一条通过后仍是 3s 收集窗 + 最多 nativeRelayRankMax(3) 条排名，
-// 与宽度无关。
+// 成功路径不受影响：第一条通过后等剩余候选跑完再排名（最多 nativeRelayRankMax(3)
+// 条，0.2.223），与宽度无关。
 const nativeEgressAltCount = 4
 
 // nativeEgressCandidates 是一次连接里渲染进配置的出口候选。
@@ -796,7 +789,6 @@ func (b *warpBackend) rankWarmedRelays(
 		bps int64
 	}
 	var ok []scored
-	var firstBps int64
 	for i, w := range passed {
 		if err := ctx.Err(); err != nil {
 			return passed[0], err
@@ -823,33 +815,14 @@ func (b *warpBackend) rankWarmedRelays(
 		}
 		report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 实测 ≈%d KB/s",
 			i+1, len(passed), w.node, bps/1024))
-		if i == 0 {
-			firstBps = bps
-		}
 		ok = append(ok, scored{w: w, bps: bps})
 	}
 	if len(ok) == 0 {
 		return passed[0], fmt.Errorf("预热通过的 %d 条候选都量不出速度", len(passed))
 	}
 	// 按速度降序（稳定排序：同分时保持「先到」的次序）。
+	// 全部候选都测过之后直接取最快的，不再因为「没快够 1.5 倍」退回第一条。
 	sort.SliceStable(ok, func(i, j int) bool { return ok[i].bps > ok[j].bps })
-	// 第一名没比第一条通过的那条快 nativeRelayRankMinGain 倍时，仍用第一条：
-	// 单次读数噪声大（同一条链路 63 / 300 / 439 / 1365 / 3060 KB/s），
-	// 1.0–1.4 倍的差异全是噪声，为它多切一次组不值得。
-	if firstBps > 0 && float64(ok[0].bps) < float64(firstBps)*nativeRelayRankMinGain {
-		for i := range ok {
-			if ok[i].w.name == passed[0].name {
-				if i != 0 {
-					report(fmt.Sprintf(
-						"OpenVPN 出口：最快的 %s（≈%d KB/s）没比第一条（≈%d KB/s）快 %g 倍，用第一条",
-						ok[0].w.node, ok[0].bps/1024, firstBps/1024, nativeRelayRankMinGain))
-					first := ok[i]
-					ok = append([]scored{first}, append(ok[:i], ok[i+1:]...)...)
-				}
-				break
-			}
-		}
-	}
 	// 依次试：最快的那条若「确认数据面」不过，还能退到下一条，
 	// 而不是一次复核失败就把整轮判死（旧行为是 continue 等其它候选，这里等价）。
 	var lastErr error
@@ -981,18 +954,24 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 
 collect:
 	for {
-		if remaining <= 0 && len(passed) == 0 {
+		if remaining <= 0 {
 			break collect
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-collectC:
-			// 收集窗口到：不再等剩下的候选，直接进入排名。
+			// 收集窗到：先把已通过的报出来，但**还要等剩余候选跑完** ——
+			// 只要还有一条没出结果，就不能按「先到的这几条」提前收尾，
+			// 否则会漏掉一条其实更快的候选。等 remaining 归零后再统一排名。
 			report(fmt.Sprintf(
-				"OpenVPN 出口：预热已通过 %d 条（还有 %d 条没出结果），不再等，按实测速度挑",
+				"OpenVPN 出口：预热已通过 %d 条（还有 %d 条没出结果），等剩余候选跑完再按实测速度挑",
 				len(passed), remaining))
-			break collect
+			collectC = nil
+			if collectTimer != nil {
+				collectTimer.Stop()
+			}
+			continue
 		case r := <-results:
 			remaining--
 			if r.err != nil {

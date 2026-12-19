@@ -19,7 +19,7 @@ import (
 // 差了一个数量级，「谁先握上手就用谁」等于把速度交给运气。用户已确认
 // 「连接时间多几秒可以接受」，所以改成收集 + 各量一小段 + 挑最快。
 //
-// 这里只测两件纯逻辑：① 按 bps 降序且同分保持「先到」次序；② 不够倍数就不换。
+// 这里只测两件纯逻辑：① 按 bps 降序且同分保持「先到」次序；② 不再设最小倍数。
 func TestRelayRankSortAndMinGain(t *testing.T) {
 	type cand struct {
 		name string
@@ -48,21 +48,21 @@ func TestRelayRankSortAndMinGain(t *testing.T) {
 		t.Fatalf("同分时应保持先到的在前，拿到 %q", got[0].name)
 	}
 
-	// ③ 最小倍数：不到 1.5 倍不值得为它多切一次组。
+	// ③ 不再设最小倍数：实测稍快也排前面（哪怕只快 1 KB/s），
+	//    速度排序是纯降序，窗口结束后不再因为「不够 1.5 倍」退回先到的那条。
 	cases := []struct {
 		first, best int64
-		wantSwitch  bool
 	}{
-		{300 * 1024, 320 * 1024, false}, // 1.07x 噪声
-		{300 * 1024, 440 * 1024, false}, // 1.47x 还是噪声
-		{300 * 1024, 460 * 1024, true},  // 1.53x 可信
-		{226 * 1024, 2600 * 1024, true}, // 真机那种数量级差
+		{300 * 1024, 300*1024 + 1024}, // 稍快
+		{300 * 1024, 440 * 1024},      // 1.47x
+		{300 * 1024, 460 * 1024},      // 1.53x
+		{226 * 1024, 2600 * 1024},     // 真机那种数量级差
 	}
 	for _, c := range cases {
-		switchFlag := float64(c.best) >= float64(c.first)*nativeRelayRankMinGain
-		if switchFlag != c.wantSwitch {
-			t.Fatalf("%d → %d：期望换=%v，判据给的是 %v（阈值 %g）",
-				c.first/1024, c.best/1024, c.wantSwitch, switchFlag, nativeRelayRankMinGain)
+		got := rank([]cand{{"first", c.first}, {"best", c.best}})
+		if got[0].name != "best" {
+			t.Fatalf("%d → %d：纯速度排序应先试更快的，拿到 %q",
+				c.first/1024, c.best/1024, got[0].name)
 		}
 	}
 

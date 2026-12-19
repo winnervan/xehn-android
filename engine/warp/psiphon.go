@@ -149,6 +149,8 @@ type PsiphonOptions struct {
 	// UnderlayPreferList / UnderlayOnVerified 见 Options.PreferList 与 OnVerified：
 	// 把「实测能过数据」的端点整批复用，避免每次连接都把 29 个端点重扫一遍。
 	UnderlayPreferList []string
+	// UnderlayKnownBps 是上游端点（ip:port）→ 历史实测吞吐，用于按速度排候选。
+	UnderlayKnownBps   map[string]int64
 	UnderlayOnVerified func(endpoint string, bps int64)
 	IPv6               bool
 	HandshakeTimeout   time.Duration
@@ -1282,6 +1284,7 @@ func dialPsiphonOnceImpl(
 		Endpoint:         o.UnderlayEndpoint,
 		Prefer:           o.UnderlayPrefer,
 		PreferList:       o.UnderlayPreferList,
+		KnownBps:         o.UnderlayKnownBps,
 		OnVerified:       o.UnderlayOnVerified,
 		Skip:             skip,
 		IPv6:             o.IPv6,
@@ -1518,6 +1521,7 @@ func OpenPsiphonUnderlay(ctx context.Context, o PsiphonOptions) (*Session, error
 		Endpoint:         o.UnderlayEndpoint,
 		Prefer:           o.UnderlayPrefer,
 		PreferList:       o.UnderlayPreferList,
+		KnownBps:         o.UnderlayKnownBps,
 		OnVerified:       o.UnderlayOnVerified,
 		IPv6:             o.IPv6,
 		Sample:           2,
