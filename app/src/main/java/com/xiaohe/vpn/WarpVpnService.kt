@@ -1614,7 +1614,7 @@ class WarpVpnService : VpnService() {
                 if (node.cc.isNotBlank()) n.cc.equals(node.cc, ignoreCase = true)
                 else n.country == node.country
             // 退路：上一个赌的节点更好 → 退回更好的那个（只退一次）。
-            fun revertIfBetter(): Boolean {
+            suspend fun revertIfBetter(): Boolean {
                 if (revertedOnce || bestNodeId.isEmpty() || bestNodeId == node.id) return false
                 if (bestBps < bps * 3 / 2) return false
                 revertedOnce = true
