@@ -45,7 +45,6 @@ func TestWARPBaseRendersKernelOutbound(t *testing.T) {
 		TUNFD:     1, // 只要渲染出 tun 段，不真的建接口
 		MTU:       1280,
 		MixedPort: freePort(),
-		APIPort:   freePort(),
 		DNSPort:   freePort(),
 		Group:     "订阅出口",
 		Egress: &EgressSpec{Proxy: map[string]any{

@@ -141,7 +141,6 @@ func TestInternalResolverIgnoresFakeIP(t *testing.T) {
 	// （临时内核不对外提供 DNS），这里要一个真能查的端口。
 	yamlText := fmt.Sprintf(`
 mixed-port: %d
-external-controller: 127.0.0.1:%d
 mode: rule
 log-level: silent
 ipv6: false
@@ -165,7 +164,7 @@ proxy-groups:
       - 占位
 rules:
   - MATCH,订阅出口
-`, freePort(), freePort(), dnsPort, upstream, upstream)
+`, freePort(), dnsPort, upstream, upstream)
 	if err := Start(yamlText); err != nil {
 		t.Fatalf("启动内核失败: %v", err)
 	}
