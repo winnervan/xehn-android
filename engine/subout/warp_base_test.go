@@ -41,6 +41,7 @@ func warpBaseFixture() *WARPBase {
 }
 
 func TestWARPBaseRendersKernelOutbound(t *testing.T) {
+	skipWhenKernelTestsIsolated(t)
 	yamlText, err := BuildConfig(Options{
 		TUNFD:     1, // 只要渲染出 tun 段，不真的建接口
 		MTU:       1280,

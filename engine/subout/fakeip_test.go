@@ -134,6 +134,7 @@ func queryDNS(t *testing.T, port int, name string) net.IP {
 }
 
 func TestInternalResolverIgnoresFakeIP(t *testing.T) {
+	skipWhenKernelTestsIsolated(t)
 	const domain = "xehn-fakeip-probe.example"
 	upstream := startFakeUpstream(t)
 	dnsPort := freePort()

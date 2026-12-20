@@ -70,6 +70,7 @@ func TestDNSHijackOnlyAppServers(t *testing.T) {
 // TestMihomoAcceptsNarrowHijack 确认这个版本的 mihomo 接受 "ip:53" 形式的
 // dns-hijack（写错格式是**解析期**失败，表现是内核根本起不来）。
 func TestMihomoAcceptsNarrowHijack(t *testing.T) {
+	skipWhenKernelTestsIsolated(t)
 	yamlText := `
 mixed-port: ` + itoa(freePort()) + `
 mode: rule
