@@ -113,6 +113,49 @@ func selfcheckRetryWorth(why string) bool {
 		// 根本没坏的路 —— 和 0.2.204「引擎自己取消的量速不许记失败记忆」同一个病。
 		"测速被取消",
 		"被取消",
+		// **目标侧/传输阶段失败**（0.2.224）。真机 0.2.223 RU 轮：
+		//
+		//	[engine] 出口测速（经 mixed-port …）没拿到数据：…状態: HTTP 429
+		//	[selfcheck] 隧道测速失败原因：proof.ovh.net → TLS context deadline exceeded
+		//	[selfcheck] … egress=567KB/s tunnel=n/a verdict=tunnel_unreachable
+		//
+		// 同一时刻 mihomo 明明有 `[TCP] 198.18.0.1:57400 --> proof.ovh.net:443
+		// match Match using 订阅出口[openvpn-exit]` —— tun 已经交给内核了。
+		// TLS 握手超时 / HTTP 429 / 首字节超时 / 响应阶段失败，都是「这次没测成」，
+		// 不是「隧道不转发」，值得等一拍重测再下判据。
+		"TLS",
+		"首字节超时",
+		"状态: HTTP",
+		"HTTP 429",
+		"连接:",
+		"请求:",
+		"响应:",
+	} {
+		if strings.Contains(why, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// tunnelProbeTargetSideFailure 报告隧道测速失败原因是否属于「测速目标/传输阶段」
+// 而不是「隧道不转发」（0.2.224）。
+//
+// 命中这些阶段说明测量还没走到「读数据」就失败了：拨号/连接、TLS 握手、发请求、
+// 读响应、首字节超时、HTTP 非 200（例如 Cloudflare 429）。这些都不能作为
+// 「tun 没把包交给内核」的证据 —— 同一时刻 mihomo 的 [TCP] 匹配日志可能明明在。
+func tunnelProbeTargetSideFailure(why string) bool {
+	if why == "" {
+		return false
+	}
+	for _, m := range []string{
+		"TLS",
+		"首字节超时",
+		"状态: HTTP",
+		"HTTP 429",
+		"连接:",
+		"请求:",
+		"响应:",
 	} {
 		if strings.Contains(why, m) {
 			return true
@@ -140,7 +183,7 @@ func selfcheckRetryWorth(why string) bool {
 // 中间还隔着十几秒。这种读数只能说「这条链此刻就是慢」，分不出慢在节点还是
 // 慢在转发段 —— 判成 forward_slow 会让用户去换一台根本换不动的机器。
 // 以前 `default` 分支不检查 egress 是否够快，就是这个误判的来源。
-func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint string) {
+func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64, tunnelWhy string, egressFailed, routeMatched bool) (verdict, hint string) {
 	if tunnelBps <= 0 {
 		// 隧道测不出数据只有两种可能：隧道没在转发，或测速端点本身被墙。
 		// 两种都不是「速度」问题，所以不套上面那三条判据。
@@ -157,11 +200,41 @@ func selfcheckVerdict(upstreamBps, tunnelBps, egressBps int64) (verdict, hint st
 		// 而这一轮 mihomo 的 [TCP] 日志里 tun 侧（198.18.0.1）**一条连接都没有**，
 		// mixed-port 侧有 13 条 —— 包根本没从 tun 交到内核手里。
 		// 这时若还写「测速端点被墙」，排查方向就整个跑偏（我上一轮就被这句带偏过）。
+		//
+		// **0.2.224：目标侧失败 / 路由已匹配 / 本轮出口没样本，都不能断言「tun 没交包」。**
+		//
+		// 真机 0.2.223 RU 轮：出口测速 HTTP 429、隧道测速 proof.ovh.net TLS 超时，
+		// 但 mihomo 里 `[TCP] 198.18.0.1:57400 --> proof.ovh.net:443 match Match
+		// using 订阅出口[openvpn-exit]` 明明在 —— tun 已经交给内核了。旧判据只看
+		// 「egress>0 且 tunnel<=0」，把一次目标侧失败写成了「tun 没接管」。
+		targetSide := tunnelProbeTargetSideFailure(tunnelWhy)
+		if targetSide || routeMatched {
+			why := "测速目标本轮不可达/被限流"
+			if targetSide && tunnelWhy != "" {
+				why += "（" + tunnelWhy + "）"
+			}
+			if routeMatched {
+				why += "；mihomo 已记录该目标的 [TCP] 匹配（tun→内核已交给出口），失败在出口/目标侧"
+			}
+			return "tunnel_unreachable",
+				"系统隧道测不出数据：" + why + "，不能据此判定 tun 未接管"
+		}
+		if egressFailed {
+			// 本轮出口测速没有样本：快照里的 EgressBps 可能是上一轮的旧值，
+			// 不能再拿它当「出口本身已证通」的证据。
+			return "tunnel_unreachable",
+				"系统隧道测不出数据；本轮出口测速也没有拿到样本，不能据此判定 tun 未接管" +
+					"（先看连通性 / 测速端点，再查 tun）"
+		}
 		if egressBps > 0 {
 			return "tunnel_unreachable",
 				fmt.Sprintf("出口本身是通的（本次经 mixed-port 量到 %s），但系统 tun 没把包交给内核："+
 					"不是测速端点被墙，也不是速度问题 —— 查 tun 是否被内核真正接管"+
 					"（重启内核 / 换前置端点之后最可疑）", kbPerSec(egressBps))
+		}
+		if tunnelWhy != "" {
+			return "tunnel_unreachable",
+				fmt.Sprintf("系统隧道测不出数据（%s）：先看连通性（测速端点被墙 / 隧道没转发），不是速度问题", tunnelWhy)
 		}
 		return "tunnel_unreachable",
 			"系统隧道测不出数据：先看连通性（测速端点被墙 / 隧道没转发），不是速度问题"
@@ -243,6 +316,8 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	// 测速那 12 秒里最容易挂的就是 DNS —— 先问一遍，测速失败时旁边就已经有
 	// 答案了，不用再等一轮真机。
 	e.logDNSDiagnosis()
+	// 探测窗口起点：用来核对窗口内 mihomo 是否把测速目标从 tun 交给出口（0.2.224）。
+	probeStarted := time.Now()
 	tunnelBps, tunnelWhy := warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
 	// 首测拿到「可恢复」形状的失败时不下判据，等一拍再量（0.2.182 / 0.2.205）。
 	//
@@ -306,7 +381,16 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 		}
 		e.sess.logf("[selfcheck] 出口复测：%s", egressNote)
 	}
-	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps, egressBps)
+	// 探测窗口内 mihomo 有没有「tun 侧（198.18.0.1）→ 测速目标」的 [TCP] 匹配：
+	// 有就证明 tun 已经把包交给内核并命中出口（0.2.224）。
+	routeMatched := false
+	if tunnelBps <= 0 {
+		if wb := e.warpBackendOf(); wb != nil {
+			routeMatched = wb.tcpMatchedSince(warp.SystemTunnelProbeHosts(), probeStarted)
+		}
+	}
+	egressFailed := e.sess.egressProbeFailedNow()
+	verdict, hint := selfcheckVerdict(upstreamBps, tunnelBps, egressBps, tunnelWhy, egressFailed, routeMatched)
 	// 同一份结论写两处：日志给人看过程，快照给界面看结果（首页那颗胶囊）。
 	//
 	// 有出口时打印**出口**的速度而不是上游：真机日志里出现过

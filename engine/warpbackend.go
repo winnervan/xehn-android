@@ -85,6 +85,13 @@ type warpBackend struct {
 	// 的 fd 被旧内核的收尾关掉，sing-tun 建不起 TUN 适配器，系统 tun 变成黑洞。
 	// 完整证据表见 tunfd_unix.go 的 dupTunFDAvoiding 注释。
 	lastKernelTunFD int
+
+	// probeMatchMu / probeMatches 记录 mihomo 日志里「tun 侧 → 测速目标」的
+	// [TCP] 匹配时间（0.2.224）。[selfcheck] 用它区分「tun 没交包」与
+	// 「tun 已交给内核、失败在出口/目标侧」。
+	probeMatchMu sync.Mutex
+	probeMatches map[string]time.Time
+
 	// OpenVPN 出口（VPN Gate）的候选节点 ID 列表（按尝试顺序）。
 	// 空 = 未选择该出口。与 psiphonConfig 一样只在连接前由 Kotlin 下发。
 	//
@@ -5020,6 +5027,54 @@ func (b *warpBackend) releaseLeftoverTunFD() (int, bool) {
 	}
 	b.tunFD = 0
 	return fd, true
+}
+
+// noteMihomoTCPMatch 从一条 mihomo 日志里提取「tun 侧 → 目标主机」的匹配记录
+// （0.2.224）。
+//
+// 真机 0.2.223 的日志行：
+//
+//	[mihomo] [TCP] 198.18.0.1:57400 --> proof.ovh.net:443 match Match using 订阅出口[openvpn-exit]
+//
+// 只认源地址是 tun 网内（198.18.0.1）的记录；mixed-port（127.0.0.1）不算
+// 「tun 把包交给了内核」的证据。
+func (b *warpBackend) noteMihomoTCPMatch(line string) {
+	if !strings.Contains(line, " match Match using ") {
+		return
+	}
+	i := strings.Index(line, "--> ")
+	if i < 0 {
+		return
+	}
+	if !strings.Contains(line[:i], "198.18.0.1:") {
+		return
+	}
+	rest := line[i+4:]
+	if j := strings.IndexAny(rest, " \t"); j >= 0 {
+		rest = rest[:j]
+	}
+	host, _, err := net.SplitHostPort(rest)
+	if err != nil || host == "" {
+		return
+	}
+	b.probeMatchMu.Lock()
+	if b.probeMatches == nil {
+		b.probeMatches = make(map[string]time.Time)
+	}
+	b.probeMatches[host] = time.Now()
+	b.probeMatchMu.Unlock()
+}
+
+// tcpMatchedSince 报告 since 之后有没有出现过某些主机名的 tun 侧 TCP 匹配。
+func (b *warpBackend) tcpMatchedSince(hosts []string, since time.Time) bool {
+	b.probeMatchMu.Lock()
+	defer b.probeMatchMu.Unlock()
+	for _, h := range hosts {
+		if t, ok := b.probeMatches[h]; ok && !t.Before(since) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *warpBackend) Close() error {

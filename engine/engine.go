@@ -1452,9 +1452,13 @@ func (e *Engine) MeasureEgressViaLocalSocks() int64 {
 	}
 	bps, why := warp.MeasureViaLocalSocks(context.Background(), addr, 4, 12*time.Second)
 	if bps <= 0 {
+		// 记下「本轮没样本」：快照里的旧 EgressBps 仍可参考，但 [selfcheck]
+		// 不能再拿它当「出口本身已证通」的判据依据（0.2.224）。
+		e.sess.setEgressBps(0)
 		e.speedLogf("[engine] 出口测速（经 %s %s）没拿到数据：%s", kind, addr, why)
 		return 0
 	}
+	e.sess.setEgressBps(bps)
 	e.speedLogf("[engine] 出口测速（经 %s %s）≈%d KB/s", kind, addr, bps/1024)
 	return bps
 }

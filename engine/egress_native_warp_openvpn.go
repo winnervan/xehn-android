@@ -457,6 +457,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		fw.noteEndpoint(baseEndpoint)
 
 		subout.SetLogf(func(s string) {
+			b.noteMihomoTCPMatch(s)
 			fw.observe(s)
 			ow.observe(s)
 			report(s)

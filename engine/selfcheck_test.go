@@ -54,7 +54,7 @@ func TestSelfcheckVerdict(t *testing.T) {
 		{"egress just below floor", 10361 * 1024, 172 * 1024, good - 1, "both_low", "", ""},
 	}
 	for _, c := range cases {
-		got, hint := selfcheckVerdict(c.upstream, c.tunnel, c.egress)
+		got, hint := selfcheckVerdict(c.upstream, c.tunnel, c.egress, "", false, false)
 		if got != c.verdict {
 			t.Fatalf("%s: verdict=%q，期望 %q（hint=%q）", c.name, got, c.verdict, hint)
 		}
@@ -103,20 +103,31 @@ func TestSelfcheckRetryWorth(t *testing.T) {
 		// 不是「隧道不转发」，直接判 tunnel_unreachable 会把人带去查一条没坏的路。
 		"proof.ovh.net → 测速被取消",
 	}
+	// 0.2.224：目标侧/传输阶段失败（TLS、HTTP 状态、首字节超时、连接/请求/响应）
+	// 也属于「这次没测成」，同样要重测一次再下判据。
+	yes = append(yes,
+		"proof.ovh.net → TLS context deadline exceeded",
+		"proof.ovh.net → TLS 握手失败: remote error: tls: handshake failure",
+		"speed.cloudflare.com → 没有收到数据（状态: HTTP 429）",
+		"speed.cloudflare.com → 没有收到数据（状态: HTTP 502）",
+		"proof.ovh.net → 首字节超时（等待 5s+2s）",
+		"proof.ovh.net → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）",
+		"proof.ovh.net → 没有收到数据（请求: broken pipe）",
+		"proof.ovh.net → 没有收到数据（响应: EOF）",
+	)
 	for _, why := range yes {
 		if !selfcheckRetryWorth(why) {
-			t.Errorf("DNS 形状的首测失败应该重测一次：%q", why)
+			t.Errorf("DNS/目标侧形状的首测失败应该重测一次：%q", why)
 		}
 	}
 	no := []string{
-		// 字面 IP 拨不通 = 隧道真没转发，重测只会把正确结论推后 18 秒。
-		"1.1.1.1 → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）",
-		"proof.ovh.net → TLS 握手失败: remote error: tls: handshake failure",
+		// 没有命中任何「可恢复」形状的失败：不重复空等。
+		"预热后没有新数据（预热 600ms 收 4096 KB，采样窗 0 字节；流 4 条：活着 4，已结束 4）",
 		"",
 	}
 	for _, why := range no {
 		if selfcheckRetryWorth(why) {
-			t.Errorf("这不是 DNS 没就绪，不该重测：%q", why)
+			t.Errorf("这不是可恢复的诊断，不该重测：%q", why)
 		}
 	}
 }
@@ -205,7 +216,7 @@ func TestTunnelNeedsRemeasure(t *testing.T) {
 // 那句 hint 会把排查方向引到「端点被墙」，所以必须分开说。
 func TestSelfcheckTunnelDeadButEgressAlive(t *testing.T) {
 	// 有出口基线：必须排除「端点被墙」这个解释，并指明 tun 没交包。
-	verdict, hint := selfcheckVerdict(0, 0, 1053*1024)
+	verdict, hint := selfcheckVerdict(0, 0, 1053*1024, "", false, false)
 	if verdict != "tunnel_unreachable" {
 		t.Fatalf("verdict=%q，期望 tunnel_unreachable", verdict)
 	}
@@ -216,7 +227,7 @@ func TestSelfcheckTunnelDeadButEgressAlive(t *testing.T) {
 	}
 
 	// 没有出口基线时保持原话（这时「端点被墙」确实还是一种可能）。
-	_, hint2 := selfcheckVerdict(0, 0, 0)
+	_, hint2 := selfcheckVerdict(0, 0, 0, "", false, false)
 	if !strings.Contains(hint2, "测速端点被墙 / 隧道没转发") {
 		t.Fatalf("没有出口基线时的原话被改了：%q", hint2)
 	}
@@ -271,9 +282,9 @@ func TestSelfcheckRetryWorthCancelled(t *testing.T) {
 			t.Errorf("「测速被取消」必须重测一次，不许直接判 tunnel_unreachable：%q", why)
 		}
 	}
-	// 字面 IP 真拨不通仍然不许重测（那会白等 18 秒）。
-	if selfcheckRetryWorth("1.1.1.1 → 没有收到数据（连接: dial tcp 1.1.1.1:443: i/o timeout）") {
-		t.Error("字面 IP 拨不通是真结论，不该重测")
+	// 没有任何可恢复形状的「全部流结束」仍然不许重测（那会白等 18 秒）。
+	if selfcheckRetryWorth("预热后没有新数据（预热 600ms 收 4096 KB，采样窗 0 字节；流 4 条：活着 4，已结束 4）") {
+		t.Error("对端已结束不是可恢复失败，不该重测")
 	}
 }
 
@@ -320,9 +331,114 @@ func TestSelfcheckEgressAge(t *testing.T) {
 	if s.egressAge() <= 0 {
 		t.Fatal("setEgressBps(0) 不该把测量时刻清掉")
 	}
+	// 0.2.224：写 0 同时记下「本轮出口测速没拿到样本」，但旧基线仍保留。
+	if !s.egressProbeFailedNow() {
+		t.Fatal("setEgressBps(0) 应记下本轮出口测速失败/无样本")
+	}
+	s.setEgressBps(200 * 1024)
+	if s.egressProbeFailedNow() {
+		t.Fatal("setEgressBps(>0) 成功后应清掉失败标志")
+	}
 	// 新会话开始：上一轮的读数与时刻一起清掉，否则新连接会带着旧时间差。
 	s.setExit("awg", "8.8.8.8:2408", "", "")
 	if age := s.egressAge(); age != 0 {
 		t.Fatalf("新会话开始时 egressAge 应归零，得到 %v", age)
+	}
+	if s.egressProbeFailedNow() {
+		t.Fatal("新会话开始时出口测速失败标志应清掉")
+	}
+}
+
+// ── 0.2.224：tunnel=n/a 的 hint 必须区分「目标侧失败」与「tun 没交包」 ─────────
+
+// TestSelfcheckVerdictTargetSideFailure 钉住 0.2.223 RU 轮那条误报：
+//
+//	[engine] 出口测速（经 mixed-port …）没拿到数据：…状态: HTTP 429
+//	[selfcheck] 隧道测速失败原因：proof.ovh.net → TLS context deadline exceeded
+//	[selfcheck] … egress=567KB/s tunnel=n/a verdict=tunnel_unreachable
+//
+// 同一时刻 mihomo 明明有 `[TCP] 198.18.0.1:57400 --> proof.ovh.net:443 match
+// Match using 订阅出口[openvpn-exit]`。旧判据只看「egress>0 且 tunnel<=0」，
+// 把目标侧失败写成「tun 没把包交给内核」。
+func TestSelfcheckVerdictTargetSideFailure(t *testing.T) {
+	const why = "proof.ovh.net → TLS context deadline exceeded"
+	// 出口基线很大、旧口径会判「tun 没交包」；但现在必须归到目标侧。
+	verdict, hint := selfcheckVerdict(0, 0, 567*1024, why, false, false)
+	if verdict != "tunnel_unreachable" {
+		t.Fatalf("verdict=%q，期望 tunnel_unreachable（枚举保持不变）", verdict)
+	}
+	for _, want := range []string{"测速目标", "不可达", "不能据此判定 tun 未接管"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("hint 缺 %q：%q", want, hint)
+		}
+	}
+	for _, not := range []string{"tun 没把包交给内核", "出口本身是通的"} {
+		if strings.Contains(hint, not) {
+			t.Fatalf("目标侧失败不该断言 %q：%q", not, hint)
+		}
+	}
+
+	// HTTP 429 / 首字节超时 / 连接失败也都是目标侧。
+	for _, w := range []string{
+		"speed.cloudflare.com → 没有收到数据（状态: HTTP 429）",
+		"proof.ovh.net → 首字节超时（等待 5s+2s）",
+		"proof.ovh.net → 没有收到数据（连接: dial tcp proof.ovh.net:443: i/o timeout）",
+	} {
+		if _, h := selfcheckVerdict(0, 0, 567*1024, w, false, false); !strings.Contains(h, "测速目标本轮不可达") {
+			t.Fatalf("目标侧原因 %q 的 hint 不对：%q", w, h)
+		}
+	}
+}
+
+// TestSelfcheckVerdictEgressProbeFailed 钉住：本轮出口测速没样本时，不能拿
+// 上一轮留下的旧 EgressBps 当「出口本身已证通」的证据。
+func TestSelfcheckVerdictEgressProbeFailed(t *testing.T) {
+	verdict, hint := selfcheckVerdict(0, 0, 567*1024, "", true, false)
+	if verdict != "tunnel_unreachable" {
+		t.Fatalf("verdict=%q，期望 tunnel_unreachable", verdict)
+	}
+	if !strings.Contains(hint, "本轮出口测速也没有拿到样本") {
+		t.Fatalf("hint 应说明本轮出口没样本：%q", hint)
+	}
+	for _, not := range []string{"出口本身是通的", "tun 没把包交给内核"} {
+		if strings.Contains(hint, not) {
+			t.Fatalf("出口测速失败时不该断言 %q：%q", not, hint)
+		}
+	}
+}
+
+// TestSelfcheckVerdictRouteMatched 钉住：窗口内 mihomo 已有 tun→目标 的 [TCP]
+// 匹配时，hint 必须说「tun→内核已交给出口」，而不是「tun 没接管」。
+func TestSelfcheckVerdictRouteMatched(t *testing.T) {
+	_, hint := selfcheckVerdict(0, 0, 0, "", false, true)
+	if !strings.Contains(hint, "tun→内核已交给出口") {
+		t.Fatalf("有路由匹配证据时的 hint 不对：%q", hint)
+	}
+	if strings.Contains(hint, "tun 没把包交给内核") {
+		t.Fatalf("有路由匹配证据时不该说 tun 没交包：%q", hint)
+	}
+}
+
+// TestWarpBackendNoteTCPMatch 钉住 mihomo 路由匹配证据的提取口径：
+// 只认 tun 侧（198.18.0.1），不认 mixed-port（127.0.0.1）。
+func TestWarpBackendNoteTCPMatch(t *testing.T) {
+	var b warpBackend
+	since := time.Now()
+	b.noteMihomoTCPMatch("[mihomo] [TCP] 198.18.0.1:57400 --> proof.ovh.net:443 match Match using 订阅出口[openvpn-exit]")
+	if !b.tcpMatchedSince([]string{"proof.ovh.net"}, since) {
+		t.Fatal("tun 侧的 [TCP] 匹配应该被记录")
+	}
+	if b.tcpMatchedSince([]string{"speed.cloudflare.com"}, since) {
+		t.Fatal("没匹配过的目标不该报告为已匹配")
+	}
+	// mixed-port 的记录不能算「tun 交给内核」。
+	var b2 warpBackend
+	b2.noteMihomoTCPMatch("[mihomo] [TCP] 127.0.0.1:57400 --> proof.ovh.net:443 match Match using 订阅出口[openvpn-exit]")
+	if b2.tcpMatchedSince([]string{"proof.ovh.net"}, since) {
+		t.Fatal("mixed-port 的匹配不是 tun 证据，不该记录")
+	}
+	// 窗口之前的不算。
+	if b.tcpMatchedSince([]string{"proof.ovh.net"}, time.Now().Add(time.Second)) {
+		t.Fatal("since 之后没有新匹配时不该命中旧记录")
 	}
 }

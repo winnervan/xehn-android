@@ -103,6 +103,19 @@ var tunnelProbeTargets = []struct {
 	// 留着一个「从来没成过」的目标只会拖长 [selfcheck]。
 }
 
+// SystemTunnelProbeHosts 返回隧道测速目标的主机名（0.2.224）。
+//
+// [selfcheck] 用它核对 mihomo 日志里有没有「tun 侧（198.18.0.1）→ 这些主机」
+// 的 [TCP] 匹配记录：有就说明 tun 确实把包交给了内核、并命中了出口，
+// tunnel=n/a 不能再写成「tun 没把包交给内核」。
+func SystemTunnelProbeHosts() []string {
+	out := make([]string, 0, len(tunnelProbeTargets))
+	for _, t := range tunnelProbeTargets {
+		out = append(out, t.host)
+	}
+	return out
+}
+
 // measureSystemTunnelBpsWithReason 是带失败原因的那一版（0.2.171）。
 //
 // 真机 0.2.170 只打了 `tunnel=n/a`，可是那一轮「为什么测不出」有四种完全不同的

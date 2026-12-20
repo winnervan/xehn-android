@@ -152,7 +152,14 @@ type session struct {
 	// 它只服务于 [selfcheck] 的日志（「这个数是多久以前量的」），界面用不到，
 	// 也没必要动给 Kotlin 的 JSON 契约。
 	egressAt time.Time
-	logSink  LogSink
+	// egressProbeFailed 表示「最近一次出口测速没有拿到样本」（0.2.224）。
+	//
+	// 真机 0.2.223 的 RU 轮：出口测速收到 HTTP 429、没有新读数，快照里
+	// 还留着上一轮的 EgressBps=567KB/s；[selfcheck] 拿这个旧值当「出口本身
+	// 已证通」的证据，把 tunnel=n/a 写成「tun 没把包交给内核」。本轮测速失败
+	// 时旧基线只能当参考，不能再当判据依据。
+	egressProbeFailed bool
+	logSink           LogSink
 }
 
 // logRingMax 控制进程内 Go 日志缓冲容量（完整日志按滚动上限落盘在 VpnLog）。
@@ -226,6 +233,7 @@ func (s *session) setExit(proto, endpoint, exitIP, country string) {
 	s.snap.SelfEgressKind = ""
 	s.snap.EgressBps = 0
 	s.egressAt = time.Time{}
+	s.egressProbeFailed = false
 	s.mu.Unlock()
 }
 
@@ -252,8 +260,21 @@ func (s *session) setEgressBps(bps int64) {
 	if bps > 0 {
 		s.snap.EgressBps = bps
 		s.egressAt = time.Now()
+		s.egressProbeFailed = false
+	} else {
+		// 0 表示「这次没测到」：保留旧基线（它仍是有用的参考），但记下
+		// 本轮没有样本，[selfcheck] 不能再把它当成「出口已证通」。
+		s.egressProbeFailed = true
 	}
 	s.mu.Unlock()
+}
+
+// egressProbeFailedNow 报告最近一次出口测速是否没有拿到样本（0.2.224）。
+// 新会话开始（setExit）会清掉；setEgressBps(>0) 成功也会清掉。
+func (s *session) egressProbeFailedNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.egressProbeFailed
 }
 
 // egressAge 返回「当前 EgressBps 是多久以前量的」（0 = 还没测过）。
