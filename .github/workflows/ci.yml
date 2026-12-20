@@ -99,21 +99,29 @@ jobs:
           go install golang.org/x/mobile/cmd/gobind@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: 自检单测（硬门禁）
+      # 硬门禁：全量 go test ./... 覆盖根包、./warp、./subout（以及 engine 下
+      # 其余包）。此前是 -run 白名单，新用例忘了登记就从不执行、计数也不变；
+      # 2026-12-20 收紧为全量，新增用例不再需要改 ci.yml。
+      - name: 自检单测（硬门禁，全量）
         run: |
           set -o pipefail
           cd engine
-          # 两个包：根包的 [selfcheck]/探测分类，warp 包的节点分类（家宽判定）。
-          # 0.2.151 起把 0.2.150 新增的探针目标/trace 解析用例也纳入硬门禁 ——
-          # 它们之前只被 vet 类型检查过，没有真的执行（`-run` 不匹配就等于没跑）。
-          go test -run 'TestSelfcheck|TestClassifyProbeError|TestEgressProbeURL*|TestEgressProbeURLsSpanMultipleASN|TestEgressProbeURLSecondIsNotCloudflare|TestEgressProbeVerify*|TestWarpBaseNoDataPlane*|TestFrontProbeBudget*|TestFrontDeadShouldRecover|TestFrontFlapDetector|TestFrontWatchSummary|TestOpenVPNDedLineDetector|TestOpenVPNWatchMarksOnce|TestOpenvpnDeathIsNodeVerdict|TestFreshOpenVPNIDs|TestOpenVPNRecentlyFailedWindow|TestFreshOpenVPNIDsWipesAfterThreeRounds|TestFreshOpenVPNIDsResetsStreakOnFreshCandidate|TestMixedPortFallbackAfterWipeout|TestFrontProbeEarlyVerdict|TestFrontWatchFlapsNow|TestFrontFlapFloodThreshold|TestFrontWatchFloodFiresOnce|TestFrontWatchNoFloodHookIsSafe|TestFrontLaggyVerdict|TestFrontWatchTracksLatency|TestFrontControllerDown|TestFrontWatchPort|TestSelfcheckLiveness|TestFrontIdle|TestFrontHealLineDetector|TestFrontFlapSelfHeals|TestFrontFlapStillFloodsWithoutHeal|TestFrontFlapNeedsOwnHeal|TestFrontWatchResetsPerEndpoint|TestFrontWatchEndpointResetsSession|TestFrontRealHandshake|TestFrontHandoffTriesFor|TestFrontProbeWaitsForReadyFirst|TestFrontProbeReadyWait|TestNativeWarmupWindowFor|TestOpenVPNAuthFailedDetector|TestTunnelNeedsRemeasure|TestOrderCandidatesByProto|TestTCPFallbackFlagTTL|TestEgressMixedPortConfirmGate|TestPickConfirmExit|TestSelfcheckRetryWorthCancelled|TestOpenVPNDelayBrokenDetector|TestOpenVPNAuthFailedIsDiagnosticOnly|TestOpenVPNWatchHandshakeEvidence|TestEgressLeak|TestNodeCountryFromID|TestPickNextEgress|TestOpenVPNWatchSwitchesOnce|TestOpenVPNWatchNoSwitchBeforeKernel|TestProbeSkipLiveIDs|TestMeasureEgressViaLocalSocksWithoutSession|TestEgressSpeedProxyAddrPrefersMixedPort|TestEgressSpeedProxyAddrFallsBackToSession|TestEgressSpeedProxyAddrNone|TestEgressSpeedProxyAddrRejectsNegativeMixed|TestAccountRelatedFailureOpenVPNRelayIsNotAccount|TestAccountRelatedFailureStillCatchesRealAccountIssues|TestAccountRelatedFailureIgnoresCancel|TestSnapshotExitRelayNodeIDJSON|TestExitRelayNodeIDOnlyForOpenVPN|TestSelfcheckTunnelDeadButEgressAlive|TestWARPOpenVPNKernelTunIsDuped|TestDupTunFDAvoidingSkipsBusyNumber|TestKernelObserversDetachedBeforeRetry|TestRelayRankSortAndMinGain|TestRelayRankIsWiredIntoWinnerPath|TestRelayRankBudgetCoversProbeStages|TestRelayRankDoesNotBlameRelayForOwnCancel|TestSelfcheckRetryWorthStall|TestFrontSpeedFloorRejectsSawtoothEndpoints|TestOpenvpnExitWarmupFailure|TestNoInProcessExitFallback|TestOpenvpnWarmupWorthMarking|TestSoloCandidateGetsFullWarmupWindow|TestCandidateGapLetsFailureMemoryRotate|TestLaggyFrontUndoesWarmupMarks|TestUndoWarmupMarksOnlyTouchesThisRound|TestLaggyBranchUndoesMarksIsWired|TestRepeatedHandshakeCounting|TestFrontSessionDeadSkipsWarmup|TestFrontSessionDeadGateIsWired|TestParallelWarmupWidth' -count=1 -v . 2>&1 | tee ../selftest.log
-          go test -run 'TestHeuristicClass|TestClassDowngradeBlocked|TestResidentialASN|TestBuildWARPBaseParams*|TestSeedProbeSpeedIP*|TestCachedProbeSpeedIPSelfHeals|TestUnusableProbeIPv4|TestLookupProbeSpeedIP*|TestTunnelProbeTargetsFallBack|TestMeasureTunnelBpsReportsReason|TestMeasureTunnelBpsViaReasonIsTargetScoped|TestDNSProbe|TestDNSDiagnosis|TestFormatDNSDiagnosis|TestEndpointHandshakeBudget|TestSpeedFloorRelaxed|TestSpeedFloorRelaxIsWiredIntoSelection|TestSpeedFallbackNotGatedByMultiURL|TestSocksAddrUsable|TestMeasureViaLocalSocksRejectsBadAddr|TestMasquePinFailure|TestNoNetworkFailure|TestMasquePinBlocked|TestSkipProtoNowOnlyBlocksMasque|TestParseVPNGateCSVOrderIgnoresSelfReportedSpeed' -count=1 -v ./warp 2>&1 | tee -a ../selftest.log
-          go test -run 'TestAWGOption|TestParseTrace*|TestTraceURLByIP*|TestWarpBaseKeepalive*|TestConfigFingerprint*|TestDNSHijackCoversTunSelfAddress|TestSkipIdenticalReload|TestProtectWindow*|TestProtectBlocksReload*' -count=1 -v ./subout 2>&1 | tee -a ../selftest.log
+          go test -count=1 -v ./... 2>&1 | tee ../selftest.log
 
-      - name: go vet（当前只记录，不拦截）
+      # -race 单独一步：竞态只在并发下暴露，白名单/非 race 都看不到。
+      # GitHub runner 支持，本地 proot 不支持不影响 CI。
+      - name: Go test -race（硬门禁）
+        timeout-minutes: 15
         run: |
           set -o pipefail
-          cd engine && go vet ./... 2>&1 | tee ../vet.log || true
+          cd engine
+          go test -race -count=1 ./... 2>&1 | tee ../race.log
+
+      - name: go vet（硬门禁）
+        run: |
+          set -o pipefail
+          cd engine
+          go vet ./... 2>&1 | tee ../vet.log
 
       - name: 构建 engine.aar
         env:
@@ -351,34 +359,8 @@ jobs:
             apk.log
           if-no-files-found: warn
 
-      - name: 发 Release（成功路径）
-        if: success() && github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
-          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
-          NOTES=$(git log -1 --pretty=%B | head -20)
-          if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" "$APK" apk.sha256 --clobber 2>&1 | tee -a release.log
-          else
-            gh release create "v$VER" "$APK" apk.sha256 \
-              --title "xehn $VER" \
-              --notes "$NOTES" \
-              --target "$GITHUB_SHA" 2>&1 | tee -a release.log
-          fi
-          # 自证：Release 页面 404 与「上传成功」是两件事（仓库是私有的），
-          # 所以必须问 gh 要一次资产列表，再把它写进 ci-status 供手机端读。
-          gh release view "v$VER" --json tagName,url,assets 2>&1 | tee release.json | tee -a release.log
-          python3 - <<'PYEOF' | tee -a release.log
-          import json
-          d = json.load(open("release.json"))
-          names = [a["name"] for a in d.get("assets", [])]
-          print("tag:", d.get("tagName"), "assets:", names)
-          assert any(n.endswith(".apk") for n in names), "Release 里没有 APK 资产"
-          PYEOF
-
+      # 不发包、不建 tag：真机冒烟通过前只产出调试 APK 作验证件。
+      # 正式发布要等人确认后再单独做，不在 ci.yml 里自动创建 v* tag。
       - name: 回写日志
         continue-on-error: true
         if: always() && github.event_name != 'pull_request'
