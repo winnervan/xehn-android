@@ -125,9 +125,10 @@ var frontHealMarkers = []string{
 const frontFlapFlood = 6
 
 // frontFlapVerdict 判断这条前置会话是不是已经坏到该从缓存里摘掉。
+// 参数必须是 rawFlaps（自愈不回减的会话累计重握手）。
 // 纯函数，便于用例把阈值钉住。
-func frontFlapVerdict(flaps int) bool {
-	return flaps >= frontFlapFlood
+func frontFlapVerdict(rawFlaps int) bool {
+	return rawFlaps >= frontFlapFlood
 }
 
 // frontFlapLine 报告这一行内核日志是否代表「前置会话断了」。纯函数，便于用例钉住。
@@ -169,13 +170,14 @@ func frontHealLine(line string) bool {
 type frontWatch struct {
 	report func(string)
 
-	mu     sync.Mutex
-	flaps  int // 内核自报的重握手次数
-	ok     int // 心跳探测成功次数
-	fail   int // 心跳探测失败次数
-	streak int // 当前连续失败次数
-	worst  int // 连续失败的最大值
-	rounds int // 心跳轮次
+	mu       sync.Mutex
+	flaps    int // 已销账口径：自愈时可回退，供探测/诊断使用
+	rawFlaps int // 自愈不回减的会话累计重握手；用于 flood 阈值与摘端点
+	ok       int // 心跳探测成功次数
+	fail     int // 心跳探测失败次数
+	streak   int // 当前连续失败次数
+	worst    int // 连续失败的最大值
+	rounds   int // 心跳轮次
 	// lastMs / maxMs 记成功心跳的延迟（0.2.169）。
 	//
 	// 只用来回答一个问题：这轮中继全灭时，前置是在抖还是好的。
@@ -279,20 +281,21 @@ func (w *frontWatch) observe(line string) {
 	if frontHealLine(line) {
 		w.mu.Lock()
 		retract := w.unresolved
-		var n, healed int
+		var n, raw, healed int
 		if retract {
 			w.unresolved = false
 			if w.flaps > 0 {
 				w.flaps--
 			}
+			// rawFlaps 不回退：迟到应答只能销“已销账口径”，不能销 flood 账。
 			w.healedFlaps++
-			n, healed = w.flaps, w.healedFlaps
+			n, raw, healed = w.flaps, w.rawFlaps, w.healedFlaps
 		}
 		w.mu.Unlock()
 		if retract {
 			w.report(fmt.Sprintf(
-				"[front] 重握手之后又收到握手应答（自愈）：重握手计数退回 %d 次（累计已自愈 %d 次，不计入会话失效）",
-				n, healed))
+				"[front] 重握手之后又收到握手应答（自愈）：已销账计数退回 %d 次（会话累计重握手 %d 次，累计已自愈 %d 次，不计入会话失效）",
+				n, raw, healed))
 		}
 		return
 	}
@@ -301,24 +304,28 @@ func (w *frontWatch) observe(line string) {
 	}
 	w.mu.Lock()
 	w.flaps++
+	w.rawFlaps++
 	w.unresolved = true
 	n := w.flaps
+	raw := w.rawFlaps
 	// 越过阈值时只触发一次（0.2.167）：这条会话已经坏到该被摘掉，
 	// 再触发也只是重复摘同一个端点。
+	// flood 必须看 rawFlaps：迟到应答不能销账，否则断一次、应一次就永久绕开摘端点。
 	var fire func(int)
-	if w.onFlood != nil && !w.floodFired && frontFlapVerdict(n) {
+	if w.onFlood != nil && !w.floodFired && frontFlapVerdict(raw) {
 		w.floodFired = true
 		fire = w.onFlood
 	}
 	w.mu.Unlock()
-	w.report(fmt.Sprintf("[front] 内核自报前置重握手（第 %d 次）：%s", n, strings.TrimSpace(line)))
+	w.report(fmt.Sprintf("[front] 内核自报前置重握手（已销账 %d 次，会话累计 %d 次）：%s", n, raw, strings.TrimSpace(line)))
 	if fire != nil {
-		fire(n)
+		fire(raw)
 	}
 }
 
 // setFloodHook 装上「重握手超标就把这条端点摘掉」的回调。
-func (w *frontWatch) setFloodHook(fn func(flaps int)) {
+// 回调形参名只是名字，真正决定 flood 的是 rawFlaps（会话累计），不是可回退的 flaps。
+func (w *frontWatch) setFloodHook(fn func(rawFlaps int)) {
 	if w == nil {
 		return
 	}
@@ -365,6 +372,7 @@ func (w *frontWatch) noteEndpoint(ep string) {
 // 换端点时调用；任何后续新增的会话统计字段都必须在这里一起清掉。
 func (w *frontWatch) resetSessionLocked() {
 	w.flaps = 0
+	w.rawFlaps = 0
 	w.ok = 0
 	w.fail = 0
 	w.streak = 0
@@ -507,6 +515,17 @@ func (w *frontWatch) flapsNow() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.flaps
+}
+
+// rawFlapsNow 返回自愈不回减的会话累计重握手次数。
+// flood 阈值、frontSessionDead、前置会话早判都应该用这个口径。
+func (w *frontWatch) rawFlapsNow() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rawFlaps
 }
 
 // frontProbeState 是「这一次心跳问出了什么」的三态（0.2.177）。

@@ -892,7 +892,7 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	// 那一轮等于拿 20s×3 个候选去反复确认同一件已知的事。判据用日志自己的口径：
 	// 3 次 = 会话已断（探测那边早就在用这个数，见 probeWarpBaseDataPlane 的早判）。
 	if fw != nil {
-		if n := fw.flapsNow(); frontSessionDead(n) {
+		if n := fw.rawFlapsNow(); frontSessionDead(n) {
 			report(fmt.Sprintf(
 				"前置会话已断（内核自报重握手 %d 次 ≥ %d）：本轮不再预热中继，"+
 					"直接换端点/换节点", n, frontFlapsDead))
@@ -1202,11 +1202,12 @@ func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken, rep
 // 提前收工，而真机 0.2.214 那轮一路数到 3 次、每次都是
 // `Handshake did not complete after 5 seconds` —— 那是 wireguard 会话本身没建起来，
 // 中继跑在它里面，再等也不会转发。
+//
+// 参数必须用 rawFlapsNow（自愈不回减），否则自愈会把断线信号销账。
 const frontFlapsDead = 3
 
-// frontSessionDead 报告「前置会话是不是已经断了」（0.2.215）。纯函数，便于用例钉住。
-func frontSessionDead(flaps int) bool {
-	return flaps >= frontFlapsDead
+func frontSessionDead(rawFlaps int) bool {
+	return rawFlaps >= frontFlapsDead
 }
 
 // openvpnDelayBroken 报告这段预热失败是不是「delay 检测本身出错」。

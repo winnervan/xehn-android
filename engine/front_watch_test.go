@@ -131,7 +131,9 @@ func TestFrontHealLineDetector(t *testing.T) {
 // 计数回到 0 —— 一条正在 800KB/s 传字节的链路不该被扔进垃圾桶。
 func TestFrontFlapSelfHeals(t *testing.T) {
 	var lines []string
+	var fires int
 	w := newFrontWatch(func(s string) { lines = append(lines, s) })
+	w.setFloodHook(func(int) { fires++ })
 
 	flap := "[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying (try 2)"
 	heal := "[mihomo] [WG](warp-base) peer(x) - Received handshake response"
@@ -143,8 +145,12 @@ func TestFrontFlapSelfHeals(t *testing.T) {
 	if got := w.flapsNow(); got != 0 {
 		t.Fatalf("每次重握手都有应答销账，flaps 应为 0，实际 %d —— 会把健康端点摘掉", got)
 	}
-	if frontFlapVerdict(w.flapsNow()) {
-		t.Fatal("自愈的重握手不许触发「摘端点」")
+	// 0.2.224：已销账口径给探测/诊断看；flood 阈值看 rawFlaps，自愈不回减。
+	if got := w.rawFlapsNow(); got != 10 {
+		t.Fatalf("rawFlaps 应累计到 10（自愈不回减），实际 %d", got)
+	}
+	if fires != 1 {
+		t.Fatalf("rawFlaps 越过阈值应触发一次摘端点，实际 %d 次", fires)
 	}
 	s := w.summary()
 	if !strings.Contains(s, "另有 10 次重握手后自愈") {
@@ -163,7 +169,7 @@ func TestFrontFlapSelfHeals(t *testing.T) {
 func TestFrontFlapStillFloodsWithoutHeal(t *testing.T) {
 	var fire int
 	w := newFrontWatch(func(string) {})
-	w.setFloodHook(func(flaps int) { fire = flaps })
+	w.setFloodHook(func(rawFlaps int) { fire = rawFlaps })
 
 	flap := "[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying (try 2)"
 	for i := 0; i < frontFlapFlood+3; i++ {
@@ -202,8 +208,30 @@ func TestFrontFlapNeedsOwnHeal(t *testing.T) {
 	if got := w.flapsNow(); got != 1 {
 		t.Fatalf("一条应答只销一次账，flaps 应为 1，实际 %d", got)
 	}
+	if got := w.flapsNow(); got >= 2 {
+		t.Fatalf("自愈应回退已销账 flaps，当前 %d", got)
+	}
 	if got := w.summary(); !strings.Contains(got, "重握手 1 次") {
 		t.Errorf("小结应写重握手 1 次，实际 %q", got)
+	}
+}
+
+// TestFrontSessionDeadUsesRawFlapsAfterSelfHeal 守住 frontSessionDead 必须吃 rawFlapsNow：
+// 每次重握手都自愈时 flapsNow 归零，但会话累计仍达到 3 次，必须判为已断。
+func TestFrontSessionDeadUsesRawFlapsAfterSelfHeal(t *testing.T) {
+	fw := newFrontWatch(nil)
+	for i := 0; i < 3; i++ {
+		fw.observe("[WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
+		fw.observe("[WG](warp-base) peer(x) - Received handshake response")
+	}
+	if got := fw.flapsNow(); got != 0 {
+		t.Fatalf("自愈后 flapsNow 期望 0，实际 %d", got)
+	}
+	if got := fw.rawFlapsNow(); got != 3 {
+		t.Fatalf("rawFlapsNow 期望 3，实际 %d", got)
+	}
+	if !frontSessionDead(fw.rawFlapsNow()) {
+		t.Fatal("rawFlaps>=3 应判定前置会话已断")
 	}
 }
 
@@ -215,7 +243,7 @@ func TestFrontWatchResetsPerEndpoint(t *testing.T) {
 	var fire int
 	var lines []string
 	w := newFrontWatch(func(s string) { lines = append(lines, s) })
-	w.setFloodHook(func(flaps int) { fire = flaps })
+	w.setFloodHook(func(rawFlaps int) { fire = rawFlaps })
 
 	flap := "[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying (try 2)"
 	w.noteEndpoint("8.6.112.7:2408")
@@ -230,6 +258,9 @@ func TestFrontWatchResetsPerEndpoint(t *testing.T) {
 	w.noteEndpoint("8.6.112.106:2408")
 	if got := w.flapsNow(); got != 0 {
 		t.Fatalf("换端点后计数必须清零，实际 %d —— 新端点会替旧端点背锅", got)
+	}
+	if got := w.rawFlapsNow(); got != 0 {
+		t.Fatalf("换端点后 rawFlaps 必须清零，实际 %d", got)
 	}
 	for i := 0; i < frontFlapFlood; i++ {
 		w.observe(flap)

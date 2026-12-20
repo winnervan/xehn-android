@@ -303,7 +303,7 @@ func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, waitReady func(), repor
 		// 反过来，若内核**没**重握手、心跳还通（自研能在同一条链路上过字节，
 		// 只是内核出站还没接管），那它是可能自己好的：照旧等第 2、3 次。
 		if i == 1 && fw != nil {
-			flaps := fw.flapsNow()
+			flaps := fw.rawFlapsNow()
 			state := frontProbeUnknown
 			if flaps == 0 {
 				state = fw.probeNow(apiPort)
@@ -380,19 +380,19 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	// 也不被遗忘 —— 下次又排最前。
 	//
 	// 必须在 baseEndpoint 声明之后装：闭包要捕获它，每轮循环会重新赋值。
-	fw.setFloodHook(func(flaps int) {
+	fw.setFloodHook(func(rawFlaps int) {
 		ep := baseEndpoint
 		if ep == "" {
 			return
 		}
 		report(fmt.Sprintf(
-			"[front] 前置重握手 %d 次（阈值 %d）：这条会话已失效，摘掉端点 %s，下次不再优先选它",
-			flaps, frontFlapFlood, ep))
+			"[front] 前置重握手 %d 次（阈值 %d，会话累计）：这条会话已失效，摘掉端点 %s，下次不再优先选它",
+			rawFlaps, frontFlapFlood, ep))
 		b.forgetVerifiedEndpoint(req.Proto, ep)
 		b.forgetEndpointIf(req.Proto, ep)
 		// 如果这条会话**已经连上**，那它现在是一条「用户以为能用、其实不能用」
 		// 的链路 —— 通知上层重连（0.2.185）。
-		b.notifyFrontDead(ep, flaps)
+		b.notifyFrontDead(ep, rawFlaps)
 	})
 	// 单候选且已判死 → 不做第二次「换前置端点重来」（0.2.184，见 frontHandoffTriesFor）。
 	handoffTries := frontHandoffTries

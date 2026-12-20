@@ -123,7 +123,7 @@ func TestFrontFlapFloodThreshold(t *testing.T) {
 func TestFrontWatchFloodFiresOnce(t *testing.T) {
 	var calls []int
 	w := newFrontWatch(func(string) {})
-	w.setFloodHook(func(flaps int) { calls = append(calls, flaps) })
+	w.setFloodHook(func(rawFlaps int) { calls = append(calls, rawFlaps) })
 
 	line := "[mihomo] [WG](warp-base) peer(…) - " +
 		"Handshake did not complete after 5 seconds, retrying (try 2)"
