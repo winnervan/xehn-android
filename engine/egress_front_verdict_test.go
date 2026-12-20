@@ -202,24 +202,23 @@ func TestFrontWatchFlapsNow(t *testing.T) {
 // 这条判据决定了那种轮次是「换端点重来」还是「换节点」，直接影响用户多等多久。
 func TestFrontLaggyVerdict(t *testing.T) {
 	cases := []struct {
-		name    string
-		okCount int
-		maxMs   int
-		want    bool
-		why     string
+		name       string
+		okCount    int
+		slowStreak int
+		want       bool
+		why        string
 	}{
-		{"健康轮（真机 170ms）", 2, 170, false, "健康前置稳定在 160–180ms，不该拿来解释中继超时"},
-		{"抖动轮（真机 893ms）", 1, 893, true, "这正是 0.2.168 里 3 中继全灭的那一轮"},
-		{"刚好到门槛", 1, frontLaggyMs, true, "边界应算抖"},
-		{"门槛差 1ms", 1, frontLaggyMs - 1, false, "没到门槛就只能是链路慢"},
-		{"一次都没成功", 0, 9999, false, "前置压根没通是另一个问题，不能算「抖」"},
-		{"多次都很快", 5, 200, false, "全部健康"},
-		{"一次慢一次快", 2, 900, true, "只要抖过就够 —— 中继恰好撞在抖的那一刻"},
+		{"健康轮", 2, 0, false, "最近心跳都很快，不该拿来解释中继超时"},
+		{"单次尖峰", 2, 1, false, "单次慢/失败不再一票终身，中继可能恰好撞在那一下"},
+		{"连续两次异常", 1, 2, true, "最近连续慢/失败两次才算「前置在抖」"},
+		{"连续三次异常", 3, 3, true, "连续异常越多越确定"},
+		{"一次都没成功", 0, 9, false, "前置压根没通是另一个问题，不能算「抖」"},
+		{"多次都很快", 5, 0, false, "全部健康"},
 	}
 	for _, c := range cases {
-		if got := frontLaggyVerdict(c.okCount, c.maxMs); got != c.want {
-			t.Errorf("%s（ok=%d max=%dms）判成 %v，应为 %v —— %s",
-				c.name, c.okCount, c.maxMs, got, c.want, c.why)
+		if got := frontLaggyVerdict(c.okCount, c.slowStreak); got != c.want {
+			t.Errorf("%s（ok=%d slowStreak=%d）判成 %v，应为 %v —— %s",
+				c.name, c.okCount, c.slowStreak, got, c.want, c.why)
 		}
 	}
 }
@@ -241,16 +240,35 @@ func TestFrontWatchTracksLatency(t *testing.T) {
 		t.Fatal("170ms 被判成抖：健康前置就是这个量级")
 	}
 	w.note(893, "", nil)
-	if !w.laggy() {
-		t.Fatal("893ms 没被判成抖：真机那一轮 3 中继全灭正是这时候")
+	if w.laggy() {
+		t.Fatal("单次 893ms 就被判成抖：单次尖峰不再一票终身")
 	}
 	if got := w.maxLatencyMs(); got != 893 {
 		t.Fatalf("maxLatencyMs 应为 893，实际 %d", got)
 	}
+	// 再来一次慢（或失败）才成立：最近连续异常 ≥2。
+	w.note(900, "", nil)
+	if !w.laggy() {
+		t.Fatal("连续两次慢还没被判成抖")
+	}
+	// 快成功清零：单次尖峰之后恢复健康，laggy 要能回落。
+	w.note(170, "", nil)
+	if w.laggy() {
+		t.Fatal("一次 170ms 快成功没有把连续异常清零")
+	}
+	if got := w.maxLatencyMs(); got != 900 {
+		t.Fatalf("快成功不应回退 maxLatencyMs，实际 %d", got)
+	}
+	// 慢成功 + 失败各一次也算连续两次异常。
+	w.note(893, "", nil)
+	w.note(0, "Timeout", nil)
+	if !w.laggy() {
+		t.Fatal("慢成功 + 连续失败应判成抖")
+	}
 
 	// nil 不能 panic（订阅模式那条路径不起 watch）。
 	var nilW *frontWatch
-	if nilW.laggy() || nilW.maxLatencyMs() != 0 {
+	if nilW.laggy() || nilW.maxLatencyMs() != 0 || nilW.slowStreakNow() != 0 {
 		t.Fatal("nil watch 应安全返回 false / 0")
 	}
 }

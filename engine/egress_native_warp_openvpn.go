@@ -276,6 +276,13 @@ func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, waitReady func(), repor
 			return fmt.Errorf("%w：控制器探测前置失败: %v", errWarpBaseNoDataPlane, err)
 		}
 		if ms > 0 {
+			// 单次探测成功不等于会话健康：内核累计重握手已到阈值 = 这条会话
+			// 早断了（自愈要 ~30s），不能拿它当「数据面已通」往下预热 32 秒。
+			// 必须在打「已通」之前拦，交回上层走换端点路径。
+			if fw != nil && fw.rawFlapsNow() >= frontFlapsDead {
+				return fmt.Errorf("%w：单次探测成功（%d ms）但内核累计重握手 %d 次（阈值 %d），会话已断，不宣称数据面已通",
+					errWarpBaseNoDataPlane, ms, fw.rawFlapsNow(), frontFlapsDead)
+			}
 			report(fmt.Sprintf("前置交接后数据面已通：%d ms（第 %d/%d 次）", ms, i, frontProbeTries))
 			return nil
 		}
@@ -553,12 +560,18 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 完成握手**。而旧逻辑会把它当成「这个节点不行」，让 Kotlin 换下一个节点 ——
 		// 可换节点要重新建前置，代价远大于换一个前置端点，而且下个节点还要再赌一次。
 		//
-		// 判据只认「前置确实抖过」（frontLaggyVerdict：有成功心跳且最大延迟 ≥ 500ms），
+		// 判据两条（任一成立）：
+		//   ① 最近连续慢/失败 ≥2 次（frontLaggyVerdict，单次尖峰不算）；
+		//   ② 内核累计重握手 ≥ frontFlapsDead —— 会话已断，心跳偶尔还能通也不代表前置好。
 		// 前置健康时中继全灭仍然是节点的结论，照旧返回让上层换节点。
-		if !errors.Is(kerr, errWarpBaseNoDataPlane) && fw.laggy() {
+		laggyNow, rawFlaps := fw.laggy(), fw.rawFlapsNow()
+		if !errors.Is(kerr, errWarpBaseNoDataPlane) && (laggyNow || rawFlaps >= frontFlapsDead) {
+			why := fmt.Sprintf("连续慢/失败 %d 次（最大心跳 %d ms）", fw.slowStreakNow(), fw.maxLatencyMs())
+			if rawFlaps >= frontFlapsDead {
+				why = fmt.Sprintf("内核累计重握手 %d 次（阈值 %d）", rawFlaps, frontFlapsDead)
+			}
 			report(fmt.Sprintf(
-				"中继全灭但前置一直在抖（最大心跳 %d ms ≥ %d ms）：这轮不是节点的结论，"+
-					"换端点重来而不是换节点", fw.maxLatencyMs(), frontLaggyMs))
+				"中继全灭但前置不可信（%s）：这轮不是节点的结论，换端点重来而不是换节点", why))
 			// **说了「不是节点的结论」，记账就必须一起收回**（0.2.213）。
 			//
 			// 真机 0.2.212 US 轮：这一支判完「换端点重来」之后，两个中继还留在

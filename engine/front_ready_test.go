@@ -14,6 +14,9 @@ package engine
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,5 +73,66 @@ func TestFrontProbeReadyWaitKeepsVerdictWording(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "控制器探测前置失败") {
 		t.Fatalf("错误措辞变了，现场会认不出来: %s", err.Error())
+	}
+}
+
+// TestFrontProbeRawFlapsBlocksReady 守「rawFlaps 超标不再宣称数据面已通」（0.2.2xx）。
+//
+// 交接探测拿到 ms>0 只证明**这一次**探测通了；若内核已经自报重握手 3 次
+// （frontFlapsDead），这条会话早断了（自愈要 ~30s），不能拿它当「已通」往下
+// 预热 32 秒。走 httptest 假控制器让 ProbeProxyDelay 返回 delay>0，
+// fw 喂 3 条 Handshake did not complete 日志（rawFlaps 不回退）。
+func TestFrontProbeRawFlapsBlocksReady(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"delay": 120}`))
+	}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	_, portStr, _ := strings.Cut(addr, ":")
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("解析 httptest 端口失败: %v", err)
+	}
+
+	var lines []string
+	w := newFrontWatch(func(s string) { lines = append(lines, s) })
+	for i := 0; i < frontFlapsDead; i++ {
+		w.observe("[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
+	}
+	if got := w.rawFlapsNow(); got != frontFlapsDead {
+		t.Fatalf("测试夹具：rawFlaps 应为 %d，实际 %d", frontFlapsDead, got)
+	}
+
+	err = probeWarpBaseDataPlane(port, w, nil, func(s string) { lines = append(lines, s) })
+	if err == nil {
+		t.Fatal("rawFlaps>=frontFlapsDead 时不得宣称数据面已通")
+	}
+	if !errors.Is(err, errWarpBaseNoDataPlane) {
+		t.Fatalf("必须仍能被 errors.Is 认成 errWarpBaseNoDataPlane（上层靠它换端点）: %v", err)
+	}
+	if !strings.Contains(err.Error(), "累计重握手") {
+		t.Fatalf("错误措辞要说明累计重握手超标: %s", err.Error())
+	}
+	for _, s := range lines {
+		if strings.Contains(s, "数据面已通") {
+			t.Fatalf("拦住时不能先说「已通」: %s", s)
+		}
+	}
+
+	// 对照：同一个假控制器、fw 为 nil（旧调用面）或 rawFlaps 未到阈值时，
+	// 探测成功仍应返回 nil 并打出「已通」。
+	if err := probeWarpBaseDataPlane(port, nil, nil, func(string) {}); err != nil {
+		t.Fatalf("fw==nil 时原行为应保持不变，实际: %v", err)
+	}
+	w2 := newFrontWatch(func(string) {})
+	w2.observe("[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
+	w2.observe("[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
+	var okLines []string
+	if err := probeWarpBaseDataPlane(port, w2, nil, func(s string) { okLines = append(okLines, s) }); err != nil {
+		t.Fatalf("rawFlaps 未到阈值时探测成功应返回 nil，实际: %v", err)
+	}
+	if !strings.Contains(strings.Join(okLines, "\n"), "数据面已通") {
+		t.Fatalf("rawFlaps 未到阈值时应正常报告已通，实际日志: %v", okLines)
 	}
 }

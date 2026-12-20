@@ -178,6 +178,14 @@ type frontWatch struct {
 	streak   int // 当前连续失败次数
 	worst    int // 连续失败的最大值
 	rounds   int // 心跳轮次
+	// slowStreak 是最近连续「慢成功或失败」的次数（0.2.2xx）。
+	//
+	// 0.2.169 拿整轮最大延迟 maxMs 一票定终身：第 1 轮心跳 9 次只有一次
+	// 1142ms、其余 160–180ms，却让「前置在抖」在这条会话里永远成立，
+	// 之后每次中继全灭都被归因成前置抖动、撤销失败记忆并换端点。
+	// 现在只看**最近连续**的异常：成功且 ms < frontLaggyMs 清零，
+	// 慢成功或失败都 ++；换端点随会话一起清零。
+	slowStreak int
 	// lastMs / maxMs 记成功心跳的延迟（0.2.169）。
 	//
 	// 只用来回答一个问题：这轮中继全灭时，前置是在抖还是好的。
@@ -380,6 +388,7 @@ func (w *frontWatch) resetSessionLocked() {
 	w.rounds = 0
 	w.lastMs = 0
 	w.maxMs = 0
+	w.slowStreak = 0
 	w.healedFlaps = 0
 	w.idleReported = false
 	w.portOK = 0
@@ -471,17 +480,20 @@ func (w *frontWatch) noteHeartbeat(msg string, ms int, err error) {
 
 // frontLaggyVerdict 判断「这轮中继全灭，能不能归因到前置在抖」。
 //
-// 纯函数，便于用例钉住。判据只有两条，都必须成立：
+// 纯函数，便于用例钉住。判据有两条，都必须成立：
 //
 //	① 至少有一次成功心跳（没成功就是另一个问题：前置压根没通）
-//	② 观测到的最大延迟达到 frontLaggyMs
+//	② 最近连续「慢成功或失败」达到 2 次（slowStreak ≥ 2）
 //
-// 真机 0.2.168 那一轮是 893ms，健康轮是 170ms。
-func frontLaggyVerdict(okCount, maxMs int) bool {
+// 0.2.169 的旧判据是「整轮最大延迟 ≥ frontLaggyMs」，一次尖峰就让这条会话
+// 永远被算成「前置在抖」（真机第 1 轮 9 次心跳里仅 1 次 1142ms、其余
+// 160–180ms，却让之后中继全灭一律归因抖动）。改成连续异常计数后，单次
+// 尖峰不再一票终身；maxMs 只留作日志展示（laggy() 不再读它）。
+func frontLaggyVerdict(okCount, slowStreak int) bool {
 	if okCount <= 0 {
 		return false
 	}
-	return maxMs >= frontLaggyMs
+	return slowStreak >= 2
 }
 
 // laggy 报告这一轮前置是否一直在抖（判定口径见 frontLaggyVerdict）。
@@ -491,7 +503,7 @@ func (w *frontWatch) laggy() bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return frontLaggyVerdict(w.ok, w.maxMs)
+	return frontLaggyVerdict(w.ok, w.slowStreak)
 }
 
 // maxLatencyMs 返回这一轮观测到的最大成功心跳延迟（没有成功心跳则为 0）。
@@ -502,6 +514,16 @@ func (w *frontWatch) maxLatencyMs() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.maxMs
+}
+
+// slowStreakNow 返回当前连续「慢成功或失败」的次数（laggy() 的判定依据）。
+func (w *frontWatch) slowStreakNow() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.slowStreak
 }
 
 // flapsNow 返回内核到目前为止自报了几次前置重握手（0.2.163）。
@@ -624,9 +646,16 @@ func (w *frontWatch) note(ms int, msg string, err error) {
 		if ms > w.maxMs {
 			w.maxMs = ms
 		}
+		// 慢成功算一次异常，快成功才清零（0.2.2xx）。
+		if ms >= frontLaggyMs {
+			w.slowStreak++
+		} else {
+			w.slowStreak = 0
+		}
 	} else {
 		w.fail++
 		w.streak++
+		w.slowStreak++
 		if w.streak > w.worst {
 			w.worst = w.streak
 		}
@@ -672,6 +701,9 @@ func (w *frontWatch) summary() string {
 	if w.portFail > 0 {
 		// 有端口失效时**必须写出来**：否则「心跳 4/6 通」会被读成「前置有两次不通」。
 		base += fmt.Sprintf("；另有 %d 次没问到（控制器不可达，不计）", w.portFail)
+	}
+	if w.slowStreak >= 2 {
+		base += fmt.Sprintf("；连续慢/失败 %d 次", w.slowStreak)
 	}
 	return base
 }

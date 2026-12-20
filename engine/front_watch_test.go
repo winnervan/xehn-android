@@ -281,10 +281,10 @@ func TestFrontWatchResetsPerEndpoint(t *testing.T) {
 
 // TestFrontWatchEndpointResetsSession 钉住「换端点 = 换会话」连心跳账一起清（0.2.221）。
 //
-// 真机 0.2.220 第 1 轮：端点 A 心跳 maxMs=908ms 触发「换端点重来」，端点 B 随后
-// 10/10 全通（166–177ms、重握手 0 次），但 laggy() 仍拿旧的 maxMs=908 判「前置
+// 真机 0.2.220 第 1 轮：端点 A 连续慢/失败触发「换端点重来」，端点 B 随后
+// 10/10 全通（166–177ms、重握手 0 次），但 laggy() 仍拿旧会话的账判「前置
 // 一直在抖」，再次撤销中继失败记忆、再换端点，整轮 123.3s 以失败结束。换端点后
-// 新会话必须有自己的心跳账，不能继承旧端点的延迟、失败或自愈计数。
+// 新会话必须有自己的心跳账，不能继承旧端点的延迟、失败、连续异常或自愈计数。
 func TestFrontWatchEndpointResetsSession(t *testing.T) {
 	var lines []string
 	w := newFrontWatch(func(s string) { lines = append(lines, s) })
@@ -302,7 +302,10 @@ func TestFrontWatchEndpointResetsSession(t *testing.T) {
 	w.observe(heal)
 
 	if !w.laggy() {
-		t.Fatal("端点 A 自己观察到 908ms，laggy() 应成立")
+		t.Fatal("端点 A 连续慢/失败（908ms 成功 + 失败），slowStreak=2，laggy() 应成立")
+	}
+	if got := w.slowStreakNow(); got != 2 {
+		t.Fatalf("端点 A 的 slowStreak 应为 2，实际 %d", got)
 	}
 	if got := w.maxLatencyMs(); got != 908 {
 		t.Fatalf("端点 A 的 maxLatencyMs 应为 908，实际 %d", got)
@@ -315,6 +318,9 @@ func TestFrontWatchEndpointResetsSession(t *testing.T) {
 	w.noteEndpoint("8.6.112.252:2408")
 	if w.laggy() {
 		t.Fatal("换端点后仍拿旧端点的最大延迟判抖：新端点会被旧结论连坐")
+	}
+	if got := w.slowStreakNow(); got != 0 {
+		t.Fatalf("换端点后 slowStreak 必须清零，实际 %d", got)
 	}
 	if got := w.maxLatencyMs(); got != 0 {
 		t.Fatalf("换端点后 maxLatencyMs 必须清零，实际 %d", got)
@@ -346,10 +352,18 @@ func TestFrontWatchEndpointResetsSession(t *testing.T) {
 	}
 
 	// 同一个端点再报一次：不许清零（否则计数器永远涨不上去）。
+	// 此时新会话只有一次 908ms 慢成功（slowStreak=1），再补一次失败才成立。
 	w.note(908, "", nil)
+	if w.laggy() {
+		t.Fatal("单次 908ms 慢成功不应判成抖")
+	}
+	w.note(0, "Timeout", nil)
 	w.noteEndpoint("8.6.112.252:2408")
 	if got := w.maxLatencyMs(); got != 908 || !w.laggy() {
 		t.Fatalf("端点没变时不许清零，maxLatencyMs=%d laggy=%v", got, w.laggy())
+	}
+	if got := w.slowStreakNow(); got != 2 {
+		t.Fatalf("端点没变时 slowStreak 应保持 2，实际 %d", got)
 	}
 
 	// nil 不能 panic。

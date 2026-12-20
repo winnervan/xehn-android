@@ -421,7 +421,7 @@ func TestUndoWarmupMarksOnlyTouchesThisRound(t *testing.T) {
 // 一路活到 87.8s 的）。所以这里钉住接线本身。
 func TestLaggyBranchUndoesMarksIsWired(t *testing.T) {
 	src := readEngineFile(t, "egress_native_warp_openvpn.go")
-	i := strings.Index(src, "中继全灭但前置一直在抖（最大心跳 %d ms ≥ %d ms）")
+	i := strings.Index(src, "中继全灭但前置不可信")
 	if i < 0 {
 		t.Fatal("找不到抖动判定的日志行：判据被改名或删掉了")
 	}
