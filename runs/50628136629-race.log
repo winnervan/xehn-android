@@ -1,0 +1,113 @@
+### race.log
+ok  	github.com/xhwarp/android-engine	3.192s
+time="2026-12-20T13:01:56.433733910Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.434513900Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.434566501Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.434769500Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.446998039Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.447806090Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.447841711Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.447988175Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.450630350Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.451284875Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.451318624Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.451458226Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.454484604Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.454926525Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.454973753Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.455160527Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.457816081Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.458217466Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.458261935Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.458439713Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.764874865Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.765238354Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.765275808Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.765416114Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.766709847Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.767047916Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.767081601Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.767139285Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.768960712Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.769101386Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.769139826Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.769222000Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:01:56.824870697Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:01:56.825122946Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:01:56.825154606Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:01:56.825231578Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:02:13.814049005Z" level=info msg="Start initial configuration in progress"
+time="2026-12-20T13:02:13.814831400Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-20T13:02:13.814873089Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-20T13:02:13.815021639Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-20T13:02:13.815370478Z" level=info msg="RESTful API listening at: 127.0.0.1:34211"
+==================
+WARNING: DATA RACE
+Read at 0x00000504e018 by goroutine 89:
+  github.com/metacubex/mihomo/log.print()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/log/log.go:83 +0x49
+  github.com/metacubex/mihomo/log.Errorln()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/log/log.go:52 +0xa9
+  github.com/metacubex/mihomo/hub/route.start()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/route/server.go:185 +0x508
+  github.com/metacubex/mihomo/hub/route.ReCreateServer.gowrap1()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/route/server.go:93 +0x2e
+
+Previous write at 0x00000504e018 by goroutine 284:
+  github.com/metacubex/mihomo/log.SetLevel()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/log/log.go:79 +0x10d
+  github.com/metacubex/mihomo/hub/executor.ApplyConfig()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/executor/executor.go:87 +0xa5
+  github.com/metacubex/mihomo/hub.ApplyConfig()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/hub.go:57 +0x35
+  github.com/xhwarp/android-engine/subout.Start()
+      /home/runner/work/xehn-android/xehn-android/engine/subout/mihomo.go:198 +0x536
+  github.com/xhwarp/android-engine/subout.TestWARPBaseRendersKernelOutbound()
+      /home/runner/work/xehn-android/xehn-android/engine/subout/warp_base_test.go:112 +0x11c6
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+
+Goroutine 89 (running) created at:
+  github.com/metacubex/mihomo/hub/route.ReCreateServer()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/route/server.go:93 +0x8a
+  github.com/metacubex/mihomo/hub.applyRoute()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/hub.go:64 +0xabc
+  github.com/metacubex/mihomo/hub.ApplyConfig()
+      /home/runner/go/pkg/mod/github.com/metacubex/mihomo@v1.19.34/hub/hub.go:56 +0x26
+  github.com/xhwarp/android-engine/subout.Start()
+      /home/runner/work/xehn-android/xehn-android/engine/subout/mihomo.go:198 +0x536
+  github.com/xhwarp/android-engine/subout.TestInternalResolverIgnoresFakeIP()
+      /home/runner/work/xehn-android/xehn-android/engine/subout/fakeip_test.go:169 +0x1ee
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+
+Goroutine 284 (running) created at:
+  testing.(*T).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0xb12
+  testing.runTests.func1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2585 +0x84
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.runTests()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2583 +0x9e9
+  testing.(*M).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2443 +0xf4b
+  main.main()
+      _testmain.go:178 +0x164
+==================
+time="2026-12-20T13:02:13.817081373Z" level=error msg="External controller serve error: http: Server closed"
+time="2026-12-20T13:02:13.817095963Z" level=info msg="Sniffer is closed"
+time="2026-12-20T13:02:13.817169876Z" level=info msg="Use tcp concurrent"
+time="2026-12-20T13:02:13.817466880Z" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:40193"
+time="2026-12-20T13:02:13.817532065Z" level=warning msg="[TUN] get tun name failed for fd 1, fallback to use tun interface name xehn-sub"
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+FAIL	github.com/xhwarp/android-engine/subout	17.428s
+FAIL
+
