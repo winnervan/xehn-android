@@ -2,6 +2,7 @@ package warp
 
 import (
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,21 +23,136 @@ var (
 	protectWhy  atomic.Value // string：第一次失败时的地址，便于定位是哪条出站
 )
 
+// ProtectClassStats 是按地址类别分开的成功/失败计数。
+type ProtectClassStats struct {
+	OK   uint64
+	Fail uint64
+}
+
+// ProtectSnapshot 是某一刻保护统计的快照，ByClass 按地址类别分。
+type ProtectSnapshot struct {
+	OK        uint64
+	Fail      uint64
+	FirstFail string
+	LastFail  string
+	ByClass   map[string]ProtectClassStats
+}
+
+var (
+	protectClassMu   sync.Mutex
+	protectOKClass   = map[string]uint64{}
+	protectFailClass = map[string]uint64{}
+	protectLastWhy   string
+)
+
+// classifyProtectAddress 按 address 的形态分类（不做 DNS 解析，纯字符串/字面 IP）：
+//
+//	"dial_target" 带端口的目标地址 / 字面 IP
+//	"local_bind"  0.0.0.0:0、[::]:0、:0 这类本地绑定
+//	"loopback"    127.0.0.1 / ::1（正常会被 shouldProtectAddress 跳过）
+//	"unknown"     空串 / 解析失败
+func classifyProtectAddress(address string) string {
+	if address == "" {
+		return "unknown"
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		if ip := net.ParseIP(address); ip != nil {
+			if ip.IsUnspecified() {
+				return "local_bind"
+			}
+			if ip.IsLoopback() {
+				return "loopback"
+			}
+			return "dial_target"
+		}
+		return "unknown"
+	}
+	if host == "" {
+		// ":0" / ":port" 这类没有主机的写法只可能来自本地监听。
+		return "local_bind"
+	}
+	p, perr := strconv.Atoi(port)
+	if perr != nil || p < 0 || p > 65535 {
+		return "unknown"
+	}
+	if p == 0 {
+		return "local_bind"
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() {
+			return "local_bind"
+		}
+		if ip.IsLoopback() {
+			return "loopback"
+		}
+	}
+	return "dial_target"
+}
+
 // ProtectStats 返回（已排除出 VPN 的 socket 数，排除失败的 socket 数，首次失败地址）。
 func ProtectStats() (ok, fail uint64, why string) {
-	s, _ := protectWhy.Load().(string)
-	return protectOK.Load(), protectFail.Load(), s
+	snap := ProtectStatsSnapshot()
+	return snap.OK, snap.Fail, snap.FirstFail
+}
+
+// ProtectStatsSnapshot 取一份完整快照（累计数 + 首次/最近失败地址 + 分类计数）。
+func ProtectStatsSnapshot() ProtectSnapshot {
+	snap := ProtectSnapshot{
+		OK:   protectOK.Load(),
+		Fail: protectFail.Load(),
+	}
+	if v := protectWhy.Load(); v != nil {
+		snap.FirstFail, _ = v.(string)
+	}
+	protectClassMu.Lock()
+	snap.LastFail = protectLastWhy
+	snap.ByClass = make(map[string]ProtectClassStats, len(protectOKClass)+len(protectFailClass))
+	for k, v := range protectOKClass {
+		c := snap.ByClass[k]
+		c.OK = v
+		snap.ByClass[k] = c
+	}
+	for k, v := range protectFailClass {
+		c := snap.ByClass[k]
+		c.Fail = v
+		snap.ByClass[k] = c
+	}
+	protectClassMu.Unlock()
+	return snap
+}
+
+// resetProtectStatsForTest 重置进程级统计，仅测试使用，避免用例互相污染。
+func resetProtectStatsForTest() {
+	protectOK.Store(0)
+	protectFail.Store(0)
+	protectWhy = atomic.Value{}
+	protectClassMu.Lock()
+	protectOKClass = map[string]uint64{}
+	protectFailClass = map[string]uint64{}
+	protectLastWhy = ""
+	protectClassMu.Unlock()
 }
 
 // noteProtect 记一次保护结果；失败时把地址留一份（只留第一次，够定位就行）。
 func noteProtect(protected bool, address string) {
+	class := classifyProtectAddress(address)
 	if protected {
 		protectOK.Add(1)
+		protectClassMu.Lock()
+		protectOKClass[class]++
+		protectClassMu.Unlock()
 		return
 	}
 	if n := protectFail.Add(1); n == 1 && address != "" {
 		protectWhy.Store(address)
 	}
+	protectClassMu.Lock()
+	protectFailClass[class]++
+	if address != "" {
+		protectLastWhy = address
+	}
+	protectClassMu.Unlock()
 }
 
 func shouldProtectAddress(address string) bool {

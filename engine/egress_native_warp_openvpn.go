@@ -327,7 +327,16 @@ func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, waitReady func(), repor
 func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	ctx context.Context, req Request, report func(string),
 	tunFD int, userSocksListen string,
-) (Result, error) {
+) (res Result, err error) {
+	// protect 纯观测基线：本轮（一次 connectNativeOpenVPNWARPMode 调用）开始时的
+	// 进程级累计值。日志与失败提示都按「本轮增量」说话，累计数只作为括注，
+	// 不再把累计 95 次误读成每轮新增 95 次。
+	protectBase := warp.ProtectStatsSnapshot()
+	defer func() {
+		if err != nil {
+			err = withProtectFailureHint(err, protectBase, warp.ProtectStatsSnapshot())
+		}
+	}()
 	// 前置桥用自己的回环端口，不占用户的本地代理配置；用户的那个（可能绑
 	// 0.0.0.0）在 WARP 基隧道里另开，见下面 Dial 的传参。
 	bridgeListen := warpBridgeListen
@@ -482,7 +491,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
 		warp.SetOpenVPNLocalAddr("198.18.0.1")
 		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(
-			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, ow, report)
+			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, ow, protectBase, report)
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
@@ -648,7 +657,8 @@ func (b *warpBackend) connectNativeWARPOpenVPN(
 func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	ctx context.Context, spec *subout.EgressSpec, cands *nativeEgressCandidates,
 	tunFD int, iface, bridgeAddr string, warpBase *subout.WARPBase,
-	mtu int, fw *frontWatch, ow *openvpnWatch, report func(string),
+	mtu int, fw *frontWatch, ow *openvpnWatch, protectBase warp.ProtectSnapshot,
+	report func(string),
 ) (apiPort, mixedPort int, err error) {
 	apiPort = freeLoopbackPort()
 	mixedPort = freeLoopbackPort()
@@ -770,15 +780,27 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if !waitController(apiPort, 5*time.Second) {
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
 	}
-	// 出站 socket 的「排除出系统 VPN」成败（0.2.159）。累计值：失败 > 0 就说明
-	// VpnService.protect 在我们手里是失效的，那时「握手成功但收不到回包」几乎
-	// 只剩这一种解释。放在验数据面**之前**打，才能和后面的探测结果对得上。
-	if ok, fail, why := warp.ProtectStats(); ok+fail > 0 {
-		if fail > 0 {
-			report(fmt.Sprintf("[protect] 出站 socket 排除出 VPN：成功 %d，失败 %d（首次失败 %s）",
-				ok, fail, why))
+	// 出站 socket 的「排除出系统 VPN」成败（0.2.159，纯观测）。
+	//
+	// 数字必须分两层说：**本轮**增量（相对 connectNativeOpenVPNWARPMode 入口的
+	// 基线）才是「这次连接新建的 socket 有没有被排除」；括号里的累计数是整个
+	// 进程的历史，失败数在首次启动后常驻不变（真机五轮都是 95，成功 87→143），
+	// 拿累计数当每轮新增会误读成「一直在失败」。分类按 address 形态区分
+	// dial_target / local_bind / loopback / unknown。
+	// 放在验数据面**之前**打，才能和后面的探测结果对得上。
+	cur := warp.ProtectStatsSnapshot()
+	roundOK := protectDelta(cur.OK, protectBase.OK)
+	roundFail := protectDelta(cur.Fail, protectBase.Fail)
+	if cur.OK+cur.Fail > 0 {
+		classText := formatProtectClassDelta(protectBase.ByClass, cur.ByClass)
+		if roundFail > 0 {
+			report(fmt.Sprintf(
+				"[protect] 出站 socket 排除出 VPN：本轮成功 %d、失败 %d（分类 %s）；累计成功 %d、失败 %d（失败地址 %s）",
+				roundOK, roundFail, classText, cur.OK, cur.Fail, protectFailAddr(protectBase, cur)))
 		} else {
-			report(fmt.Sprintf("[protect] 出站 socket 排除出 VPN：成功 %d，失败 0", ok))
+			report(fmt.Sprintf(
+				"[protect] 出站 socket 排除出 VPN：本轮成功 %d、失败 0（分类 %s）；累计成功 %d、失败 %d",
+				roundOK, classText, cur.OK, cur.Fail))
 		}
 	}
 	// **交接之后先验一次前置的数据面**（0.2.157）。
