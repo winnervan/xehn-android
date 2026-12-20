@@ -154,6 +154,8 @@ func TestParseExitIPCountryFormats(t *testing.T) {
 	}
 }
 
+// TODO(test): 这里测的是构建/解析逻辑，当前依赖真凭据 client.config（CI 缺文件会 Skip）。
+// 后续补一份不含真凭据的合成 fixture 覆盖构建逻辑；真凭据用例保留 Skip。
 func TestBuildPsiphonConfigLoadsCleanly(t *testing.T) {
 	raw, err := os.ReadFile("../../app/src/main/assets/psiphon/client.config")
 	if err != nil {
@@ -175,6 +177,9 @@ func TestBuildPsiphonConfigLoadsCleanly(t *testing.T) {
 	}
 }
 
+// TODO(test): tactics 禁用逻辑可用合成 fixture 覆盖，避免 CI 因缺真凭据永久 Skip；
+// 真凭据下的集成行为保留现有 Skip。
+//
 // TestUpstreamProxyDisablesTactics 守住「订阅前置必须关 tactics」这条修复。
 //
 // 2026-11-28 真机根因：配了 UpstreamProxyURL 之后 tactics 下发的

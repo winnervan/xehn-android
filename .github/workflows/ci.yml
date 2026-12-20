@@ -110,12 +110,13 @@ jobs:
 
       # -race 单独一步：竞态只在并发下暴露，白名单/非 race 都看不到。
       # GitHub runner 支持，本地 proot 不支持不影响 CI。
+      # 覆盖核心包；第三方 mihomo 不纳入 race 覆盖。
       - name: Go test -race（硬门禁）
         timeout-minutes: 15
         run: |
           set -o pipefail
           cd engine
-          go test -race -count=1 ./... 2>&1 | tee ../race.log
+          go test -race -count=1 . ./warp ./subout 2>&1 | tee ../race.log
 
       - name: go vet（硬门禁）
         run: |
