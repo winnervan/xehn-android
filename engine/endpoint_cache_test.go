@@ -139,7 +139,6 @@ func TestUnderlayFailureIsNotNodeFailure(t *testing.T) {
 		{"OpenVPN 握手失败: i/o timeout", true},
 		// 节点自己拒绝：这才是真死，必须记账。
 		{"OpenVPN 握手失败: openvpn authentication failed: AUTH_FAILED", false},
-		{"握手成功但未转发流量", false},
 	}
 	for _, c := range cases {
 		got := isUnderlayFailure(errString(c.msg))
@@ -152,6 +151,19 @@ func TestUnderlayFailureIsNotNodeFailure(t *testing.T) {
 	}
 }
 
+// TestProbeKindOtherIsConservativeNotNodeFailure 钉住 probeKindOther 的保守口径：
+// 它既不是 underlay 也不一定是节点结论；isUnderlayFailure 的历史命名表示
+// 「非节点结论、不记账」，因此这里必须为 true。
+func TestProbeKindOtherIsConservativeNotNodeFailure(t *testing.T) {
+	msg := "握手成功但未转发流量"
+	if got := classifyProbeError(msg); got != probeKindOther {
+		t.Fatalf("classifyProbeError(%q) = %v，应为 probeKindOther", msg, got)
+	}
+	if !isUnderlayFailure(errString(msg)) {
+		t.Fatal("probeKindOther 应保守归未判定，不标记节点失败")
+	}
+}
+
 // TestUpstreamTimeoutDoesNotMarkNode 钉住问题 B 的落点：
 // 只有「节点自己拒绝」才 markOpenVPNFailed。
 func TestUpstreamTimeoutDoesNotMarkNode(t *testing.T) {
@@ -161,8 +173,14 @@ func TestUpstreamTimeoutDoesNotMarkNode(t *testing.T) {
 	if !strings.Contains(src, "if !p.Upstream {") {
 		t.Fatal("节点失败记账没有区分上游失败：前置抖一下就会把整批节点拉黑")
 	}
-	if !strings.Contains(src, "未判定（前置未接通：") {
+	if !strings.Contains(src, "未判定（前置或超时：") {
 		t.Fatal("缺少「未判定」措辞：界面会把上游超时显示成节点失败")
+	}
+	if !isUnderlayFailure(errString("OpenVPN 握手失败: context deadline exceeded")) {
+		t.Fatal("上游超时应归未判定，不标记节点")
+	}
+	if got := classifyProbeError("OpenVPN 握手失败: context deadline exceeded"); got != probeKindRetransmit {
+		t.Fatalf("上游超时分类 = %v，应为 probeKindRetransmit", got)
 	}
 }
 
