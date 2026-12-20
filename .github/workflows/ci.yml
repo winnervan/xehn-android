@@ -184,7 +184,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           case "${JOB_STATUS:-failure}" in success) state=engine-ok;; *) state=fail;; esac
-          bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log
+          bash .github/scripts/record.sh "$state" engine.log vet.log selftest.log race-warp.log race.log
 
   # 前置 WARP 出站的实网复现台（0.2.159）。
   #
