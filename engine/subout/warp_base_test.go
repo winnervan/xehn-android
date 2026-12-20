@@ -96,8 +96,9 @@ func TestWARPBaseRendersKernelOutbound(t *testing.T) {
 		t.Fatalf("yaml unmarshal failed: %v", err)
 	}
 	wb := parsed.Proxies[0]
-	if ka, _ := wb["persistent-keepalive"].(int); ka != 25 {
-		t.Fatalf("顶层 persistent-keepalive = %v，期望 25", wb["persistent-keepalive"])
+	if ka, _ := wb["persistent-keepalive"].(int); ka != warpBaseKeepalive {
+		t.Fatalf("顶层 persistent-keepalive = %v，期望 %d（0.2.154 起必须 <15s 重握手阈值，见 0bff09f）",
+			wb["persistent-keepalive"], warpBaseKeepalive)
 	}
 	if peers, ok := wb["peers"].([]any); ok && len(peers) > 0 {
 		if p0, ok := peers[0].(map[string]any); ok {
