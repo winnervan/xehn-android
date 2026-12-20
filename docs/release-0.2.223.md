@@ -87,10 +87,14 @@
 - CI 硬门禁（`.github/workflows/ci.yml`）：全量 `go test ./...`、`go vet ./...`、
   分层 `-race`（`./warp` 与 `. ./subout`，第三方 mihomo 不纳入 race 覆盖），
   移除 CI 成功路径自动 `gh release`，真机冒烟前不建 tag 不发包；
-- race 失败根因：第三方 mihomo 的 `log.SetLevel` 全局变量在
-  `executor.ApplyConfig` 与 `route.start` 间并发读写；
-  `TestWARPBaseRendersKernelOutbound` 与 `TestInternalResolverIgnoresFakeIP`
-  去掉不需要的 `external-controller` 配置（仅测试层改动，不动生产代码）；
+- race 失败根因：第三方 mihomo 的 `log.level` 全局变量被 `subout.Start` /
+  `executor.ApplyConfig` 写、被 mihomo 路由协程与旧出站 finalizer
+  （`autoCloseProxyAdapter.Close`）读；
+- 修复：① `TestWARPBaseRendersKernelOutbound` / `TestInternalResolverIgnoresFakeIP`
+  去掉不需要的 `external-controller`（消掉路由协程读）；② `subout` 新增
+  `TestMain` 进程隔离，三个内核启动用例各自子进程执行，其余用例留在父进程 ——
+  同一进程先后启动两次内核才会让旧出站 finalizer 撞上 `log.SetLevel`；
+  三个用例仍在 `-race` 下执行，覆盖率不减（仅测试层改动，不动生产代码）；
 - `TestBuildPsiphonConfigLoadsCleanly`、`TestUpstreamProxyDisablesTactics`
   在缺 `client.config` 时 Skip（真凭据不在主干）；
 - 已知限制：本地 proot 环境不支持 `-race`，由 CI 覆盖；
