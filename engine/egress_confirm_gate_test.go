@@ -190,6 +190,52 @@ func TestRepeatedHandshakeCounting(t *testing.T) {
 	}
 }
 
+// TestRepeatHandshakeScopedToEvidencedExit 守 0.2.214 判据收窄：
+// 只有「本轮要复核的那条出口」（有活着证据的，没有则当前在用）反复重握手才跳过复核；
+// 备选出口在后台反复重握手不能误杀那次复核。
+func TestRepeatHandshakeScopedToEvidencedExit(t *testing.T) {
+	w := newOpenVPNWatch(func(string) {}, func(string) {})
+	w.bind(&nativeEgressCandidates{NodeIDs: []string{"jp-1.2.3.4-1195", "jp-5.6.7.8-1195"}})
+	// 备选 exit~1 反复重握手；当前在用/有证据的是 exit（首选）。
+	for i := 0; i < 2; i++ {
+		w.observe(fmt.Sprintf("[mihomo] [OpenVPN](openvpn-exit~1) handshake complete: peer-id=%d", i))
+	}
+	w.observe("[mihomo] [OpenVPN](openvpn-exit) sent ping packet after 20s idle")
+	if w.repeatHandshake() {
+		t.Fatal("只有备选反复重握手时不该跳过 mixed-port 复核")
+	}
+	if !egressMixedPortConfirmAllowed(true, true, false, w.repeatHandshake()) {
+		t.Fatal("备选抖、当前出口有过证据时应允许复核")
+	}
+
+	// 现在有证据的那条自己反复重握手 → 仍要跳过。
+	for i := 0; i < 2; i++ {
+		w.observe(fmt.Sprintf("[mihomo] [OpenVPN](openvpn-exit) handshake complete: peer-id=%d", 10+i))
+	}
+	if !w.repeatHandshake() {
+		t.Fatal("有证据的出口反复重握手必须判成反复")
+	}
+	if egressMixedPortConfirmAllowed(true, true, false, w.repeatHandshake()) {
+		t.Fatal("有证据的出口反复重握手时应跳过复核")
+	}
+	if !egressMixedPortConfirmAllowed(true, true, true, w.repeatHandshake()) {
+		t.Fatal("delay 报错优先于反复重握手，仍应允许复核")
+	}
+	// 没有证据也没有 active 时退回「不判反复」（不误杀）。
+	empty := newOpenVPNWatch(func(string) {}, func(string) {})
+	if empty.repeatHandshake() {
+		t.Fatal("没有任何出口证据时不应判反复重握手")
+	}
+	// nil 观察口：不能 panic（订阅模式没有观察口，走 0.2.174 旧行为）。
+	var nilWatch *openvpnWatch
+	if nilWatch.repeatHandshake() {
+		t.Fatal("nil watch 的 repeatHandshake 必须是 false")
+	}
+	if got := nilWatch.repeatHandshakeExits(); got != nil {
+		t.Fatalf("nil watch 的 repeatHandshakeExits 应为 nil，实际 %v", got)
+	}
+}
+
 // TestFrontSessionDeadSkipsWarmup 守 0.2.215：前置会话断了就别再预热中继。
 //
 // 真机 0.2.214（2026-12-17 08:0x）55.2s 那轮：内核自报前置重握手 1/2/3 次，每次都是

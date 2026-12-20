@@ -1120,7 +1120,13 @@ collect:
 	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook(), delayBroken,
 		ow.repeatHandshake()) &&
 		mixedPort > 0 && len(cands.NodeIDs) > 0 {
-		report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
+		if len(passed) > 0 {
+			report(fmt.Sprintf(
+				"预热通过 %d 条但数据面确认失败（最后错误：%v）：改用 mixed-port 串行复核一次"+
+					"（delay 接口可能测不出这条链路）", len(passed), lastErr))
+		} else {
+			report("并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）")
+		}
 		// **复核打在有证据的那条出口上**（0.2.218）。
 		//
 		// 原来固定打首选。真机 2026-12-17 19:0x 的 81.1s 轮里，证据来自备选：
@@ -1153,11 +1159,11 @@ collect:
 	b.noteAllOpenVPNFailed()
 	if ow != nil && ow.repeatHandshake() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report(fmt.Sprintf(
-			"并行预热全灭，且出口在本轮反复重握手（%s 各 ≥2 次 handshake complete）："+
+			"并行预热与串行复核都没能确认数据面，且出口在本轮反复重握手（%s 各 ≥2 次 handshake complete）："+
 				"它不是「delay 测不出」而是自己挂不住，跳过 mixed-port 复核（省下一个窗口）",
 			strings.Join(ow.repeatHandshakeExits(), "、")))
 	} else if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
-		report("并行预热全灭，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
+		report("并行预热与串行复核都没能确认数据面，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
 	}
 	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
 		len(cands.NodeIDs), lastErr)

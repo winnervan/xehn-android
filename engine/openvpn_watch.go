@@ -26,7 +26,6 @@ package engine
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -200,22 +199,16 @@ func newOpenVPNWatch(report func(string), mark func(nodeID string)) *openvpnWatc
 	}
 }
 
-// repeatHandshake 报告「本轮有没有哪条出口反复重握手」（0.2.214）。
+// repeatHandshake 报告「本轮**当前要复核的**出口有没有反复重握手」（0.2.214）。
 //
 // 判据：同一条出口在本轮完成过 ≥2 次 `handshake complete`。一条稳定建立、
 // 之后只发 keepalive 的隧道永远只有 1 次；握上又掉、掉完再握才会到 2。
+//
+// 只看「有活着证据的出口（evidencedExit），没有就退回当前在用的出口」：
+// 备选出口在后台被内核反复重握手很常见（前置抖时尤其如此），那不是本轮要
+// 复核的那条链路自己挂不住，不应该因此跳过 mixed-port 复核。
 func (w *openvpnWatch) repeatHandshake() bool {
-	if w == nil {
-		return false
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for _, n := range w.hsCount {
-		if n >= 2 {
-			return true
-		}
-	}
-	return false
+	return len(w.repeatHandshakeExits()) > 0
 }
 
 // repeatHandshakeExits 返回反复重握手的出口名（只用于日志，按名排序保证可复现）。
@@ -225,14 +218,14 @@ func (w *openvpnWatch) repeatHandshakeExits() []string {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []string
-	for name, n := range w.hsCount {
-		if n >= 2 {
-			out = append(out, name)
-		}
+	name := w.evidencedExit
+	if name == "" {
+		name = w.activeExitNameOf()
 	}
-	sort.Strings(out)
-	return out
+	if name == "" || w.hsCount[name] < 2 {
+		return nil
+	}
+	return []string{name}
 }
 
 // setSwitch 装上「出口死了就切走」的能力（0.2.165）。
