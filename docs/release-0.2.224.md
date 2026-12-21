@@ -83,6 +83,21 @@ protect dial_target 均通过；JP/RU/KR 连接与切换正常，无阻塞问题
 6. 基础回归：KR 前两个节点失败后正常换节点、JP/KR 成功、出口 IP 补全与 DNS
    自诊正常；短窗 11s 超时不记失败记忆；无闪退、无卡死、无残留系统 VPN 提示。
 
+复测日志后半段（KR 第 3 节点救回至第 8 代收尾）补充确认：
+
+- mixed-port 复核救回：KR 轮 delay 误判后「并行预热全灭 → mixed-port 串行复核
+  通过：中继 kr-220.125.128.62-1959 其实在转发（delay 接口误判）」→ 连接成功、
+  出口 IP 补全、测速 1593 KB/s、`verdict=ok`；
+- 第 6 代双中继全灭且无握手/无 delay 报错时，正确跳过 mixed-port 复核（不盲救）；
+- 第 7 代单候选：10 分钟内失败过也「不丢候选，短窗 11s 再试」，且只有 1 个候选
+  时「不再换前置端点重来，直接换节点」；11s 短窗超时不记失败记忆；
+- 第 8 代长轮：心跳 3 = 643ms → 心跳 4 Timeout → 心跳 5 = 163ms，`rawFlaps=0`、
+  `slowStreak` 未连续触发，不误判「前置抖动」；前置小结 8/9 通（最长连续失败 1 次），
+  `[protect]` `dial_target=9/0,local_bind=2/0`，累计成功 123、失败 0；
+- 3 节点耗尽后「关闭系统 VPN（失败不留残留）」→ error → stopping → idle，
+  正常退出标记出现，退出后无 mihomo/WG 日志继续刷；
+- 第 6/7/8 代均打印「内核配置已应用（第 N 代）」。
+
 ## 非阻塞备注（记后续）
 
 - `ipv6.icanhazip.com` 的 `dns resolve failed: couldn't find ip` 是无 IPv6 时的
@@ -90,6 +105,9 @@ protect dial_target 均通过；JP/RU/KR 连接与切换正常，无阻塞问题
 - 断开后 goroutines 仍有 200 左右（旧 mihomo worker 靠 GC 回收）；本版已解绑
   日志回调解决污染/误报，生命周期彻底回收记 0.2.225 优化。
 - 若日志末尾停在已连接后的正常流量，可能是导出截断；从内容看无崩溃迹象。
+- 第 8 代出现单条 `AUTH_FAILED`（出口候选登录不上），但最终错误摘要仍是
+  trace/ipinfo/ip-api 的 Timeout/EOF/502，没有单独点出「含 N 条 AUTH_FAILED」；
+  0.2.225 做「凭据失效单独标记 + 错误摘要注明含 N 条 AUTH_FAILED」。
 
 ## 维护者说明（不进用户更新日志）
 
