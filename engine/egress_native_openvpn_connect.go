@@ -380,7 +380,13 @@ func reportOpenVPNMTU(frontMTU, capMTU int, proto string, report func(string)) {
 		front = nativeOpenVPNFrontMTUDefault
 	}
 	if normalizeOVPNProto(proto) != "udp" {
-		report(fmt.Sprintf("出口 MTU：前置 %d（TCP 中继用内核默认 1500，由前置栈切段）", front))
+		tunMTU := capMTU
+		if tunMTU <= 0 {
+			tunMTU = nativeOpenVPNMTUFor(front)
+		}
+		report(fmt.Sprintf(
+			"出口 MTU：前置 %d（TCP 中继内层不压 MTU，内核默认 1500；外层按前置 %d，tun %d）",
+			front, front, tunMTU))
 		return
 	}
 	if capMTU <= 0 {

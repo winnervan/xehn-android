@@ -62,7 +62,7 @@ func TestFrontWatchSummary(t *testing.T) {
 	w.observe("[WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying (try 3)")
 
 	s := w.summary()
-	for _, want := range []string{"心跳 2/4 通", "最长连续失败 2 次", "重握手 1 次"} {
+	for _, want := range []string{"心跳 2/4 通", "最长连续失败 2 次", "重握手 1 次", "会话累计 1 次"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("小结里应含 %q，实际 %q", want, s)
 		}
@@ -153,6 +153,9 @@ func TestFrontFlapSelfHeals(t *testing.T) {
 		t.Fatalf("rawFlaps 越过阈值应触发一次摘端点，实际 %d 次", fires)
 	}
 	s := w.summary()
+	if !strings.Contains(s, "会话累计 10 次") {
+		t.Errorf("小结必须写出会话累计重握手次数（rawFlaps），实际 %q", s)
+	}
 	if !strings.Contains(s, "另有 10 次重握手后自愈") {
 		t.Errorf("小结必须写出销账次数（否则 0 次会被读成内核没重握手），实际 %q", s)
 	}

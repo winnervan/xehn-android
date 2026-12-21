@@ -804,11 +804,17 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	// 进程的历史，失败数在首次启动后常驻不变（真机五轮都是 95，成功 87→143），
 	// 拿累计数当每轮新增会误读成「一直在失败」。分类按 address 形态区分
 	// dial_target / local_bind / loopback / unknown。
-	// 放在验数据面**之前**打，才能和后面的探测结果对得上。
-	cur := warp.ProtectStatsSnapshot()
-	roundOK := protectDelta(cur.OK, protectBase.OK)
-	roundFail := protectDelta(cur.Fail, protectBase.Fail)
-	if cur.OK+cur.Fail > 0 {
+	//
+	// 0.2.224：保留启动后这一枪，同时在数据面验证/连接结束前（defer）再打一枪。
+	// OpenVPN 出口的 dial_target socket 是预热阶段才创建的，只打启动后那一枪
+	// 只看到 local_bind（真机 0.2.223：local_bind=2/0，dial_target 未覆盖）。
+	reportProtect := func() {
+		cur := warp.ProtectStatsSnapshot()
+		roundOK := protectDelta(cur.OK, protectBase.OK)
+		roundFail := protectDelta(cur.Fail, protectBase.Fail)
+		if cur.OK+cur.Fail == 0 {
+			return
+		}
 		classText := formatProtectClassDelta(protectBase.ByClass, cur.ByClass)
 		if roundFail > 0 {
 			report(fmt.Sprintf(
@@ -820,6 +826,8 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 				roundOK, classText, cur.OK, cur.Fail))
 		}
 	}
+	reportProtect()
+	defer reportProtect()
 	// **交接之后先验一次前置的数据面**（0.2.157）。
 	//
 	// 不验的代价是真机实测出来的：前置「握手成功但不转发」时，三个中继会各自

@@ -691,8 +691,10 @@ func (w *frontWatch) summary() string {
 	if w.rounds == 0 && w.flaps == 0 && w.healedFlaps == 0 {
 		return ""
 	}
-	base := fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次",
-		w.ok, w.ok+w.fail, w.worst, w.flaps)
+	// 0.2.224：同时打两个口径。flaps 是已销账（自愈会回退），rawFlaps 是会话
+	// 累计（只增不减）；只打 flaps 时读者分不清「内核没重握手」和「重握手被自愈销账了」。
+	base := fmt.Sprintf("[front] 前置小结：心跳 %d/%d 通（最长连续失败 %d 次），内核自报重握手 %d 次（已销账口径）/ 会话累计 %d 次",
+		w.ok, w.ok+w.fail, w.worst, w.flaps, w.rawFlaps)
 	if w.healedFlaps > 0 {
 		// 必须写出来（0.2.180）：否则「重握手 0 次」会被读成「内核一次没重握手」，
 		// 而实际是重握手之后每次都被应答销账了 —— 这两种情况的下一刀完全不同。
