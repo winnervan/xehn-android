@@ -221,6 +221,9 @@ func Stop() {
 	mu.Lock()
 	defer mu.Unlock()
 	if !running {
+		// 即使内核没在跑，也要把回调换掉：上一次失败/已停的内核可能还留着
+		// 旧回调，退场日志会继续被送进当前会话（0.2.224）。
+		SetLogf(func(string) {})
 		return
 	}
 	executor.Shutdown()
@@ -232,6 +235,15 @@ func Stop() {
 	// 这种重启写法，否则等于没设防。解除保护只有一个入口：NewAttempt()，
 	// 它由三个连接入口（connectNativeOpenVPNWARPMode / StartSubMode /
 	// Engine.SetSubExit）显式调用 —— 用户点连接就一定能换配置。
+	//
+	// **0.2.224：解绑 mihomo 日志回调。**
+	//
+	// executor.Shutdown() 只清理 listener 并打一行 `Mihomo shutting down`，WG /
+	// OpenVPN worker 与旧出站不会立刻停：真机 0.2.223 断开后仍不断输出
+	// `[WG](warp-base) Sending keepalive` 等退场日志。回调是现取的，所以这些行
+	// 会被送进当前会话、看起来像「断开后还有流量」。Stop 之后换成空函数（不是
+	// nil，避免调用方 nil panic）；下一次 Start 前调用方会重新 SetLogf。
+	SetLogf(func(string) {})
 }
 
 // Running 报告内核当前是否在跑。

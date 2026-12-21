@@ -531,24 +531,69 @@ object CrashGuard {
     /**
      * 启动标记 + 「上次没正常结束」判定。
      *
-     * 闪退是静默的：用户在界面上只能看到「日志回到空白」。所以每次启动时对比
-     * 上一份日志的最后一行 —— 没有 [shutdown] 标记就说明上次是被崩溃/系统杀掉的，
-     * 直接把这件事写进日志，不用用户自己去猜。
+     * 闪退是静默的：用户在界面上只能看到「日志回到空白」。所以每次启动时检查
+     * 上一份日志里有没有 [SHUTDOWN_MARK]，没有才提示「上次没有正常结束」。
+     *
+     * 0.2.224：不再只看**最后一行**。`[app] 正常退出` 写在 `shutdown()` 开头，
+     * 之后 engine.disconnect 还会追加 `[session] stopping -> idle`，所以正常断开
+     * 的最后一行往往不含标记 —— 旧逻辑把每次正常退出都误报成「崩溃或被系统杀掉」。
+     * 现在看「上次启动标记之后」的最近若干行，并按 ApplicationExitInfo 区分：
+     *   崩溃 / ANR / 低内存 / 用户或系统停止（如 o-stop(40)）。
      */
     fun markStart(ctx: Context, tag: String) {
-        val last = VpnLog.lastLine(ctx)
+        val tail = VpnLog.readLast(ctx, SHUTDOWN_TAIL_LINES)
+        val last = tail.lastOrNull()
         VpnLog.append(ctx, "[app] $tag 启动 ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         // 外部镜像的路径写进日志本身：排查时先确认「这个文件到底有没有在长」，
         // 否则会误以为日志丢了（机型禁止写外部目录时就是这种情况）。
         VpnLog.externalFile(ctx)?.let {
             VpnLog.append(ctx, "[log] 外部日志镜像 ${it.absolutePath}（${it.length()} 字节）")
         }
-        logLastExit(ctx)
-        if (last != null && !last.contains(SHUTDOWN_MARK)) {
-            VpnLog.append(
-                ctx,
-                "[app] 上次进程没有正常结束（崩溃或被系统杀掉），最后一行是：$last",
-            )
+        val exit = lastExitInfo(ctx)
+        logLastExit(ctx, exit)
+        // 只看「上次启动标记之后」的行：更早会话的 SHUTDOWN_MARK 不能算到这次头上。
+        val startIdx = tail.indexOfLast { it.startsWith("[app] ") && it.contains(" 启动 ") }
+        val sinceStart = if (startIdx >= 0) tail.subList(startIdx + 1, tail.size) else tail
+        val cleanShutdown = sinceStart.any { it.contains(SHUTDOWN_MARK) }
+        if (!cleanShutdown && last != null) {
+            val what = when (exit?.let { classifyExitReason(it.reason) }) {
+                LastExitKind.CRASH -> "崩溃/ANR"
+                LastExitKind.LOW_MEMORY -> "被系统回收（内存不足 LMK）"
+                LastExitKind.USER_STOP -> "被用户/系统停止（不是崩溃）"
+                else -> "退出原因未明"
+            }
+            VpnLog.append(ctx, "[app] 上次进程没有正常结束（$what），最后一行是：$last")
+        }
+    }
+
+    /** 上次进程退出的粗分类（0.2.224）：只用于决定重启提示，不改变诊断原文。 */
+    private enum class LastExitKind { CRASH, LOW_MEMORY, USER_STOP, OTHER }
+
+    /**
+     * 按 ApplicationExitInfo.reason 分类。
+     *
+     * 4/5/6 = Java 崩溃 / 原生崩溃 / ANR；3 = 低内存被杀（LMK）；
+     * 10/11/13 = 用户/系统停止（真机 0.2.223 的 `o-stop(40)` 落在 13）。
+     */
+    private fun classifyExitReason(reason: Int): LastExitKind = when (reason) {
+        android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> LastExitKind.LOW_MEMORY
+        android.app.ApplicationExitInfo.REASON_CRASH,
+        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,
+        android.app.ApplicationExitInfo.REASON_ANR -> LastExitKind.CRASH
+        android.app.ApplicationExitInfo.REASON_USER_REQUESTED,
+        11, // ApplicationExitInfo.REASON_USER_STOPPED
+        android.app.ApplicationExitInfo.REASON_OTHER -> LastExitKind.USER_STOP
+        else -> LastExitKind.OTHER
+    }
+
+    /** 读上一次进程的 ApplicationExitInfo（API 30+；拿不到返回 null）。 */
+    private fun lastExitInfo(ctx: Context): android.app.ApplicationExitInfo? {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        return try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5).firstOrNull()
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -559,14 +604,9 @@ object CrashGuard {
      * 原因 —— 内存不足被 LMK 杀掉 / Java 崩溃 / **原生崩溃（带 tombstone 摘要）** /
      * ANR / 用户强杀。闪退最怕的就是「不知道是哪一种」，有了这个就不用猜。
      */
-    private fun logLastExit(ctx: Context) {
-        if (android.os.Build.VERSION.SDK_INT < 30) return
+    private fun logLastExit(ctx: Context, last: android.app.ApplicationExitInfo?) {
+        if (last == null) return
         try {
-            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            // 方法名容易记错：是 getHistoricalProcessExitReasons(包名, pid, 条数)，
-            // pid=0 表示本包全部进程；返回按时间倒序，第一条就是上一次退出。
-            val last = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
-                .firstOrNull() ?: return
             val reason = when (last.reason) {
                 android.app.ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
                 android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃（Native）"
@@ -606,4 +646,7 @@ object CrashGuard {
     }
 
     const val SHUTDOWN_MARK = "[app] 正常退出"
+
+    /** 「上次是否正常退出」要在最近多少行里找标记（0.2.224）。 */
+    private const val SHUTDOWN_TAIL_LINES = 40
 }
