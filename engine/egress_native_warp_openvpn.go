@@ -782,6 +782,9 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 		closeDup()
 		return 0, 0, fmt.Errorf("内核启动失败: %w", serr)
 	}
+	// 代数日志（0.2.224）：后面 mihomo 的 `Closing outdated proxy [warp-base]`
+	// 是 GC finalizer 在关**旧一代**的 proxy，不是关当前活跃前置。
+	report(fmt.Sprintf("内核配置已应用（第 %d 代）", b.kernelGen.Add(1)))
 	// 从这里开始 tun fd 归内核（sing-tun 会在 Shutdown 时 close 它），
 	// 我们不再持有副本。
 	dupOwned = false

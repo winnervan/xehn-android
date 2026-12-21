@@ -92,6 +92,11 @@ type warpBackend struct {
 	probeMatchMu sync.Mutex
 	probeMatches map[string]time.Time
 
+	// kernelGen 记录本后端成功 apply 过多少次 mihomo 内核配置（0.2.224）。
+	// 日志里带上代数，读的人才能分清 `Closing outdated proxy [warp-base]`
+	// 关的是哪一代的旧对象，而不是误以为活跃前置被关掉。
+	kernelGen atomic.Int64
+
 	// OpenVPN 出口（VPN Gate）的候选节点 ID 列表（按尝试顺序）。
 	// 空 = 未选择该出口。与 psiphonConfig 一样只在连接前由 Kotlin 下发。
 	//
@@ -3100,6 +3105,7 @@ func (b *warpBackend) StartSubMode(
 	if err := subout.Start(yamlText); err != nil {
 		return fail(fmt.Errorf("内核启动失败: %w", err))
 	}
+	report(fmt.Sprintf("内核配置已应用（第 %d 代）", b.kernelGen.Add(1)))
 	// 内核已经接管 tun fd：之后由它的 Stop() 关闭，我们不再碰这个号。
 	subDup = 0
 	// 端口登记**紧跟着内核启动**做，不放验证之后。
