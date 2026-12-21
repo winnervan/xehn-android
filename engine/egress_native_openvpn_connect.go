@@ -160,16 +160,22 @@ const (
 	//	候选 2/2 jp-116.91.131.186-4528 量不出速度（测速被取消），跳过
 	//
 	// 不但没挑成，这两条**已经通过预热**的健康中继还被记进了失败记忆。
-	// 现在的余量：400ms + 1.2s + 建连（出口已预热，实测约 200ms）≈ 1.8s，
-	// 给到 4s。
 	//
-	// 为什么给 4s 而不是刚好 2s：**预算只在失败时才被耗尽**（成功时采样窗走完
-	// 就返回），所以放大上限不增加正常耗时，只把失败情形兜住 —— 而且 4s 连
-	// 「万一又换回 warp 通用默认（800ms 预热 + 2s 采样 + 建连）」也够用。
-	// 用例 TestRelayRankBudgetCoversProbeStages 同时钉住这两条下界。
+	// **0.2.224：原来的 4s 还是不够。**
+	//
+	// 真机 0.2.223（v0.2.223 日志）里同一条消息又出现了：一条候选量出 365 KB/s，
+	// 另两条连续「测速被取消」，最后退回第一条通过。原因是预算只按「出口已预热、
+	// 建连约 200ms」估（400ms + 1.2s + 700ms ≈ 2.3s，4s 够），但实际
+	// MeasureViaLocalSocksTuned 的拨号/TLS 用的是 speedProbeConnectTO=5s ——
+	// 经 SOCKS 建连 + TLS 握手本身就可能吃掉 2–4s，4s 总预算在预热/采样等待里
+	// 就耗尽了。8s 覆盖「5s 建连上限 + 400ms 预热 + 1.2s 采样」并留余量。
+	//
+	// 预算只在失败时才被耗尽（成功时采样窗走完就返回），所以放大到 8s 不增加
+	// 正常耗时，只把慢候选/失败情形兜住。用例
+	// TestRelayRankBudgetCoversProbeStages 同时钉住这些下界。
 	nativeRelayRankWarmup = 400 * time.Millisecond
 	nativeRelayRankWindow = 1200 * time.Millisecond
-	nativeRelayRankBudget = 4000 * time.Millisecond
+	nativeRelayRankBudget = 8000 * time.Millisecond
 
 	// nativeRelayRankStreams 是量速的并发流数（与出口测速一致）。
 	nativeRelayRankStreams = 4

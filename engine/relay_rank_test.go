@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xhwarp/android-engine/warp"
 )
 
 // TestRelayRankSortAndMinGain 钉住 0.2.203 的「按实测速度挑一条」判据。
@@ -66,13 +68,13 @@ func TestRelayRankSortAndMinGain(t *testing.T) {
 		}
 	}
 
-	// ④ 参数本身要合理：收集窗口与单条量速都必须远小于预热窗，
-	//    否则「多花几秒」会变成「多花几十秒」。
+	// ④ 参数本身要合理：收集窗口仍要短；单条量速预算（0.2.224 起 8s，
+	//    为了覆盖 5s 建连上限 + 预热 + 采样）不能无限放大。
 	if nativeRelayRankCollectWindow >= nativeOpenVPNWarmupWindow/2 {
 		t.Fatalf("收集窗口 %s 太长：预热窗才 %s", nativeRelayRankCollectWindow, nativeOpenVPNWarmupWindow)
 	}
-	if nativeRelayRankBudget >= nativeRelayRankCollectWindow*2 {
-		t.Fatalf("单条量速 %s 相对收集窗口 %s 太长", nativeRelayRankBudget, nativeRelayRankCollectWindow)
+	if nativeRelayRankBudget > 10*time.Second {
+		t.Fatalf("单条量速预算 %s 过长：最坏 3 条候选会把连接拖太久", nativeRelayRankBudget)
 	}
 	if nativeRelayRankMax < 2 {
 		t.Fatalf("nativeRelayRankMax=%d：少于 2 条就没有「挑」这回事", nativeRelayRankMax)
@@ -124,8 +126,9 @@ func readFileForTest(name string) (string, error) {
 // 不但没挑成，两条健康中继还被记进失败记忆。这条用例保证预算永远大于
 // 「预热 + 采样 + 建连余量」，同一类错误不会再出现。
 func TestRelayRankBudgetCoversProbeStages(t *testing.T) {
-	// 建连余量：出口已经预热过，真机实测约 200ms；留 700ms。
-	const connectSlack = 700 * time.Millisecond
+	// 0.2.224：建连余量必须按 warp 真实的「拨号 + TLS」上限算（speedProbeConnectTO=5s），
+	// 不能再按「出口已预热、约 200ms」拍脑袋 —— 4s 预算就是这么不够的。
+	connectSlack := warp.SpeedProbeConnectTimeout()
 	// ① 按本版用的调短参数算。
 	need := nativeRelayRankWarmup + nativeRelayRankWindow + connectSlack
 	// ② 再加一条更保守的下界：万一哪天又换回 warp 的通用默认
@@ -134,8 +137,8 @@ func TestRelayRankBudgetCoversProbeStages(t *testing.T) {
 		need = generic
 	}
 	if nativeRelayRankBudget <= need {
-		t.Fatalf("排行预算 %s 不够：预热 %s + 采样 %s + 建连余量 %s = %s，"+
-			"预算必须严格大于它，否则每条候选都会报「测速被取消」",
+		t.Fatalf("排行预算 %s 不够：预热 %s + 采样 %s + 建连上限 %s = %s，"+
+			"预算必须严格大于它，否则慢候选会在 TLS 握手/预热阶段报「测速被取消」",
 			nativeRelayRankBudget, nativeRelayRankWarmup, nativeRelayRankWindow,
 			connectSlack, need)
 	}

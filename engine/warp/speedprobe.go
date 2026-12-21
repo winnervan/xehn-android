@@ -50,6 +50,29 @@ func SelfcheckProbeWindows() (warmup, window time.Duration) {
 	return speedProbeWarmup, speedProbeWindow
 }
 
+// SpeedProbeConnectTimeout 是单条测速流「建连 + TLS 握手」的上限（0.2.224）。
+//
+// 调用方的总预算（例如排名测速的 nativeRelayRankBudget）必须覆盖它加预热与
+// 采样窗，否则候选会以「测速被取消」收场 —— 那是在测调用方的预算，不是测中继。
+func SpeedProbeConnectTimeout() time.Duration {
+	return speedProbeConnectTO
+}
+
+// probeAbortedWhy 区分「整次测量的预算用尽」和「外层取消」（0.2.224）。
+//
+// 两者都以「测速被取消」开头（selfcheckRetryWorth / relayRankSelfCancelled 依赖
+// 这个字样），但排查时含义不同：预算用尽要调预算，外层取消要查谁点了断开/切了会话。
+func probeAbortedWhy(ctx context.Context) string {
+	switch ctx.Err() {
+	case context.Canceled:
+		return "测速被取消（外层取消）"
+	case context.DeadlineExceeded:
+		return "测速被取消（预算耗尽）"
+	default:
+		return "测速被取消"
+	}
+}
+
 // speedProbeDialer 打开一条到测速端点的**裸 TCP 连接**；TLS 由本文件负责，
 // 这样各条路径（gVisor netstack / Psiphon 隧道 / SOCKS）只要会拨 TCP 就能复用。
 type speedProbeDialer func(ctx context.Context) (net.Conn, error)
@@ -228,7 +251,7 @@ func speedProbePathViaTO(
 		if ctx.Err() != nil {
 			stop()
 			wg.Wait()
-			return 0, "测速被取消"
+			return 0, probeAbortedWhy(ctx)
 		}
 		if done.Load() == int32(streams) && total.Load() == 0 {
 			allDone = 1
@@ -258,7 +281,7 @@ func speedProbePathViaTO(
 	if !sleepCtx(ctx, warmup) {
 		stop()
 		wg.Wait()
-		return 0, "测速被取消"
+		return 0, probeAbortedWhy(ctx)
 	}
 	// 记下预热结束时的累计字节，供「停住」时说明白到底收了多少（0.2.205）。
 	warmupBytes := total.Load()
@@ -284,7 +307,7 @@ func speedProbePathViaTO(
 		if !sleepCtx(ctx, wait) {
 			stop()
 			wg.Wait()
-			return 0, "测速被取消"
+			return 0, probeAbortedWhy(ctx)
 		}
 		now := time.Now()
 		cur := total.Load()
