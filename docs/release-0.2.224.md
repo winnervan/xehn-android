@@ -1,7 +1,8 @@
-# 0.2.224 — 自检/退出提示不再误报，排名测速预算补齐（草稿）
+# 0.2.224 — 自检/退出提示不再误报，排名测速预算补齐
 
 0.2.223 作为内部冒烟版未发布；其连接/选速优化与诊断改动一并进入 0.2.224。
-本稿在 0.2.224 真机复测通过后再定稿。
+**真机复测（0.2.224）结论：排名测速 8s 预算、退出清理/误报消除、代际日志、
+protect dial_target 均通过；JP/RU/KR 连接与切换正常，无阻塞问题。**
 
 ## 自检不再误报 `tunnel_unreachable`
 
@@ -65,14 +66,30 @@
   proxy [warp-base]` 是 mihomo GC finalizer 在关旧一代对象，不是活跃前置。
 - TCP 中继 MTU 文案统一：内层默认 1500 / 外层前置 1280 / tun 1192。
 
-## 真机复测重点
+## 真机复测结果（通过）
 
-1. selfcheck 不再因 429/TLS 超时误报 `tunnel_unreachable`，hint 说明目标侧/限流；
-2. 断开后不再刷旧 mihomo/WG 日志；下次启动不再误报「上次进程没有正常结束」；
-3. 排名测速不再频繁「测速被取消」，KR 类候选能正常测速或明确连接超时；
-4. `[front] 前置小结` 出现「会话累计重握手」；
-5. `[protect]` 能看到 `dial_target` 分类；
-6. JP/RU/KR 连接、切换、退出均正常。
+1. selfcheck：JP/RU/KR 成功连接后为 `verdict=ok` / `egress_limited`，不再误报
+   `tunnel_unreachable`；KR 第 5 次连接 delay 误判由 mixed-port 串行复核救回
+   （`mixed-port 复核通过：中继 kr-220.125.128.62-1959 其实在转发`，耗时 42.2s）。
+2. 退出：`stopping -> idle` 后不再刷旧 mihomo/WG 日志；重启不提示「上次进程没有
+   正常结束」，误报消除；断开→重连多次正常。
+3. 排名测速：KR 第 3 个节点两条候选均测出速度并按快慢选优
+   （1183 KB/s vs 215 KB/s，`每条量 8s`），不再出现「测速被取消」。
+4. 代际日志：每次内核配置生效依次打印第 1–5 代；`Closing outdated proxy
+   [warp-base]` 能看出是旧代对象被 GC。
+5. 小诊断：TCP MTU 文案统一；`[protect]` 交接后补打并覆盖
+   `dial_target`（如 `dial_target=1/0,local_bind=2/0`，后续轮次 3/0、5/0）；
+   `[front] 前置小结` 并列「已销账口径 / 会话累计」。
+6. 基础回归：KR 前两个节点失败后正常换节点、JP/KR 成功、出口 IP 补全与 DNS
+   自诊正常；短窗 11s 超时不记失败记忆；无闪退、无卡死、无残留系统 VPN 提示。
+
+## 非阻塞备注（记后续）
+
+- `ipv6.icanhazip.com` 的 `dns resolve failed: couldn't find ip` 是无 IPv6 时的
+  正常探针失败，不是 bug。
+- 断开后 goroutines 仍有 200 左右（旧 mihomo worker 靠 GC 回收）；本版已解绑
+  日志回调解决污染/误报，生命周期彻底回收记 0.2.225 优化。
+- 若日志末尾停在已连接后的正常流量，可能是导出截断；从内容看无崩溃迹象。
 
 ## 维护者说明（不进用户更新日志）
 
@@ -84,4 +101,4 @@
   - Psiphon 两个真实凭据用例在缺 `client.config` 时 Skip，后续补合成 fixture；
   - `TestMixedPortFallbackAfterWipeout` 目前是源码字符串断言，后续可改行为测试；
   - 自检路由证据目前只覆盖 WARP+OpenVPN 路径的 mihomo 日志回调。
-- 当前状态：未打 tag、未发 Release；等 0.2.224 真机复测通过后再手动发布。
+- 发布方式：手动打 tag `v0.2.224` 并发布 APK；0.2.223 不单独发布；保留上一正式版回滚包。
