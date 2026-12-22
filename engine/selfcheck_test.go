@@ -316,6 +316,8 @@ func TestSelfcheckEgressAge(t *testing.T) {
 		t.Fatalf("没测过时 egressAge 应为 0，得到 %v", age)
 	}
 	s.setEgressBps(634 * 1024)
+	// 时钟分辨率可能让「立刻读」得到 0；等 1ms 让年龄可观察（语义不变）。
+	time.Sleep(time.Millisecond)
 	age := s.egressAge()
 	if age <= 0 {
 		t.Fatal("刚写入的出口读数必须有非零年龄")
@@ -328,6 +330,7 @@ func TestSelfcheckEgressAge(t *testing.T) {
 	if got := s.snapshot().EgressBps; got != 634*1024 {
 		t.Fatalf("setEgressBps(0) 不该清掉基线，现在 %d", got)
 	}
+	time.Sleep(time.Millisecond)
 	if s.egressAge() <= 0 {
 		t.Fatal("setEgressBps(0) 不该把测量时刻清掉")
 	}
