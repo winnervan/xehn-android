@@ -208,7 +208,7 @@ func Start(yamlText string) error {
 	appliedFP = fp
 	hasApplied = true
 	kernelGen++
-	emitKernelDiag("内核第 %d 代已应用", kernelGen)
+	emitKernelDiag("第 %d 代已应用", kernelGen)
 	return nil
 }
 
