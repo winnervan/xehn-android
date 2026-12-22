@@ -16,6 +16,7 @@ package subout
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -53,6 +54,11 @@ var (
 	// 「关掉所有出站、重建 wireguard 设备、重握手」的代价。
 	appliedFP  [32]byte
 	hasApplied bool
+
+	// kernelGen 是 subout 内核成功 ApplyConfig 的次数（0.2.225，仅诊断）。
+	// 与 warpBackend.kernelGen 各自独立：这里覆盖所有 Start（含临时内核/订阅），
+	// 只用于「第 N 代停止/启动」时对照 goroutine 与 fd 数。
+	kernelGen int
 
 	// protectUntil 是**连接刚建立**后的替换保护期（见 ProtectEstablished）。
 	//
@@ -201,7 +207,32 @@ func Start(yamlText string) error {
 	// 误判成「同一份」而跳过。
 	appliedFP = fp
 	hasApplied = true
+	kernelGen++
+	emitKernelDiag("内核第 %d 代已应用", kernelGen)
 	return nil
+}
+
+// emitKernelDiag 通过当前日志回调打一行内核生命周期诊断（0.2.225）。
+//
+// 只做诊断：记录代际、goroutine 数与 fd 数，用来观察旧代 worker 什么时候被 GC
+// 回收。**刻意不在这里调用 runtime.GC() 或清空 proxies** —— 那会把一次日志
+// 优化变成生产生命周期风险。
+func emitKernelDiag(format string, args ...any) {
+	f, _ := logf.Load().(func(string))
+	if f == nil {
+		return
+	}
+	f(fmt.Sprintf("[diag] 内核%s：goroutines=%d fd=%d", fmt.Sprintf(format, args...),
+		runtime.NumGoroutine(), procFDCount()))
+}
+
+// procFDCount 数 /proc/self/fd；读不到返回 -1（不影响主流程）。
+func procFDCount() int {
+	d, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return -1
+	}
+	return len(d)
 }
 
 // startCaller 返回调用 Start 的文件:行（日志里用来点名「谁又重配了一次」）。
@@ -227,6 +258,9 @@ func Stop() {
 		return
 	}
 	executor.Shutdown()
+	// 0.2.225：停止后立刻记一次代际 + goroutine/fd，便于和下一次 Start 的代际
+	// 行对照，观察旧 worker 何时被 GC 回收。只记录，不触发 GC、不清 proxies。
+	emitKernelDiag("第 %d 代停止（旧 worker 待 GC 回收）", kernelGen)
 	running = false
 	// 下次 Start 是新的一份配置，不能和上一份比指纹。
 	hasApplied = false
