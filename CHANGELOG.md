@@ -3,6 +3,16 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.225
+
+### 修复
+- AUTH_FAILED 单独归因：批量探测分桶新增独立计数；连接失败错误串在本轮出现 AUTH_FAILED 时追加“（含 N 条 AUTH_FAILED：节点凭据被拒）”。
+- 凭据被拒候选改用独立的 10 分钟冷却，不再写入网络失败记忆，也不会被前置抖动轮撤销。
+
+### 诊断
+- 无 IPv6 环境下的 IPv6 DNS 探针失败与重复的 AUTH_FAILED 明细默认折叠进“已省略 N 行 mihomo 明细”（调试模式仍可查看）。
+- 内核配置应用/停止时记录代际、goroutine 数与 fd 数，用于观察旧 worker 的 GC 回收时序（仅日志，不主动触发 GC 或清空代理）。
+
 ## 0.2.224
 
 ### 优化
