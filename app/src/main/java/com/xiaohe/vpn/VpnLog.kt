@@ -166,7 +166,13 @@ object VpnLog {
             line.contains("[Rule]") ||
             line.contains("[Metadata PreHandle]") ||
             (line.contains("[TCP]") && line.contains("context deadline exceeded")) ||
-            (line.contains("[UDP]") && line.contains("context deadline exceeded"))
+            (line.contains("[UDP]") && line.contains("context deadline exceeded")) ||
+            // 0.2.225：无 IPv6 环境下 ipv6.icanhazip.com 的 dns resolve failed 是
+            // 预期探针失败，不是链路故障；默认折叠，mihomoVerbose 打开仍可看。
+            (line.contains("dns resolve failed") && line.contains("couldn't find ip")) ||
+            (line.contains("ipv6.") && line.contains("couldn't find ip")) ||
+            // 凭据被拒的逐条 mihomo 行不刷主日志；引擎侧仍有 AUTH_FAILED 分桶与摘要。
+            line.contains("openvpn authentication failed: AUTH_FAILED")
     }
 
     /**
