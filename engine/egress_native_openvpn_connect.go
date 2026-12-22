@@ -950,6 +950,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
 	}
 	var lastErr error
+	// authFail：本轮有多少候选明确 AUTH_FAILED（凭据被拒），用于最终错误摘要（0.2.225）。
+	authFail := 0
 	// delayBroken：本轮有没有候选的失败是「检测本身出错」而不是「探到了没转发」（0.2.186）。
 	delayBroken := false
 	remaining := spawned
@@ -1007,7 +1009,14 @@ collect:
 				// 所以：只有**拿到过像样窗口**的候选失败，才值得写进失败记忆。
 				// 不写之后，短窗超时的节点会在记忆 TTL（10 分钟）到期后重新拿到
 				// 满窗 —— 循环断开了。
-				if openvpnWarmupWorthMarking(r.window) {
+				//
+				// 0.2.225：AUTH_FAILED 是凭据被拒（确定性失败），不是网络失败。
+				// 它进独立的 auth 冷却，不写 ovpnFailed，也不参与抖动轮撤销。
+				if openvpnAuthFailed(r.err.Error()) {
+					authFail++
+					b.markOpenVPNAuthFailed(r.node)
+					b.clearOpenVPNFailure(r.node)
+				} else if openvpnWarmupWorthMarking(r.window) {
 					b.markOpenVPNFailed(r.node)
 					b.noteWarmupMarked(r.node)
 				} else {
@@ -1177,8 +1186,18 @@ collect:
 	} else if ow != nil && !ow.everHandshook() && !delayBroken && mixedPort > 0 && len(cands.NodeIDs) > 0 {
 		report("并行预热与串行复核都没能确认数据面，且本轮没有任何出口完成过握手、delay 检测也没报错：跳过 mixed-port 复核（0.2.174 的复核只救「链路其实在转发、只是探测测不出」）")
 	}
-	return fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
-		len(cands.NodeIDs), lastErr)
+	return withAuthFailedHint(
+		fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
+			len(cands.NodeIDs), lastErr), authFail)
+}
+
+// withAuthFailedHint 在本轮混有 AUTH_FAILED 时，于最终错误串后追加提示，
+// 同时保留 %w 错误链（errors.Is 仍然成立）（0.2.225）。
+func withAuthFailedHint(err error, n int) error {
+	if err == nil || n <= 0 {
+		return err
+	}
+	return fmt.Errorf("%w（含 %d 条 AUTH_FAILED：节点凭据被拒）", err, n)
 }
 
 // egressMixedPortConfirmAllowed 决定「并行预热全灭之后要不要再花一个窗口做
@@ -1257,6 +1276,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 	ports := b.subPorts
 	b.mu.Unlock()
 	b.clearOpenVPNFailure(nodeID)
+	b.clearOpenVPNAuthFailed(nodeID)
 	if ports == nil || ports.mixed <= 0 {
 		return
 	}

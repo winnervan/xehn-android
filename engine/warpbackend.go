@@ -113,6 +113,13 @@ type warpBackend struct {
 	// ovpnFailed 记录最近失败过的节点（id → 失败时间）。Kotlin 侧给的候选顺序是稳定的，
 	// 靠这里把它们跳过去，下一轮才会落到「同国同类的下一个」。
 	ovpnFailed map[string]time.Time
+	// ovpnAuthFailed 记录「凭据被拒（AUTH_FAILED）」的节点（id → 时间），
+	// 与 ovpnFailed（网络失败记忆）完全独立（0.2.225）。
+	//
+	// 这类失败是对端明确拒绝登录，不是网络不可达；它不该写进 ovpnFailed：
+	// 既不参与 undoWarmupRoundMarks（抖动轮只撤网络失败），也不被「连续 3 轮
+	// 全灭清空失败记忆」顺带清掉。冷却期内只在候选排序上垫后，不删除候选。
+	ovpnAuthFailed map[string]time.Time
 	// ovpnMarkedRound 是「本轮预热刚刚被写进失败记忆」的节点（0.2.213）。
 	//
 	// 只为一件事存在：**前置抖动轮写进去的账必须能撤回来**。那一轮的失败已经被
@@ -888,6 +895,38 @@ func (b *warpBackend) clearOpenVPNFailure(id string) {
 	delete(b.ovpnFailed, id)
 }
 
+// openvpnAuthCoolTTL 是「凭据被拒」候选的独立冷却期（0.2.225）。
+const openvpnAuthCoolTTL = 10 * time.Minute
+
+func (b *warpBackend) markOpenVPNAuthFailed(id string) {
+	if id == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ovpnAuthFailed == nil {
+		b.ovpnAuthFailed = make(map[string]time.Time, 4)
+	}
+	b.ovpnAuthFailed[id] = time.Now()
+}
+
+func (b *warpBackend) clearOpenVPNAuthFailed(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.ovpnAuthFailed, id)
+}
+
+// openVPNAuthCooling 报告该节点是否仍在凭据被拒的冷却期内。
+func (b *warpBackend) openVPNAuthCooling(id string) bool {
+	if id == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	at, ok := b.ovpnAuthFailed[id]
+	return ok && time.Since(at) < openvpnAuthCoolTTL
+}
+
 // beginWarmupRound 清掉「本轮预热记账」的追踪（每轮预热开头调一次，0.2.213）。
 func (b *warpBackend) beginWarmupRound() {
 	b.mu.Lock()
@@ -956,6 +995,40 @@ func (b *warpBackend) recentFailedOpenVPNIDs() map[string]bool {
 // 保留候选是底线：用户可能刚切到一个整体不可用/整体抖动的国家，直接扔掉候选
 // 会让「再点一次连接」变成永远没东西可试。
 func (b *warpBackend) freshOpenVPNIDs(ids []string, report func(string)) []string {
+	out := b.freshOpenVPNIDsByNetwork(ids, report)
+	return b.moveAuthCooledToTail(out, report)
+}
+
+// moveAuthCooledToTail 把「凭据被拒冷却中」的节点垫到候选末尾（0.2.225）。
+// 只重排、不删除；独立于 ovpnFailed 与 wiped-out 复位。
+func (b *warpBackend) moveAuthCooledToTail(ids []string, report func(string)) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.ovpnAuthFailed) == 0 {
+		return ids
+	}
+	now := time.Now()
+	head := make([]string, 0, len(ids))
+	cooled := make([]string, 0)
+	for _, id := range ids {
+		if at, ok := b.ovpnAuthFailed[id]; ok && now.Sub(at) < openvpnAuthCoolTTL {
+			cooled = append(cooled, id)
+			continue
+		}
+		head = append(head, id)
+	}
+	if len(cooled) == 0 {
+		return ids
+	}
+	if report != nil {
+		report(fmt.Sprintf(
+			"%d 个凭据被拒冷却中的节点垫到最后（%v 内不优先试）：%s",
+			len(cooled), openvpnAuthCoolTTL, strings.Join(cooled, "、")))
+	}
+	return append(head, cooled...)
+}
+
+func (b *warpBackend) freshOpenVPNIDsByNetwork(ids []string, report func(string)) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.ovpnFailed) == 0 {
@@ -1294,11 +1367,15 @@ dispatch:
 			}
 			if perr != nil {
 				p.Error = perr.Error()
-				switch classifyProbeError(p.Error) {
+				pk := classifyProbeError(p.Error)
+				switch pk {
 				case probeKindNoReply:
 					b.noteSilent(id, false)
 				case probeKindAuth:
 					b.noteSilent(id, true)
+					// 0.2.225：凭据被拒走独立冷却，不写网络失败记忆。
+					b.markOpenVPNAuthFailed(id)
+					b.clearOpenVPNFailure(id)
 				}
 				p.Upstream = isUnderlayFailure(perr)
 				// **上游没接通不等于节点坏了**（0.2.96）。
@@ -1311,12 +1388,16 @@ dispatch:
 				//
 				// 所以这一支只报告、不记账：下一轮连接照样会试它们。
 				if !p.Upstream {
-					b.markOpenVPNFailed(id)
+					// AUTH_FAILED 走独立冷却（上面已记），不写网络失败记忆。
+					if pk != probeKindAuth {
+						b.markOpenVPNFailed(id)
+					}
 				} else {
 					b.clearOpenVPNFailure(id)
 				}
 			} else {
 				b.clearOpenVPNFailure(id)
+				b.clearOpenVPNAuthFailed(id)
 				b.noteSilent(id, true)
 			}
 			mu.Lock()
@@ -1339,7 +1420,7 @@ dispatch:
 		}
 	}
 	okCount := 0
-	var noReply, underCount, retrans int
+	var noReply, underCount, retrans, authFail int
 	for _, p := range out {
 		if p.OK {
 			okCount++
@@ -1348,6 +1429,8 @@ dispatch:
 		switch classifyProbeError(p.Error) {
 		case probeKindNoReply:
 			noReply++
+		case probeKindAuth:
+			authFail++
 		case probeKindUnderlay:
 			underCount++
 		case probeKindRetransmit, probeKindOther:
@@ -1356,9 +1439,8 @@ dispatch:
 	}
 	// 一轮结束落一次盘：下一轮才知道哪些节点该排到队尾、该给 4s。
 	b.saveSilent()
-	if noReply > 0 || underCount > 0 || retrans > 0 {
-		report(fmt.Sprintf("失败分桶：节点无响应 %d（0 次重传）· 未判定-超时 %d · 前置未接通 %d",
-			noReply, retrans, underCount))
+	if line := formatProbeFailureBuckets(noReply, retrans, underCount, authFail); line != "" {
+		report(line)
 	}
 	if ctx.Err() != nil {
 		report(fmt.Sprintf("测速已停止：完成 %d/%d 个，%d 个能握手（已测结果保留）",
@@ -1368,6 +1450,20 @@ dispatch:
 	}
 	// 中途停止不算失败：已测出的结果照样交给 UI 落盘，下次排序能用上。
 	return out, nil
+}
+
+// formatProbeFailureBuckets 把一轮批量探测的失败分类压成一行（0.2.225）。
+//
+// AUTH_FAILED 是独立分桶：它是对端明确拒绝（凭据被拒），不是节点无响应或
+// 超时。0.2.224 的日志里它没有被任何分桶计数，只能从逐节点行里翻。
+// 既有分桶文案保持原样，只在末尾追加 AUTH_FAILED。
+func formatProbeFailureBuckets(noReply, retrans, underCount, authFail int) string {
+	if noReply <= 0 && retrans <= 0 && underCount <= 0 && authFail <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"失败分桶：节点无响应 %d（0 次重传）· 未判定-超时 %d · 前置未接通 %d · AUTH_FAILED %d",
+		noReply, retrans, underCount, authFail)
 }
 
 // preferResponsive 把「本轮延迟测试有响应（>0）」的节点稳定地排到前面。
