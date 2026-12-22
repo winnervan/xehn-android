@@ -236,6 +236,117 @@ func TestUpstreamProxyDisablesTactics(t *testing.T) {
 	}
 }
 
+// syntheticPsiphonClientConfig 是不含任何真凭据的合成 client.config（0.2.225）。
+//
+// 只要求 JSON 字段名/类型与 tunnel-core 的 Config 一致，供 buildPsiphonConfig*
+// 与 tc.LoadConfig 验证构建/禁用 tactics 逻辑；真凭据用例（读 assets 下的
+// client.config）缺文件时仍然 Skip，作为集成补充。
+const syntheticPsiphonClientConfig = `{
+  "SponsorId": "0000000000000000",
+  "PropagationChannelId": "0000000000000000",
+   "RemoteServerListURLs": [{"URL": "aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvc2VydmVycw==", "OnlyAfterAttempts": 1}],
+  "ObfuscatedServerListRootURLs": [{"URL": "aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvb2JmLw==", "OnlyAfterAttempts": 1}],
+  "RemoteServerListSignaturePublicKey": "0000000000000000000000000000000000000000000000000000000000000000",
+  "LimitTunnelProtocols": ["OSSH", "TLS-OSSH", "SHADOWSOCKS-OSSH"],
+  "EnableUpgradeDownload": true,
+  "EmitDiagnosticNotices": false,
+  "EmitBytesTransferred": false,
+  "DataRootDirectory": "/old/root",
+  "UpstreamProxyURL": "socks5://old.invalid:1",
+  "EgressRegion": "US"
+}`
+
+// TestBuildPsiphonConfigWithModeSynthetic 用合成 fixture 覆盖构建逻辑（不依赖真凭据）。
+func TestBuildPsiphonConfigWithModeSynthetic(t *testing.T) {
+	dir := t.TempDir()
+	out, err := buildPsiphonConfigWithMode(syntheticPsiphonClientConfig, 0, dir,
+		"socks5://127.0.0.1:1080", "1.1.1.1", "SG", true, true)
+	if err != nil {
+		t.Fatalf("buildPsiphonConfigWithMode: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if v, _ := parsed["EnableUpgradeDownload"].(bool); v {
+		t.Fatal("EnableUpgradeDownload 必须为 false")
+	}
+	if v, _ := parsed["EnableFeedbackUpload"].(bool); v {
+		t.Fatal("EnableFeedbackUpload 必须为 false")
+	}
+	if v, _ := parsed["DisableLocalHTTPProxy"].(bool); !v {
+		t.Fatal("DisableLocalHTTPProxy 必须为 true")
+	}
+	if got, _ := parsed["DataRootDirectory"].(string); got != dir {
+		t.Fatalf("DataRootDirectory=%q，期望 %q", got, dir)
+	}
+	if got, _ := parsed["UpstreamProxyURL"].(string); got != "socks5://127.0.0.1:1080" {
+		t.Fatalf("UpstreamProxyURL=%q", got)
+	}
+	if got, _ := parsed["EgressRegion"].(string); got != "SG" {
+		t.Fatalf("EgressRegion=%q，期望 SG", got)
+	}
+	if v, _ := parsed["EmitDiagnosticNotices"].(bool); !v {
+		t.Fatal("EmitDiagnosticNotices 必须为 true")
+	}
+	if v, _ := parsed["EmitBytesTransferred"].(bool); !v {
+		t.Fatal("EmitBytesTransferred 必须为 true")
+	}
+	if v, _ := parsed["DisableTactics"].(bool); !v {
+		t.Fatal("有 UpstreamProxyURL 且 suppressTactics=true 时必须 DisableTactics=true")
+	}
+	if _, err := tc.LoadConfig([]byte(out)); err != nil {
+		t.Fatalf("psiphon LoadConfig rejected synthetic config: %v", err)
+	}
+}
+
+// TestUpstreamProxyDisablesTacticsSynthetic 用合成 fixture 覆盖 tactics 禁用逻辑。
+func TestUpstreamProxyDisablesTacticsSynthetic(t *testing.T) {
+	dir := t.TempDir()
+	out, err := buildPsiphonConfigTactics(syntheticPsiphonClientConfig, 0, dir,
+		"socks5://127.0.0.1:42015", "1.1.1.1", "JP", true)
+	if err != nil {
+		t.Fatalf("buildPsiphonConfigTactics: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if v, _ := parsed["DisableTactics"].(bool); !v {
+		t.Fatal("订阅前置（有 UpstreamProxyURL）必须 DisableTactics=true")
+	}
+	protos, _ := parsed["LimitTunnelProtocols"].([]any)
+	if len(protos) == 0 {
+		t.Fatal("订阅前置必须显式给出支持上游代理的协议族")
+	}
+	for _, p := range protos {
+		s, _ := p.(string)
+		if strings.HasPrefix(s, "INPROXY") {
+			t.Fatalf("协议族里不能有 in-proxy 协议：%s", s)
+		}
+		if strings.Contains(s, "QUIC") || strings.Contains(s, "CONJURE") {
+			t.Fatalf("协议族里不能有 UDP 族协议：%s", s)
+		}
+	}
+	if _, err := tc.LoadConfig([]byte(out)); err != nil {
+		t.Fatalf("psiphon LoadConfig rejected synthetic tactics config: %v", err)
+	}
+
+	// WARP 前置（suppressTactics=false）不能被误伤：tactics 保持开启。
+	out2, err := buildPsiphonConfigTactics(syntheticPsiphonClientConfig, 0, t.TempDir(),
+		"socks5://127.0.0.1:37725", "1.1.1.1", "JP", false)
+	if err != nil {
+		t.Fatalf("buildPsiphonConfigTactics(warp): %v", err)
+	}
+	var parsed2 map[string]any
+	if err := json.Unmarshal([]byte(out2), &parsed2); err != nil {
+		t.Fatalf("unmarshal2: %v", err)
+	}
+	if v, _ := parsed2["DisableTactics"].(bool); v {
+		t.Fatal("WARP 前置不应关闭 tactics")
+	}
+}
+
 func TestNormalizeOpenVPNProtoAndParseClientVariants(t *testing.T) {
 	cases := map[string]string{
 		"tcp":         ovpn.ProtoTCP,

@@ -1138,9 +1138,8 @@ collect:
 	// 真机 2026-12-17 07:0x 的失败轮：一个窗口里 `handshake complete` 出现 4 次、
 	// peer-id 依次 163 / 133 / 165 / 24 —— 这条中继自己挂不住，可 0.2.181 的门
 	// 只问「有没有握过手」，于是照样放行，又烧了 17 秒（67.7s 那轮的最后一段）。
-	if egressMixedPortConfirmAllowed(ow != nil, ow.everHandshook(), delayBroken,
-		ow.repeatHandshake()) &&
-		mixedPort > 0 && len(cands.NodeIDs) > 0 {
+	if mixedPortFallbackEligible(ow != nil, ow != nil && ow.everHandshook(), delayBroken,
+		ow != nil && ow.repeatHandshake(), mixedPort, len(cands.NodeIDs)) {
 		if len(passed) > 0 {
 			report(fmt.Sprintf(
 				"预热通过 %d 条但数据面确认失败（最后错误：%v）：改用 mixed-port 串行复核一次"+
@@ -1231,6 +1230,20 @@ func egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken, rep
 		return false
 	}
 	return sawHandshake
+}
+
+// mixedPortFallbackEligible 组合「要不要复核」的四条判据与端口/候选前提（0.2.225）。
+//
+// 单独抽出来是为了把「全灭后必须还有 mixed-port 复核路径」从源码字符串断言
+// 变成可直接跑的行为用例；判据本身仍由 egressMixedPortConfirmAllowed 决定。
+func mixedPortFallbackEligible(
+	knowsEvidence, sawHandshake, delayBroken, repeatHandshake bool,
+	mixedPort, nodeCount int,
+) bool {
+	if mixedPort <= 0 || nodeCount <= 0 {
+		return false
+	}
+	return egressMixedPortConfirmAllowed(knowsEvidence, sawHandshake, delayBroken, repeatHandshake)
 }
 
 // frontFlapsDead 是「内核自报重握手几次就算前置会话已断」（0.2.215）。

@@ -227,11 +227,39 @@ func TestOpenVPNRecentlyFailedWindow(t *testing.T) {
 // 这条用例钉住「全灭之后必须还有一条 mixed-port 复核路径」，防止有人
 // 以「全灭就该直接失败」为由把它删掉 —— 那会让用户整轮重来。
 func TestMixedPortFallbackAfterWipeout(t *testing.T) {
+	// 0.2.225：主判据改为行为测试（mixedPortFallbackEligible 组合四条 gate 与
+	// 端口/候选前提）。原源码字符串断言保留在末尾作为「接线没被拆掉」的辅助守门。
+	cases := []struct {
+		name          string
+		knowsEvidence bool
+		sawHandshake  bool
+		delayBroken   bool
+		repeatHand    bool
+		mixedPort     int
+		nodeCount     int
+		want          bool
+	}{
+		{"全灭但见过握手：走 mixed-port 复核", true, true, false, false, 7890, 3, true},
+		{"全灭且一条都没握上：不白烧复核", true, false, false, false, 7890, 3, false},
+		{"delay 检测报错：仍值得复核", true, false, true, false, 7890, 3, true},
+		{"反复重握手：复核没有证据", true, true, false, true, 7890, 3, false},
+		{"没有观察口（订阅模式）：保持旧行为", false, false, false, false, 7890, 3, true},
+		{"没有 mixed-port：不能复核", true, true, false, false, 0, 3, false},
+		{"没有候选出口：不能复核", true, true, false, false, 7890, 0, false},
+	}
+	for _, c := range cases {
+		got := mixedPortFallbackEligible(c.knowsEvidence, c.sawHandshake, c.delayBroken,
+			c.repeatHand, c.mixedPort, c.nodeCount)
+		if got != c.want {
+			t.Errorf("%s：应为 %v，实际 %v", c.name, c.want, got)
+		}
+	}
+
 	src := readEngineFile(t, "egress_native_openvpn_connect.go")
 
 	// 全灭分支必须调用 mixed-port 复核。
 	if !strings.Contains(src, "并行预热全灭：改用 mixed-port 串行复核") {
-		t.Skip("全灭兜底已被移除：确认那是有意为之")
+		t.Error("全灭兜底已被移除：确认那是有意为之")
 	}
 	if !strings.Contains(src, "warmupNativeViaMixedPort(ctx, mixedPort") {
 		t.Error("全灭分支里没有 mixed-port 复核调用：delay 接口一坏就是整轮失败")
