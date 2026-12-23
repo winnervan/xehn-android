@@ -897,6 +897,9 @@ func (e *Engine) SetSocksListen(addr string) {
 // 作为 dialer-proxy 参与（见 subout 包的说明）。
 func (e *Engine) SetSubExit(enabled bool, yamlText string) error {
 	if !enabled {
+		if wb := e.warpBackendOf(); wb != nil {
+			wb.EndLocalFailureWindow()
+		}
 		subout.Stop()
 		return nil
 	}

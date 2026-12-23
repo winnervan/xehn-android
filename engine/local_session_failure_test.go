@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -107,6 +108,39 @@ func TestProbeKindClassifiesLocalFailures(t *testing.T) {
 	}
 	if !isUnderlayFailure(errors.New("read udp [::]:52568: use of closed network connection")) {
 		t.Fatal("本地失效应算「无节点结论」，探测路径不得写节点失败记忆")
+	}
+}
+
+func TestStopPhaseClosedLinesIgnored(t *testing.T) {
+	b := &warpBackend{}
+	b.beginConnectAttempt() // 正常连接期：采集开启
+	b.noteLocalFailureLine("[WG](warp-base) connection closed: read packet: read udp 1.2.3.4:1->8.6.112.1:2408: use of closed network connection")
+	if conclusive, _ := b.LocalFailureEvidence(); !conclusive {
+		t.Fatal("连接期内的 closed network 应被记录")
+	}
+
+	// 主动 Stop 之前先关采集：Stop 阶段旧出站关闭产生的同类日志不算本地失效。
+	b.beginLocalFailureWindow()
+	b.endLocalFailureWindow()
+	b.noteLocalFailureLine("[OpenVPN](openvpn-exit~4) OpenVPN link closed while reading packet: read udp [::]:59211: use of closed network connection")
+	if conclusive, _ := b.LocalFailureEvidence(); conclusive {
+		t.Fatal("Stop 阶段的 closed network 不该被记为本地会话失效")
+	}
+}
+
+func TestEgressFailureDisarmsEvidenceBeforeStop(t *testing.T) {
+	src, err := os.ReadFile("egress_native_warp_openvpn.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	disarm := strings.Index(text, "b.endLocalFailureWindow()")
+	stop := strings.Index(text, "subout.Stop()")
+	if disarm < 0 || stop < 0 {
+		t.Fatal("egress_native_warp_openvpn.go 缺 endLocalFailureWindow 或 subout.Stop")
+	}
+	if disarm > stop {
+		t.Fatal("必须在 subout.Stop() 之前调用 endLocalFailureWindow()")
 	}
 }
 

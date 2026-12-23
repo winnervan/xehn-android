@@ -523,6 +523,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			break
 		}
 		warp.SetOpenVPNLocalAddr("")
+		// 0.2.227：先停止采集本地失效证据，再主动 Stop 内核 —— 否则旧出站关闭时
+		// 的 use of closed network connection 会被当成「本地会话失效」，把一次
+		// 正常的中继全灭误判成“旧会话失效，正在重建”。
+		b.endLocalFailureWindow()
 		subout.Stop()
 		activeSess.Close()
 		// **退场内核的日志不能再算到下一轮头上**（0.2.202）。

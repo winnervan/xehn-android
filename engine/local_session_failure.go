@@ -87,7 +87,28 @@ func (b *warpBackend) beginLocalFailureWindow() {
 	b.localClosedSeen = false
 	b.localUnreachableSeen = false
 	b.localPermSeen = false
+	b.localEvidenceArmed = true
 	b.mu.Unlock()
+}
+
+// endLocalFailureWindow 停止采集本地失效证据（0.2.227）。
+//
+// 主动停内核（Stop / Close / 订阅收尾）时，旧出站关闭会打印
+// `use of closed network connection`。那不是「本地会话失效」，而是我们自己
+// 拆出来的；必须在 Stop 之前先关掉采集，否则 Engine 会把这一轮正常的节点
+// 失败误判成“旧会话失效，正在重建”。
+func (b *warpBackend) endLocalFailureWindow() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.localEvidenceArmed = false
+	b.mu.Unlock()
+}
+
+// EndLocalFailureWindow 供 Engine 侧（如 SetSubExit(false)）在主动停内核前调用。
+func (b *warpBackend) EndLocalFailureWindow() {
+	b.endLocalFailureWindow()
 }
 
 // noteLocalFailureLine 记录内核日志里的本地会话失效证据（只在本轮 Connect 内有效）。
@@ -102,6 +123,10 @@ func (b *warpBackend) noteLocalFailureLine(line string) {
 		return
 	}
 	b.mu.Lock()
+	if !b.localEvidenceArmed {
+		b.mu.Unlock()
+		return
+	}
 	if closed {
 		b.localClosedSeen = true
 	}
@@ -191,6 +216,7 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	b.localClosedSeen = false
 	b.localUnreachableSeen = false
 	b.localPermSeen = false
+	b.localEvidenceArmed = false
 	b.mu.Unlock()
 	warp.ResetLocalSessionState()
 	b.clearEndpointReuseCache()

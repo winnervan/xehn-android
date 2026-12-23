@@ -46,6 +46,10 @@ type warpBackend struct {
 	localClosedSeen      bool
 	localUnreachableSeen bool
 	localPermSeen        bool
+	// localEvidenceArmed 只在「连接/会话仍在正常采集」时为 true（0.2.227）。
+	// 主动 Stop 内核前必须 endLocalFailureWindow，否则 Stop 阶段旧出站关闭产生的
+	// closed 日志会被误判成本地失效，触发一次不必要的“正在重建”。
+	localEvidenceArmed bool
 	// 连续整体失败次数。达到 2 就重置本地账号缓存（下次自动重新注册）——
 	// Cloudflare 注销设备后的表象和「网络不通」一模一样，只能靠这个兜底。
 	accountFailStreak int
@@ -2970,6 +2974,7 @@ func (b *warpBackend) StartSubMode(
 	fail := func(e error) error {
 		// 取消/失败可能发生在 subout.Start 之后（验证阶段），内核已经跑起来了：
 		// 不在这里停掉，断开后的 mihomo 会继续对着已关闭的 tun fd 读写。
+		b.endLocalFailureWindow()
 		subout.Stop()
 		b.mu.Lock()
 		b.subPorts = nil
@@ -4916,6 +4921,7 @@ func (b *warpBackend) StopSubExit() {
 	b.subExit = nil
 	b.subPorts = nil
 	b.mu.Unlock()
+	b.endLocalFailureWindow()
 	// 出口信息属于这一轮会话，断开就作废（否则下次纯节点模式会显示上一轮的
 	// OpenVPN 出口，看起来像「节点没换」）。
 	b.setSubEgressInfo("", "")
@@ -5193,6 +5199,7 @@ func (b *warpBackend) tcpMatchedSince(hosts []string, since time.Time) bool {
 
 func (b *warpBackend) Close() error {
 	warp.SetOpenVPNLocalAddr("")
+	b.endLocalFailureWindow()
 	b.mu.Lock()
 	sess := b.session
 	b.session = nil
