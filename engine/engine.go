@@ -2211,6 +2211,9 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		// 降级标记同样只在本次会话有效：不清的话新一次连接握手期间首页会
 		// 继续挂着上一轮的「住宅出口未建立」告警。
 		s.ExitFallback = ""
+		// 0.2.226：账号重置/本地会话失效信号只对「这次的失败」有效，新连接开始就清掉。
+		s.AccountReset = false
+		s.LocalSessionFailure = false
 		s.ExitOrg, s.ExitType, s.ExitColo, s.ExitInfoState = "", "", "", ""
 	}); err != nil {
 		return err
@@ -2242,6 +2245,16 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		// 慢在基础端点扫描还是 OpenVPN 中继握手（0.2.106 doc 7.6 挂着的那个问题）。
 		connectStarted := time.Now()
 		e.sess.logf("%s", fdDiag("连接开始"))
+		// 0.2.226：账号重置计数在 Connect 前后各取一次，差值说明这次失败是否
+		// 触发了重置；本地会话失效证据也只在这次 Connect 的窗口内有效。
+		var resetReporter sessionResetBackend
+		if rb, ok := backend.(sessionResetBackend); ok {
+			resetReporter = rb
+		}
+		resetBefore := 0
+		if resetReporter != nil {
+			resetBefore = resetReporter.AccountResetCount()
+		}
 		res, err := backend.Connect(ctx, req, func(msg string) { e.sess.logf("[tunnel] %s", msg) })
 		e.sess.logf("%s 耗时=%.1fs",
 			fdDiag(fmt.Sprintf("连接结束（成功=%v）", err == nil)),
@@ -2256,7 +2269,31 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 				return
 			}
 			e.sess.logf("[engine] 连接失败: %v", err)
-			_ = e.sess.transition(StateError, func(s *Snapshot) { s.Message = err.Error() })
+			resetAfter := resetBefore
+			localFailure := isLocalSessionFailure(err.Error())
+			ambiguousLocal := false
+			if resetReporter != nil {
+				resetAfter = resetReporter.AccountResetCount()
+				conclusive, perm := resetReporter.LocalFailureEvidence()
+				localFailure = isLocalSessionFailure(err.Error()) || conclusive
+				ambiguousLocal = !localFailure && (isAmbiguousLocalFailure(err.Error()) || perm)
+				if localFailure {
+					// P0（0.2.226）：先彻底复位旧会话/内核/端点复用缓存，再允许新连接。
+					resetReporter.ResetAfterLocalSessionFailure()
+					e.sess.logf("[engine] 旧会话失效（本地 socket/网络不可达），正在重建")
+					_ = backend.Close()
+				} else if ambiguousLocal {
+					// 孤立的 operation not permitted 归「未判定」：不记节点失败、不计
+					// 账号 streak，但也不免 App 的节点名额（可能是系统 VPN 权限问题）。
+					e.sess.logf("[engine] 本地权限错误（operation not permitted）：按未判定处理，不记节点失败")
+				}
+			}
+			_ = e.sess.transition(StateError, func(s *Snapshot) {
+				s.Message = err.Error()
+				s.AccountReset = resetAfter > resetBefore
+				s.AccountResetCount = resetAfter
+				s.LocalSessionFailure = localFailure
+			})
 			return
 		}
 

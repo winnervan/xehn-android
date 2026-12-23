@@ -229,6 +229,15 @@ class WarpVpnService : VpnService() {
         private const val OPENVPN_MAX_TRIES = 3
 
         /**
+         * 本地会话失效（旧 socket 已关闭 / 网络不可达）后的自动重建重试上限（0.2.226）。
+         *
+         * 这种失败不算节点的账、也不消耗 3 节点名额；但必须封顶，避免系统没有网络时
+         * 无限重建。超过上限就回到正常节点失败路径（消耗名额），最终仍会走到
+         * OPENVPN_MAX_TRIES 并干净退出。
+         */
+        private const val LOCAL_FAILURE_MAX_RETRIES = 2
+
+        /**
          * 一次交给引擎多少个**同国**候选（0.2.212）。
          *
          * 引擎只把前 `1 + nativeEgressAltCount`（=3）个渲染成出口组，但它在渲染
@@ -1182,6 +1191,10 @@ class WarpVpnService : VpnService() {
         var autoRefreshedNodes = false
         /** tun 收尾竞态只重试一次，避免真的反复失败时无限循环。 */
         var tunRaceRetried = false
+        /** 账号重置后的一次免名额重试（0.2.226）；一次点击只给一次。 */
+        var resetRetryUsed = false
+        /** 本地会话失效后的重建重试次数（0.2.226）。 */
+        var localRetries = 0
         /**
          * 本轮的系统 tun 是不是**我们自己的、交给 mihomo 的那一张**（0.2.153）。
          *
@@ -1345,6 +1358,38 @@ class WarpVpnService : VpnService() {
                     // 但必须把这一轮可能已经 establish 的系统 VPN 收掉。
                     cleanupCancelled(generation)
                     return
+                }
+                val snap = EngineBridge.state.value
+                // 0.2.226：账号重置现在会真正清掉旧凭据（b.accountJSON + 凭据文件）。
+                // 给这次失败一次新的连接尝试：退回本次名额、清掉本轮已试集合，让新
+                // 账号可以重新试同一批候选。只给一次，防止无限循环。
+                var freeRetry = false
+                if (snap.accountReset && !resetRetryUsed) {
+                    resetRetryUsed = true
+                    freeRetry = true
+                    attempts = (attempts - 1).coerceAtLeast(0)
+                    tried.clear()
+                    preferId = null
+                    EngineBridge.note("[vpn] WARP 账号已重置，允许一次新的连接尝试")
+                }
+                // 0.2.226：本地会话/socket 失效（旧 socket 已关闭 / 网络不可达）
+                // 不是节点的结论：先彻底收掉旧 tun/内核再重建，且不消耗节点名额。
+                // 只给有限次，避免无网络时无限重建。
+                if (snap.localSessionFailure && localRetries < LOCAL_FAILURE_MAX_RETRIES) {
+                    localRetries++
+                    if (!freeRetry) attempts = (attempts - 1).coerceAtLeast(0)
+                    EngineBridge.note(
+                        "[vpn] 本地会话失效，重建系统 VPN 后重试" +
+                            "（第 $localRetries/$LOCAL_FAILURE_MAX_RETRIES 次）"
+                    )
+                    EngineBridge.peek()?.let { runCatching { it.setVPNState(false) } }
+                    closeTun(sync = true)
+                    if (mihomoOwnsTun && !reestablishMihomoTun(e, s, proto)) return
+                    awaitIdle(e)
+                    delay(400)
+                    tried.remove(first.id)
+                    preferId = first.id
+                    continue
                 }
                 EngineBridge.note("[vpn] 这个节点没连上，换下一个…")
                 // 上一次可能已经 establish 过（握手成功、随后掉线）：先把 tun 关掉，

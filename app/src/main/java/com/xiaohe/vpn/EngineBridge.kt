@@ -1043,6 +1043,11 @@ private fun VpnState.merge(raw: String): VpnState {
         egressLeak = if (st == "connected") o.optString("egressLeak", egressLeak) else "",
         exitRelayNodeId = if (st == "connected") o.optString("exitRelayNodeId", "") else "",
         exitFallback = if (st == "connected") o.optString("exitFallback", "") else "",
+        // 0.2.226：账号重置 / 本地会话失效只描述「这次失败」，由引擎在每次新连接
+        // 开始时清掉；这里原样读回，不在连接成功后强行清空（失败瞬间 App 要读它）。
+        accountReset = o.optBoolean("accountReset", false),
+        accountResetCount = o.optInt("accountResetCount", accountResetCount),
+        localSessionFailure = o.optBoolean("localSessionFailure", false),
     )
 }
 
@@ -1288,6 +1293,12 @@ data class VpnState(
      * 后者是「住宅出口未建立，本次只有 WARP」。
      */
     val exitFallback: String = "",
+    /** 这次连接失败触发了本地 WARP 账号重置（0.2.226）。 */
+    val accountReset: Boolean = false,
+    /** 本进程内本地 WARP 账号重置累计次数（0.2.226）。 */
+    val accountResetCount: Int = 0,
+    /** 这次连接失败属于本地会话/socket 故障，需要复位重建（0.2.226）。 */
+    val localSessionFailure: Boolean = false,
     val logs: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"

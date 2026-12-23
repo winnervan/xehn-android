@@ -458,6 +458,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 
 		subout.SetLogf(func(s string) {
 			b.noteMihomoTCPMatch(s)
+			b.noteLocalFailureLine(s)
 			fw.observe(s)
 			ow.observe(s)
 			report(s)
@@ -566,10 +567,23 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		//   ② 内核累计重握手 ≥ frontFlapsDead —— 会话已断，心跳偶尔还能通也不代表前置好。
 		// 前置健康时中继全灭仍然是节点的结论，照旧返回让上层换节点。
 		laggyNow, rawFlaps := fw.laggy(), fw.rawFlapsNow()
-		if !errors.Is(kerr, errWarpBaseNoDataPlane) && (laggyNow || rawFlaps >= frontFlapsDead) {
+		// 0.2.226：单次高延迟（≥1000ms）且本轮所有中继都没有 handshake complete
+		// 也必须归因前置抖动，而不是把中继全灭直接判成节点的结论。
+		//
+		// 真机：一次心跳 1266ms、三条中继 11s/20s 全超时，slowStreak 只有 1，
+		// 旧判据放行 → 节点被记失败、App 消耗一次名额。独立判据不改变
+		// frontLaggyVerdict(slowStreak≥2) 与 rawFlaps 门限。
+		spikeRaw := fw.spike()
+		haveRelayHandshake := ow != nil && ow.anyHandshakeComplete()
+		spikeNow := spikeRaw && !haveRelayHandshake
+		if !errors.Is(kerr, errWarpBaseNoDataPlane) &&
+			frontJitterVerdict(laggyNow, rawFlaps, spikeRaw, haveRelayHandshake) {
 			why := fmt.Sprintf("连续慢/失败 %d 次（最大心跳 %d ms）", fw.slowStreakNow(), fw.maxLatencyMs())
 			if rawFlaps >= frontFlapsDead {
 				why = fmt.Sprintf("内核累计重握手 %d 次（阈值 %d）", rawFlaps, frontFlapsDead)
+			} else if spikeNow && !laggyNow {
+				why = fmt.Sprintf("单次心跳 %d ms ≥ %d ms 且本轮中继均无握手完成",
+					fw.maxLatencyMs(), frontSpikeMs)
 			}
 			report(fmt.Sprintf(
 				"中继全灭但前置不可信（%s）：这轮不是节点的结论，换端点重来而不是换节点", why))
@@ -590,6 +604,14 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 		// 只有「前置不转发 / 前置抖动导致假死」这两种才值得换端点重来；其它失败
 		// （tun fd 失效、配置渲染失败）换端点也没用，直接返回。
+		//
+		// 0.2.226：本地会话失效（旧 socket 已关闭 / 网络不可达 / 孤立 EPERM）
+		// 既不该摘端点，也不该继续换端点重试 —— 交给 Engine 复位后重建。
+		if errors.Is(kerr, errWarpBaseNoDataPlane) {
+			if b.localSessionFailureSeen(kerr.Error()) {
+				return Result{}, fmt.Errorf("%w（本地会话失效：不摘端点，等待重建）", kerr)
+			}
+		}
 		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < handoffTries {
 			report(fmt.Sprintf("前置 %s 本轮不成立（第 %d/%d 次）：换端点重来",
 				baseEndpoint, try, handoffTries))

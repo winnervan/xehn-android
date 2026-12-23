@@ -58,6 +58,17 @@ type Snapshot struct {
 	// 104.28.x，**不是**家宽节点。见 Result.ExitFallback 的说明。
 	ExitFallback string `json:"exitFallback,omitempty"`
 
+	// AccountReset 表示「这次连接失败触发了本地 WARP 账号重置」（0.2.226）。
+	// App 据此给一次 reset retry（不占 3 节点名额），只给一次。
+	AccountReset bool `json:"accountReset,omitempty"`
+	// AccountResetCount 是本进程内账号重置的累计次数（0.2.226）。
+	AccountResetCount int `json:"accountResetCount,omitempty"`
+
+	// LocalSessionFailure 表示「这次连接失败是本地会话/socket 故障（旧 socket
+	// 已关闭 / 网络不可达）」（0.2.226）。App 据此清 tun、重建连接，并不把这次
+	// 失败算进节点名额。孤立 operation not permitted 不算（见 local_session_failure.go）。
+	LocalSessionFailure bool `json:"localSessionFailure,omitempty"`
+
 	// NeedRecover 表示「这个会话已经判定为死掉，等上层断开重连」。
 	//
 	// 引擎自己不做重连：tun 是 Kotlin 那边的 VpnService 建的，重连必须由它

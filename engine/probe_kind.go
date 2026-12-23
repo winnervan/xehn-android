@@ -39,6 +39,9 @@ const (
 	probeKindNoReply
 	// probeKindRetransmit：重传 ≥1 次后超时 —— 链路慢或丢包，不是节点的结论。
 	probeKindRetransmit
+	// probeKindLocal：本地会话/socket 失效（closed network / network unreachable）。
+	// 既不是节点的结论，也不该摘 WARP 端点；0.2.226 新增。
+	probeKindLocal
 	// probeKindOther：其余（例如没有重传计数的纯 deadline）。
 	probeKindOther
 )
@@ -55,6 +58,8 @@ func (k probeKind) String() string {
 		return "no-reply"
 	case probeKindRetransmit:
 		return "retransmit"
+	case probeKindLocal:
+		return "local"
 	default:
 		return "other"
 	}
@@ -66,6 +71,16 @@ var retransmitCountRe = regexp.MustCompile(`after ([0-9]+) retransmits?\b`)
 func classifyProbeError(msg string) probeKind {
 	if msg == "" {
 		return probeKindOK
+	}
+	// 本地会话/socket 失效优先于其它分类：这类错误来自我们自己这一侧，既不是
+	// 节点的结论，也不该把 WARP 端点摘掉（0.2.226）。
+	if isLocalSessionFailure(msg) {
+		return probeKindLocal
+	}
+	// 孤立 operation not permitted 归「未判定」：不进节点失败记忆、不计账号 streak，
+	// 但调用方仍按未判定处理（不免节点名额，可能是系统 VPN 权限问题）。
+	if isAmbiguousLocalFailure(msg) {
+		return probeKindOther
 	}
 	// 外层拨号失败：这些串来自我们自己的包装（见 dialOpenVPNOnce），
 	// 出现即代表「没拿到节点的结论」。

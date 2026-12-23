@@ -47,6 +47,14 @@ const (
 	// 健康前置的心跳稳定在 160–180ms（本文件与 §5 的多轮真机都是这个量级）。
 	// 500ms 留了近三倍余量：低于它只能是链路本身慢，不该拿来解释中继超时。
 	frontLaggyMs = 500
+
+	// frontSpikeMs 是「单次心跳高延迟」独立判据的门槛（0.2.226）。
+	//
+	// 真机一次心跳 1266ms、三条 OpenVPN 中继 11s/20s 全无握手，而 slowStreak
+	// 只有 1（旧判据要求连续 2 次）→ 整轮被当成节点的结论、白耗一次名额。
+	// 这条判据只在「≥1000ms」**且本轮中继全无 handshake complete** 时成立；
+	// 不改原来的 500ms×连续 2 与 rawFlaps 门限。
+	frontSpikeMs = 1000
 )
 
 // frontFlapMarkers 是内核自报「这条 wireguard 会话**确实**断了」的原话。
@@ -494,6 +502,40 @@ func frontLaggyVerdict(okCount, slowStreak int) bool {
 		return false
 	}
 	return slowStreak >= 2
+}
+
+// frontSpikeVerdict 判断「单次成功心跳 ≥ 1000ms」的独立高延迟判据（0.2.226）。
+// 纯函数，便于单测钉住。调用方还必须确认「本轮中继全无 handshake complete」。
+func frontSpikeVerdict(okCount, maxMs int) bool {
+	if okCount <= 0 {
+		return false
+	}
+	return maxMs >= frontSpikeMs
+}
+
+// frontJitterVerdict 汇总裁断「这一轮中继全灭能不能归因到前置抖动」（0.2.226）。
+//
+// 三条任一成立即可：
+//   - 原判据 frontLaggyVerdict：最近连续慢/失败 ≥2 次（slowStreak ≥2）；
+//   - 会话累计重握手 ≥ frontFlapsDead（会话已断）；
+//   - 新增：单次成功心跳 ≥1000ms，且本轮所有中继都没有 handshake complete。
+//
+// 纯函数，便于单测钉住。haveRelayHandshake 传「本轮是否见过任意中继完成握手」。
+func frontJitterVerdict(laggyNow bool, rawFlaps int, spikeNow, haveRelayHandshake bool) bool {
+	if laggyNow || rawFlaps >= frontFlapsDead {
+		return true
+	}
+	return spikeNow && !haveRelayHandshake
+}
+
+// spike 报告本轮是否出现过单次高延迟心跳（判定口径见 frontSpikeVerdict）。
+func (w *frontWatch) spike() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return frontSpikeVerdict(w.ok, w.maxMs)
 }
 
 // laggy 报告这一轮前置是否一直在抖（判定口径见 frontLaggyVerdict）。

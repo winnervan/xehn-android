@@ -621,6 +621,11 @@ func (b *warpBackend) warmupNativeViaAPI(
 		}
 		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(budget/time.Millisecond))
 		if derr != nil {
+			// 0.2.226：控制器/内核连接被关闭（本地会话失效）不是「接口不可用」，
+			// 不能回落 mixed-port 再白试一轮 —— 直接作为真实失败向上传。
+			if isLocalSessionFailure(derr.Error()) || isAmbiguousLocalFailure(derr.Error()) {
+				return derr, false
+			}
 			// 连不上控制器 / 没有这个 proxy：接口不可用，交给回落路径。
 			return derr, true
 		}
@@ -775,7 +780,9 @@ func (b *warpBackend) rankWarmedRelays(
 			return w, err
 		}
 		if derr := b.confirmEgressDataPlane(ctx, mixedPort, w.node, report); derr != nil {
-			b.markOpenVPNFailed(w.node)
+			if b.nodeFailureAllowed(derr.Error()) {
+				b.markOpenVPNFailed(w.node)
+			}
 			return w, derr
 		}
 		return w, nil
@@ -821,7 +828,9 @@ func (b *warpBackend) rankWarmedRelays(
 			// 0.2.203 就是把它当成「握手成功但不转发」，让两条已经通过预热的健康
 			// 中继进了 10 分钟失败名单 —— 下一轮排序把它们往后排，用户白等。
 			if !relayRankSelfCancelled(why) {
-				b.markOpenVPNFailed(w.node)
+				if b.nodeFailureAllowed(why) {
+					b.markOpenVPNFailed(w.node)
+				}
 			}
 			continue
 		}
@@ -848,7 +857,9 @@ func (b *warpBackend) rankWarmedRelays(
 		}
 		if derr := b.confirmEgressDataPlane(ctx, mixedPort, c.w.node, report); derr != nil {
 			lastErr = derr
-			b.markOpenVPNFailed(c.w.node)
+			if b.nodeFailureAllowed(derr.Error()) {
+				b.markOpenVPNFailed(c.w.node)
+			}
 			report(fmt.Sprintf("OpenVPN 出口：%s 实测最快但数据面不过（%v），退到下一条",
 				c.w.node, derr))
 			continue
@@ -965,6 +976,11 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			collectTimer.Stop()
 		}
 	}()
+	// 0.2.226：本地会话失效（旧 socket 已关闭 / 网络不可达）时立刻放手，
+	// 不再让每个候选烧满 11s/20s 预热窗 —— 换端点、换中继都救不了一条
+	// 已经失效的本地 socket。
+	localTicker := time.NewTicker(500 * time.Millisecond)
+	defer localTicker.Stop()
 
 collect:
 	for {
@@ -986,11 +1002,21 @@ collect:
 				collectTimer.Stop()
 			}
 			continue
+		case <-localTicker.C:
+			if b.localSessionFailureSeen("") {
+				report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
+				return fmt.Errorf("%w：本地会话失效，提前放弃本轮预热", errWarpBaseNoDataPlane)
+			}
 		case r := <-results:
 			remaining--
 			if r.err != nil {
 				lastErr = r.err
 				report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", r.node, r.err))
+				if b.localSessionFailureSeen(r.err.Error()) {
+					report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
+					return fmt.Errorf("%w：本地会话失效，提前放弃本轮预热（%v）",
+						errWarpBaseNoDataPlane, r.err)
+				}
 				if openvpnDelayBroken(r.err.Error()) {
 					// 探测本身报错：这不能算「节点死」的证据，反而正是要复核的理由（0.2.186）。
 					delayBroken = true
@@ -1016,6 +1042,13 @@ collect:
 					authFail++
 					b.markOpenVPNAuthFailed(r.node)
 					b.clearOpenVPNFailure(r.node)
+				} else if !b.nodeFailureAllowed(r.err.Error()) {
+					// 0.2.226：本地会话/socket 失效（或孤立 operation not permitted）
+					// 不是节点的结论 —— 不写失败记忆、不给它短窗。真正的复位由 Engine
+					// 在本次 Connect 返回后统一做（关旧内核/清端点缓存/重建）。
+					report(fmt.Sprintf(
+						"OpenVPN 出口：%s 失败归因本地会话/网络（%s），不记节点失败记忆",
+						r.node, shortErrStr(r.err)))
 				} else if openvpnWarmupWorthMarking(r.window) {
 					b.markOpenVPNFailed(r.node)
 					b.noteWarmupMarked(r.node)

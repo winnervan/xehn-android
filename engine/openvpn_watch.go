@@ -82,6 +82,23 @@ func (w *openvpnWatch) everHandshook() bool {
 	return w.handshakeSeen
 }
 
+// anyHandshakeComplete 报告本轮是否至少有一条出口完成过 `handshake complete`
+// （0.2.226）。只看握手完成，不看 `sent ping packet` 保活 —— 高延迟归因要求的是
+// 「本轮所有中继均无握手完成」。
+func (w *openvpnWatch) anyHandshakeComplete() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, n := range w.hsCount {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // openvpnWatch 把「出口名 → 节点 ID」的映射与内核日志里的死亡行对上。
 //
 // 零值不可用：用 newOpenVPNWatch 构造。

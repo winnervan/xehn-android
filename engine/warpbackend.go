@@ -39,6 +39,13 @@ type warpBackend struct {
 	handshake time.Duration
 	// 账号在第一次连接时解析并缓存；后续连接（换端点、重连）不再走注册。
 	accountJSON string
+	// accountResetCount 是本进程里本地 WARP 账号被重置的累计次数（0.2.226），
+	// Snapshot 带上它，App 才能对触发重置的失败给出一次 reset retry。
+	accountResetCount int
+	// 本地会话失效证据（0.2.226），只在一次 Connect 尝试内有效。
+	localClosedSeen      bool
+	localUnreachableSeen bool
+	localPermSeen        bool
 	// 连续整体失败次数。达到 2 就重置本地账号缓存（下次自动重新注册）——
 	// Cloudflare 注销设备后的表象和「网络不通」一模一样，只能靠这个兜底。
 	accountFailStreak int
@@ -686,7 +693,9 @@ func (b *warpBackend) connectOpenVPN(
 		}
 		lastErr = err
 		report(fmt.Sprintf("节点 %s 失败：%v", id, err))
-		b.markOpenVPNFailed(id)
+		if b.nodeFailureAllowed(err.Error()) {
+			b.markOpenVPNFailed(id)
+		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有任何可用节点配置")
@@ -780,7 +789,9 @@ func (b *warpBackend) connectOpenVPNWithUnderlay(
 		}
 		lastErr = err
 		report(fmt.Sprintf("节点 %s 失败：%v", id, err))
-		b.markOpenVPNFailed(id)
+		if b.nodeFailureAllowed(err.Error()) {
+			b.markOpenVPNFailed(id)
+		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有任何可用节点配置")
@@ -960,6 +971,10 @@ func (b *warpBackend) undoWarmupRoundMarks() []string {
 	return ids
 }
 
+// stopSuboutFn 是 subout.Stop 的测试钩子（0.2.226）：让单测能确认 Close()
+// 在原生 WARP+OpenVPN 模式下确实调用了停内核，而不必真的起一个 mihomo。
+var stopSuboutFn = subout.Stop
+
 func (b *warpBackend) recentFailedOpenVPNIDs() map[string]bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1135,7 +1150,7 @@ func isUnderlayFailure(err error) bool {
 	// 分类口径统一在 probe_kind.go：只有「拿到节点结论」的两类（AUTH_FAILED、
 	// 0 次重传）算失败；重传过 / 没有重传计数的超时都还是「未判定」。
 	switch classifyProbeError(err.Error()) {
-	case probeKindUnderlay, probeKindRetransmit, probeKindOther:
+	case probeKindUnderlay, probeKindRetransmit, probeKindLocal, probeKindOther:
 		return true
 	}
 	return false
@@ -1433,7 +1448,7 @@ dispatch:
 			authFail++
 		case probeKindUnderlay:
 			underCount++
-		case probeKindRetransmit, probeKindOther:
+		case probeKindRetransmit, probeKindLocal, probeKindOther:
 			retrans++
 		}
 	}
@@ -2919,6 +2934,8 @@ func (b *warpBackend) StartSubMode(
 		report = func(string) {}
 	}
 	b.StopSubExit()
+	// 0.2.226：新一轮订阅模式内核启动前清掉上一轮本地失效证据。
+	b.beginLocalFailureWindow()
 	// 整个启动期间独占缓存刷新锁：临时内核（测速）与正式内核都是进程级
 	// subout 单例，定时刷新不能在中间插进来把刚启动的内核 Stop 掉。
 	subCacheMu.Lock()
@@ -4929,6 +4946,8 @@ func (b *warpBackend) StopSubExit() {
 
 // Connect 建隧道。失败时**必须**把系统 VPN 一起收掉 —— 见下面 defer 里的说明。
 func (b *warpBackend) Connect(ctx context.Context, req Request, report func(string)) (result Result, err error) {
+	// 新一轮连接：清掉上一轮的出口实例名与本地故障证据（0.2.226）。
+	b.beginConnectAttempt()
 	// 连接失败时收掉还挂在系统 VPN 上的 tun fd。
 	//
 	// VpnService 的接口是「只要还有 fd 打开就一直挂着」。建立成功时 fd 会交给
@@ -4969,6 +4988,7 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		//	[tunnel] 连续 2 次连接失败，已重置本地 WARP 账号；下次连接会自动重新注册
 		accountRelated := err != nil &&
 			!errors.Is(err, errTunEstablish) &&
+			!b.localFailureBlocksAccount(err.Error()) &&
 			accountRelatedFailure(err.Error(), errors.Is(err, context.Canceled))
 		b.mu.Lock()
 		if accountRelated {
@@ -4977,16 +4997,8 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		streak := b.accountFailStreak
 		b.mu.Unlock()
 		if streak >= 2 {
-			if p := b.accountPath(); p != "" {
-				if rmErr := os.Remove(p); rmErr == nil {
-					// 前置专用账号一起重置：真失效的往往是「这台设备被 Cloudflare
-					// 判死了」，只换主账号、留着死掉的前置账号等于白换一半。
-					warp.ResetFrontAccount(b.workDir)
-					report("连续 2 次连接失败，已重置本地 WARP 账号；下次连接会自动重新注册")
-					b.mu.Lock()
-					b.accountFailStreak = 0
-					b.mu.Unlock()
-				}
+			if b.resetWARPAccount() {
+				report("WARP 账号已重置（清除旧设备凭据），下次连接将重新注册")
 			}
 		}
 	}()
@@ -5184,14 +5196,17 @@ func (b *warpBackend) Close() error {
 	b.mu.Lock()
 	sess := b.session
 	b.session = nil
-	isSubExit := (b.subEgressKind == "openvpn" || b.subEgressKind == "psiphon") && b.subPorts != nil
-	if isSubExit {
-		b.subPorts = nil
-		b.subEgressKind = ""
-	}
+	subKind := b.subEgressKind == "openvpn" || b.subEgressKind == "psiphon"
+	// 0.2.226：原生 WARP+OpenVPN 模式从来没有 subPorts（那是订阅模式才写的），
+	// 旧判据因此永远为 false —— 内核只能靠 Kotlin closeTun() 兜底停。任何只调
+	// engine.Disconnect 不调 closeTun 的路径都会留下一个还在跑旧 WG 的内核。
+	hadKernel := sess != nil || subKind || b.subPorts != nil
+	b.subPorts = nil
+	b.subEgressKind = ""
+	b.activeExitName = ""
 	b.mu.Unlock()
-	if isSubExit {
-		subout.Stop()
+	if hadKernel {
+		stopSuboutFn()
 	}
 	if sess == nil {
 		// 没有会话 = 上一次连接是失败的：失败路径已经尽力关过 fd，这里是第二道
@@ -5309,7 +5324,7 @@ func (b *warpBackend) connectPlainWARP(
 		// `WarpService: 用户取消连接` 紧跟着 `[tunnel] 用户取消，停止扫描`，
 		// 紧接着这里就会把刚刚验证可用的 8.6.112.47 删掉 —— 于是切换协议、
 		// 点两下开关，优选缓存就被自己清空了，刷新节点只能从冷门端点开始扫。
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !b.localSessionFailureSeen(err.Error()) {
 			b.forgetEndpoint(req.Proto)
 		}
 		return Result{}, err

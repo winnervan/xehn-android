@@ -16,6 +16,7 @@ package subout
 import (
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 // SetSocketHook 注册（或传入 nil 清空）mihomo 内核底层创建非回环出站 socket 的保护钩子
@@ -69,6 +71,69 @@ var (
 	// 逻辑，所以只能先把它挡在门口，同时把调用点打进日志（谁打的就藏不住了）。
 	protectUntil time.Time
 )
+
+// proxyCloseWait 是 Stop 等待旧出站 Close() 返回的上限（0.2.226）。
+//
+// 做成变量是为了单测可以调短；生产固定 2s，避免某个出站的 Close 卡死后
+// 把整个 Stop 拖成无界等待。
+var proxyCloseWait = 2 * time.Second
+
+// currentProxiesFn 返回当前 mihomo 配置里装载的 proxies（0.2.226）。
+//
+// C.Proxy 内嵌了 ProxyAdapter，Close() error 是接口的一部分，所以可以直接当
+// io.Closer 用。单测会替换这个函数注入假出站，验证 Stop 真的逐个关闭它们。
+var currentProxiesFn = func() []io.Closer {
+	proxies := tunnel.Proxies()
+	out := make([]io.Closer, 0, len(proxies))
+	for _, p := range proxies {
+		if p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// closeProxiesBounded 并发关闭 old proxies 并有界等待（0.2.226）。
+//
+// mihomo 的 executor.Shutdown() 只关 tun listener，不关 proxies；旧出站要等
+// GC finalizer 才 Close()。那意味着旧 WG 设备/旧 UDP socket 会在下一次连接
+// 期间继续存在（同一把私钥两条设备抢握手）。这里显式关，并给 2s 上限。
+//
+// 幂等性由出站自己的 Close 保证（autoCloseProxyAdapter 用 sync.Once）；
+// 返回值是成功返回 nil 的 Close 数，仅用于日志/诊断。
+func closeProxiesBounded(closers []io.Closer, timeout time.Duration) int {
+	if len(closers) == 0 {
+		return 0
+	}
+	if timeout <= 0 {
+		timeout = proxyCloseWait
+	}
+	var completed atomic.Int32
+	var wg sync.WaitGroup
+	for _, c := range closers {
+		if c == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(c io.Closer) {
+			defer wg.Done()
+			defer func() { _ = recover() }()
+			if err := c.Close(); err == nil {
+				completed.Add(1)
+			}
+		}(c)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+	return int(completed.Load())
+}
 
 // egressProtectWindow 是「连接刚建立」的保护时长。
 //
@@ -258,6 +323,10 @@ func Stop() {
 		return
 	}
 	executor.Shutdown()
+	// 0.2.226：显式关闭旧出站，不再只等 GC finalizer。
+	if n := closeProxiesBounded(currentProxiesFn(), proxyCloseWait); n > 0 {
+		log.Infoln("[内核] 已显式关闭旧出站 %d 个", n)
+	}
 	// 0.2.225：停止后立刻记一次代际 + goroutine/fd，便于和下一次 Start 的代际
 	// 行对照，观察旧 worker 何时被 GC 回收。只记录，不触发 GC、不清 proxies。
 	emitKernelDiag("第 %d 代停止（旧 worker 待 GC 回收）", kernelGen)

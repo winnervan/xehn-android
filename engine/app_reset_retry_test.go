@@ -1,0 +1,54 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestAppAccountResetRetryAndLocalRetryWiring 守住 0.2.226 的 App 侧接线：
+//   - 收到账号重置信号后只给一次 resetRetry，不消耗节点名额、清空已试集合；
+//   - 本地会话失效时重建并退回名额，但有次数上限；
+//   - EngineBridge 把快照里的两个新信号读进 VpnState。
+func TestAppAccountResetRetryAndLocalRetryWiring(t *testing.T) {
+	svc, err := readAppFile("WarpVpnService.kt")
+	if err != nil {
+		t.Fatalf("读 WarpVpnService.kt 失败: %v", err)
+	}
+	for _, want := range []string{
+		"WARP 账号已重置，允许一次新的连接尝试",
+		"if (snap.accountReset && !resetRetryUsed)",
+		"resetRetryUsed = true",
+		"attempts = (attempts - 1).coerceAtLeast(0)",
+		"tried.clear()",
+		"LOCAL_FAILURE_MAX_RETRIES",
+		"if (snap.localSessionFailure && localRetries < LOCAL_FAILURE_MAX_RETRIES)",
+		"本地会话失效，重建系统 VPN 后重试",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Fatalf("WarpVpnService.kt 缺 0.2.226 接线片段：%s", want)
+		}
+	}
+	if n := strings.Count(svc, "resetRetryUsed = true"); n != 1 {
+		t.Fatalf("resetRetry 只允许一次，源码里 resetRetryUsed = true 出现 %d 次", n)
+	}
+	if strings.Index(svc, "if (snap.accountReset && !resetRetryUsed)") >
+		strings.Index(svc, "attempts = (attempts - 1).coerceAtLeast(0)") {
+		t.Fatal("resetRetry 判断必须在退回名额之前")
+	}
+
+	eb, err := readAppFile("EngineBridge.kt")
+	if err != nil {
+		t.Fatalf("读 EngineBridge.kt 失败: %v", err)
+	}
+	for _, want := range []string{
+		`accountReset = o.optBoolean("accountReset", false)`,
+		`accountResetCount = o.optInt("accountResetCount", accountResetCount)`,
+		`localSessionFailure = o.optBoolean("localSessionFailure", false)`,
+		"val accountReset: Boolean = false",
+		"val localSessionFailure: Boolean = false",
+	} {
+		if !strings.Contains(eb, want) {
+			t.Fatalf("EngineBridge.kt 缺 0.2.226 字段解析：%s", want)
+		}
+	}
+}
