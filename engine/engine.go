@@ -1167,15 +1167,22 @@ func (e *Engine) fetchExitMeta(proxyPort int) {
 	// 兜底护栏：原生 OpenVPN 出口却拿不到隧道内代理端口时，宁可**不写**出口信息，
 	// 也不要直连查回来一个「用户自己的 IP」冒充出口（0.2.149）。
 	//
-	// 真机证据：连着 jp-138.64.83.11，界面显示 `出口 116.18.91.65 (CN) Chinanet`，
-	// 而隧道实测 1.9 MB/s —— 那条 CN 地址就是本机宽带，全部来自这次直连查询。
-	if proxyPort <= 0 {
-		if snap := e.sess.snapshot(); snap.Egress == "openvpn" {
+	// 0.2.227：分应用 proxy 排除自身时，纯 WARP 等非 OpenVPN 模式的直连查询也会
+	// 拿回本机 IP（真机 UI 显示本地 CN IP）。统一用 exitMetaProxyPort 决策：
+	// 有 mixed-port 走它；否则只有 socket 确实在隧道内才允许直连，否则跳过。
+	snap := e.sess.snapshot()
+	port, ok := exitMetaProxyPort(snap.Egress, warp.HostStackProbeInTunnel(), proxyPort)
+	if !ok {
+		if snap.Egress == "openvpn" {
 			e.sess.logf("[engine] 出口信息跳过：拿不到隧道内代理端口，" +
 				"直连查回来的是本机 IP，不能当出口")
-			return
+		} else {
+			e.sess.logf("[engine] 出口信息跳过：本进程 socket 不在隧道内（分应用排除自身），" +
+				"直连查回来的是本机 IP，不能当出口")
 		}
+		return
 	}
+	proxyPort = port
 	info, err := subout.FetchEgressInfo(proxyPort, 8*time.Second)
 	if err != nil {
 		e.sess.logf("[engine] 出口附加信息查询失败（不影响连接）：%v", err)
