@@ -310,7 +310,10 @@ func probeWarpBaseDataPlane(apiPort int, fw *frontWatch, waitReady func(), repor
 		// 反过来，若内核**没**重握手、心跳还通（自研能在同一条链路上过字节，
 		// 只是内核出站还没接管），那它是可能自己好的：照旧等第 2、3 次。
 		if i == 1 && fw != nil {
-			flaps := fw.rawFlapsNow()
+			// 0.2.227：早退判据看「已销账」的 flaps，不看 rawFlaps。
+			// rawFlaps=1 但随后收到握手应答（已自愈）时，会话并没有断；以前这里
+			// 一次探测超时就立刻判死，剩余 2 次探测（5s）被白白放弃。
+			flaps := fw.flapsNow()
 			state := frontProbeUnknown
 			if flaps == 0 {
 				state = fw.probeNow(apiPort)

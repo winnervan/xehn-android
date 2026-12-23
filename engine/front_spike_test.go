@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"os"
+	"strings"
+	"testing"
+)
 
 func TestFrontSpikeVerdict(t *testing.T) {
 	cases := []struct {
@@ -68,5 +72,32 @@ func TestOpenVPNWatchAnyHandshakeComplete(t *testing.T) {
 	w.observe("[mihomo] [OpenVPN](openvpn-exit~1) handshake complete: prefixes=[10.211.1.45/32]")
 	if !w.anyHandshakeComplete() {
 		t.Fatal("handshake complete 应被 anyHandshakeComplete 看到")
+	}
+}
+
+func TestProbeEarlyExitUsesSettledFlaps(t *testing.T) {
+	w := newFrontWatch(nil)
+	w.observe("[WG](warp-base) Handshake did not complete after 5 seconds, retrying (try 2)")
+	if w.rawFlapsNow() != 1 || w.flapsNow() != 1 {
+		t.Fatalf("重握手应记 1 次：raw=%d flaps=%d", w.rawFlapsNow(), w.flapsNow())
+	}
+	w.observe("[WG](warp-base) peer - Received handshake response")
+	if w.flapsNow() != 0 {
+		t.Fatalf("收到握手应答后已销账计数应退回 0，实际 %d", w.flapsNow())
+	}
+	if w.rawFlapsNow() != 1 {
+		t.Fatalf("rawFlaps 不应回退，实际 %d", w.rawFlapsNow())
+	}
+
+	src, err := os.ReadFile("egress_native_warp_openvpn.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	if !strings.Contains(text, "flaps := fw.flapsNow()") {
+		t.Fatal("探测早退必须使用已销账的 flapsNow()，避免 rawFlaps=1 已自愈后误判会话已断")
+	}
+	if strings.Contains(text, "flaps := fw.rawFlapsNow()") {
+		t.Fatal("探测早退仍在使用 rawFlapsNow()")
 	}
 }
