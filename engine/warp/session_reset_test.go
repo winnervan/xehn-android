@@ -50,3 +50,23 @@ func TestResetLocalSessionStateClearsGlobals(t *testing.T) {
 		t.Fatalf("扫描接口/源地址未清空：%q %v", scanInterface, scanSourceIP)
 	}
 }
+
+// TestOVPNLocalAddrResetBoundary 钉住 ovpnLocalAddr 复位后的边界（0.2.227）：
+// 复位后必须回落到「未设置」状态（HostStackProbeInTunnel 才会退回 172.16.0.2），
+// 不能残留上一轮的 198.18.0.1 让下一轮误跳过。
+func TestOVPNLocalAddrResetBoundary(t *testing.T) {
+	SetOpenVPNLocalAddr("198.18.0.1")
+	if a, ok := openVPNLocalAddrNow(); !ok || a.String() != "198.18.0.1" {
+		t.Fatalf("设置后应读到 198.18.0.1，实际 %v %v", a, ok)
+	}
+	ResetLocalSessionState()
+	if a, ok := openVPNLocalAddrNow(); ok {
+		t.Fatalf("复位后不该还有 tun 本机地址：%v", a)
+	}
+	// 非法值同样应被拒绝，避免把坏地址当成本机 tun 地址参与路由比对。
+	SetOpenVPNLocalAddr("not-an-ip")
+	if a, ok := openVPNLocalAddrNow(); ok {
+		t.Fatalf("非法地址不该被接受：%v", a)
+	}
+	SetOpenVPNLocalAddr("")
+}

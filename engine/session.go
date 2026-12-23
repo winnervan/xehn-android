@@ -159,6 +159,10 @@ type session struct {
 	mu   sync.Mutex
 	snap Snapshot
 	log  []string
+	// connGen 在每次「进入已连接」时 +1（0.2.227）。[selfcheck] 用它判断
+	// 这次自检是否还属于同一个连接会话：同端点原地复位后旧 goroutine 不能
+	// 把上一轮的结论写进新会话。
+	connGen uint64
 	// egressAt 是 EgressBps 的测量时刻（零值 = 没测过）。不放进 Snapshot：
 	// 它只服务于 [selfcheck] 的日志（「这个数是多久以前量的」），界面用不到，
 	// 也没必要动给 Kotlin 的 JSON 契约。
@@ -201,6 +205,9 @@ func (s *session) transition(to string, apply func(*Snapshot)) error {
 		return fmt.Errorf("session: 状态 %s 不能转到 %s", from, to)
 	}
 	s.snap.State = to
+	if to == StateConnected {
+		s.connGen++
+	}
 	if apply != nil {
 		apply(&s.snap)
 	}

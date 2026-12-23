@@ -297,8 +297,9 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	if endpoint == "" {
 		return
 	}
+	sessionGen := e.sess.connGeneration()
 	time.Sleep(selfcheckDelay)
-	if !e.selfcheckStillOn(endpoint) {
+	if !e.selfcheckStillOn(endpoint, sessionGen) {
 		return
 	}
 	// 本进程的 socket 真的被路由进 tun 吗？不检查就会测出**直连速度**。
@@ -329,7 +330,7 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 			"[selfcheck] 首测没拿到数据（%s）：%d 秒后重测一次，本轮先不下判据",
 			tunnelWhy, int(selfcheckRetryDelay/time.Second))
 		time.Sleep(selfcheckRetryDelay)
-		if !e.selfcheckStillOn(endpoint) {
+		if !e.selfcheckStillOn(endpoint, sessionGen) {
 			return
 		}
 		tunnelBps, tunnelWhy = warp.ProbeSystemTunnelBpsWithReason(context.Background(), 4)
@@ -353,7 +354,7 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	}
 	// 探测本身要十几秒，期间用户可能已经断开或换了节点：结论必须挂在**当前**会话上，
 	// 否则会把上一轮的慢摊到新连接头上。
-	if !e.selfcheckStillOn(endpoint) {
+	if !e.selfcheckStillOn(endpoint, sessionGen) {
 		return
 	}
 	var upstreamBps int64
@@ -370,7 +371,7 @@ func (e *Engine) runSelfcheck(endpoint, proto string) {
 	// 「那个数是多久以前量的」写进日志 —— 读者得能看出两个数不同时刻。
 	egressNote := ""
 	if tunnelBps > 0 && tunnelBps < selfcheckGoodBps && egressKind != "" {
-		if !e.selfcheckStillOn(endpoint) {
+		if !e.selfcheckStillOn(endpoint, sessionGen) {
 			return
 		}
 		if bps, note := e.remeasureEgressBackToBack(); bps > 0 {
@@ -512,8 +513,17 @@ func hostStackReachableInTunnel(addr string, timeout time.Duration) bool {
 	return true
 }
 
-// selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着，且端点没换。
-func (e *Engine) selfcheckStillOn(endpoint string) bool {
+// selfcheckStillOn 判断这次自检还该不该出结论：会话仍连着、端点没换，且
+// 仍然是同一个已连接会话（connGen 未变，0.2.227）。
+func (e *Engine) selfcheckStillOn(endpoint string, sessionGen uint64) bool {
 	s := e.sess.snapshot()
-	return s.State == StateConnected && s.Endpoint == endpoint
+	return s.State == StateConnected && s.Endpoint == endpoint &&
+		e.sess.connGeneration() == sessionGen
+}
+
+// connGeneration 返回当前「已连接会话」的代数（0.2.227）。
+func (s *session) connGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connGen
 }
