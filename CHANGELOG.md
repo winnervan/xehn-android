@@ -3,6 +3,19 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.227
+
+### 修复
+- 已连接后断网改为本地失效快速分类：健康监护见到 `network is unreachable` / `use of closed network connection` 立刻触发重建，不再等出口探测连续 3 次失败；看门狗区分本地失效，先等物理网络可用并稳定 2.5 秒再重建。
+- Stop 阶段归因隔离：主动停内核前停止采集本地失效证据，旧出站关闭产生的 `use of closed network connection` 不再被误判成“旧会话失效，正在重建”。
+- 探测早退改用已销账的 flaps：`rawFlaps=1` 但已收到握手应答（自愈）后，第 1 次探测超时不再直接判会话已断，继续等剩余探测。
+- 分应用 proxy 下，出口信息查询优先走内核 mixed-port；本进程 socket 被排除出隧道且没有可用内核代理时跳过查询，不再把本机 CN IP 显示成出口。
+- 本地失效恢复过渡期（复位后 30 秒内）暂不写节点失败记忆，避免断网刚恢复时批量超时把健康中继判死。
+- `selfcheck` 增加会话代数：同端点原地复位后，旧自检 goroutine 不再给新会话写结论；补 `ovpnLocalAddr` 复位边界测试。
+
+### 观察
+- `198.18.0.2:53` fake-ip DNS hijack 边角已核对：现有 hijack 表与 DNS 自诊覆盖正常，本轮日志解析全通，暂无需改动。
+
 ## 0.2.226
 
 ### 修复
