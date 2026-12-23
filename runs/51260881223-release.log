@@ -1,0 +1,10 @@
+### release.log
+-rw-r--r-- 1 runner runner 32M Dec 23 05:56 /tmp/xehn-apk.zip
+Archive:  /tmp/xehn-apk.zip
+  inflating: /tmp/xehn-apk/app/build/outputs/apk/debug/xehn-0.2.226.apk  
+  inflating: /tmp/xehn-apk/apk.sha256  
+  inflating: /tmp/xehn-apk/apk.log   
+41e43434930c6eeb2ed622fdaac60ece97b17661bbcbc44a0763bf8659cd2d06  /tmp/xehn-0.2.226.apk
+https://github.com/winnervan/xehn-android/releases/tag/v0.2.226
+{"assets":[{"apiUrl":"https://api.github.com/repos/winnervan/xehn-android/releases/assets/926100644","contentType":"application/vnd.android.package-archive","createdAt":"2026-12-23T05:56:52Z","digest":"sha256:41e43434930c6eeb2ed622fdaac60ece97b17661bbcbc44a0763bf8659cd2d06","downloadCount":0,"id":"RA_kwDOWIg36c43Myyk","label":"","name":"xehn-0.2.226.apk","size":94394003,"state":"uploaded","updatedAt":"2026-12-23T05:56:55Z","url":"https://github.com/winnervan/xehn-android/releases/download/v0.2.226/xehn-0.2.226.apk"}],"isDraft":false,"isPrerelease":false,"tagName":"v0.2.226","url":"https://github.com/winnervan/xehn-android/releases/tag/v0.2.226"}
+
