@@ -1042,6 +1042,12 @@ collect:
 					authFail++
 					b.markOpenVPNAuthFailed(r.node)
 					b.clearOpenVPNFailure(r.node)
+				} else if b.inLocalRecoveryGrace() {
+					// 0.2.227：本地失效复位后的恢复过渡期，网络刚回来，中继大面积
+					// 超时多半是过渡态 —— 暂不写节点失败记忆，避免批量判死。
+					report(fmt.Sprintf(
+						"OpenVPN 出口：本地故障恢复过渡期（%s 内），%s 的预热失败暂不记节点失败记忆",
+						localRecoveryGrace, r.node))
 				} else if !b.nodeFailureAllowed(r.err.Error()) {
 					// 0.2.226：本地会话/socket 失效（或孤立 operation not permitted）
 					// 不是节点的结论 —— 不写失败记忆、不给它短窗。真正的复位由 Engine

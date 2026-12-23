@@ -154,6 +154,40 @@ func TestLiveLocalFailureConsumedOnce(t *testing.T) {
 	}
 }
 
+func TestLocalRecoveryGraceSuppressesNodeMarks(t *testing.T) {
+	b := &warpBackend{}
+	b.beginConnectAttempt()
+	timeoutMsg := "出口在 20s 内没能开始转发: Timeout → http://1.1.1.1/"
+	if !b.nodeFailureAllowed(timeoutMsg) {
+		t.Fatal("正常时期允许记节点失败")
+	}
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now()
+	b.mu.Unlock()
+	if !b.inLocalRecoveryGrace() {
+		t.Fatal("复位后应处于恢复过渡期")
+	}
+	if b.nodeFailureAllowed(timeoutMsg) {
+		t.Fatal("恢复过渡期内不该写节点失败记忆")
+	}
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now().Add(-localRecoveryGrace - time.Second)
+	b.mu.Unlock()
+	if b.inLocalRecoveryGrace() || !b.nodeFailureAllowed(timeoutMsg) {
+		t.Fatal("过渡期过后应恢复正常记账")
+	}
+}
+
+func TestRecoveryGraceWiring(t *testing.T) {
+	src, err := os.ReadFile("egress_native_openvpn_connect.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "b.inLocalRecoveryGrace()") {
+		t.Fatal("预热失败记账路径必须检查本地恢复过渡期")
+	}
+}
+
 func TestConnectedLocalFailureWiring(t *testing.T) {
 	src, err := os.ReadFile("engine.go")
 	if err != nil {

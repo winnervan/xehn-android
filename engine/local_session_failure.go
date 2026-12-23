@@ -5,10 +5,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xhwarp/android-engine/subout"
 	"github.com/xhwarp/android-engine/warp"
 )
+
+// localRecoveryGrace 是本地会话失效复位后的「恢复过渡期」（0.2.227）。
+//
+// 断网恢复时物理网络刚回来、WARP 前置/中继还处于半通状态，立刻批量预热会把
+// 一批本来能用的节点判超时并写进 10 分钟失败记忆。过渡期内不写节点失败记忆，
+// 给中继把窗口留给下一轮。
+const localRecoveryGrace = 30 * time.Second
 
 // 本地会话失效标记（0.2.226）。
 //
@@ -200,8 +208,24 @@ func (b *warpBackend) nodeFailureAllowed(errMsg string) bool {
 	if isLocalSessionFailure(errMsg) || isAmbiguousLocalFailure(errMsg) {
 		return false
 	}
+	if b.inLocalRecoveryGrace() {
+		return false
+	}
 	conclusive, perm := b.LocalFailureEvidence()
 	return !conclusive && !perm
+}
+
+// inLocalRecoveryGrace 报告现在是否处于「本地会话失效复位后的恢复过渡期」。
+func (b *warpBackend) inLocalRecoveryGrace() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lastLocalFailureReset.IsZero() {
+		return false
+	}
+	return time.Since(b.lastLocalFailureReset) < localRecoveryGrace
 }
 
 // localSessionFailureSeen 报告「错误文本或本轮日志证据里有没有本地会话失效」。
@@ -249,6 +273,7 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	b.localPermSeen = false
 	b.localEvidenceArmed = false
 	b.liveLocalFailure = false
+	b.lastLocalFailureReset = time.Now()
 	b.mu.Unlock()
 	warp.ResetLocalSessionState()
 	b.clearEndpointReuseCache()

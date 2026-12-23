@@ -54,6 +54,9 @@ type warpBackend struct {
 	// Engine 的健康监护每 2s 取一次；一旦命中就立刻 markNeedsRecover，不等
 	// 出口数据面 3 次探测失败（45s+）。
 	liveLocalFailure bool
+	// lastLocalFailureReset 是最近一次「本地会话失效复位」的时刻（0.2.227）。
+	// 之后的恢复过渡期内不写节点失败记忆，避免网络刚恢复时的批量超时把好节点判死。
+	lastLocalFailureReset time.Time
 	// 连续整体失败次数。达到 2 就重置本地账号缓存（下次自动重新注册）——
 	// Cloudflare 注销设备后的表象和「网络不通」一模一样，只能靠这个兜底。
 	accountFailStreak int
