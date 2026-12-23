@@ -1,0 +1,902 @@
+### selftest.log
+--- PASS: TestWARPModeEgressParsesWithoutNodes (0.00s)
+=== RUN   TestNormalizeOVPNProto
+--- PASS: TestNormalizeOVPNProto (0.00s)
+=== RUN   TestNativeOpenVPNProxyKeepsTCPClient
+--- PASS: TestNativeOpenVPNProxyKeepsTCPClient (0.00s)
+=== RUN   TestWARPOpenVPNKernelTunIsDuped
+--- PASS: TestWARPOpenVPNKernelTunIsDuped (0.00s)
+=== RUN   TestKernelObserversDetachedBeforeRetry
+--- PASS: TestKernelObserversDetachedBeforeRetry (0.00s)
+=== RUN   TestProbeEgressHealthPsiphonWithoutMihomoPorts
+--- PASS: TestProbeEgressHealthPsiphonWithoutMihomoPorts (0.00s)
+=== RUN   TestCountersTrustworthyWithMihomoSubPorts
+--- PASS: TestCountersTrustworthyWithMihomoSubPorts (0.00s)
+=== RUN   TestEgressProbeURLsAreLiteralAndNoRedirect
+--- PASS: TestEgressProbeURLsAreLiteralAndNoRedirect (0.00s)
+=== RUN   TestEgressProbeURLRotates
+--- PASS: TestEgressProbeURLRotates (0.00s)
+=== RUN   TestEgressProbeURLsSpanMultipleASN
+--- PASS: TestEgressProbeURLsSpanMultipleASN (0.00s)
+=== RUN   TestEgressProbeURLSecondIsNotCloudflare
+--- PASS: TestEgressProbeURLSecondIsNotCloudflare (0.00s)
+=== RUN   TestEgressProbeExists
+--- PASS: TestEgressProbeExists (0.00s)
+=== RUN   TestEgressProbeFailureLimitMatchesDesktop
+--- PASS: TestEgressProbeFailureLimitMatchesDesktop (0.00s)
+=== RUN   TestEgressProbeSuccessClearsFails
+--- PASS: TestEgressProbeSuccessClearsFails (0.00s)
+=== RUN   TestDataPlaneFailNeedsConfirmation
+--- PASS: TestDataPlaneFailNeedsConfirmation (0.00s)
+=== RUN   TestProbeEgressHealthUsesLightCheckNotHeavyGeoIP
+--- PASS: TestProbeEgressHealthUsesLightCheckNotHeavyGeoIP (0.00s)
+=== RUN   TestIsUnderlayFailureRecognizesUDPUnsupported
+--- PASS: TestIsUnderlayFailureRecognizesUDPUnsupported (0.00s)
+=== RUN   TestSubFrontSocksAvoidsEgressLoop
+--- PASS: TestSubFrontSocksAvoidsEgressLoop (0.00s)
+=== RUN   TestIsCurrentEgressMatchesFirstCandidate
+--- PASS: TestIsCurrentEgressMatchesFirstCandidate (0.00s)
+=== RUN   TestIsCurrentEgressFalseWhenDisabled
+--- PASS: TestIsCurrentEgressFalseWhenDisabled (0.00s)
+=== RUN   TestIsCurrentEgressSurvivesEmptyAndZeroValue
+--- PASS: TestIsCurrentEgressSurvivesEmptyAndZeroValue (0.00s)
+=== RUN   TestEgressSpeedProxyAddrPrefersMixedPort
+--- PASS: TestEgressSpeedProxyAddrPrefersMixedPort (0.00s)
+=== RUN   TestEgressSpeedProxyAddrFallsBackToSession
+--- PASS: TestEgressSpeedProxyAddrFallsBackToSession (0.00s)
+=== RUN   TestEgressSpeedProxyAddrNone
+--- PASS: TestEgressSpeedProxyAddrNone (0.00s)
+=== RUN   TestEgressSpeedProxyAddrRejectsNegativeMixed
+--- PASS: TestEgressSpeedProxyAddrRejectsNegativeMixed (0.00s)
+=== RUN   TestPickNextEgressSkipsDeadAndSelf
+--- PASS: TestPickNextEgressSkipsDeadAndSelf (0.00s)
+=== RUN   TestPickNextEgressAvoidsAlreadyDead
+--- PASS: TestPickNextEgressAvoidsAlreadyDead (0.00s)
+=== RUN   TestPickNextEgressDegenerate
+--- PASS: TestPickNextEgressDegenerate (0.00s)
+=== RUN   TestOpenVPNWatchSwitchesOnce
+--- PASS: TestOpenVPNWatchSwitchesOnce (0.00s)
+=== RUN   TestOpenVPNWatchNoSwitchBeforeKernel
+--- PASS: TestOpenVPNWatchNoSwitchBeforeKernel (0.00s)
+=== RUN   TestOrderCandidatesByProto
+--- PASS: TestOrderCandidatesByProto (0.00s)
+=== RUN   TestTCPFallbackFlagTTL
+--- PASS: TestTCPFallbackFlagTTL (0.00s)
+=== RUN   TestEgressProbeVerifyNoReset
+--- PASS: TestEgressProbeVerifyNoReset (0.00s)
+=== RUN   TestNativeWarmupWindowFor
+--- PASS: TestNativeWarmupWindowFor (0.00s)
+=== RUN   TestOpenVPNAuthFailedDetector
+--- PASS: TestOpenVPNAuthFailedDetector (0.00s)
+=== RUN   TestVerifiedEndpointsAreReused
+--- PASS: TestVerifiedEndpointsAreReused (0.00s)
+=== RUN   TestVerifiedKeepsBestSpeed
+--- PASS: TestVerifiedKeepsBestSpeed (0.00s)
+=== RUN   TestVerifiedPoolExpires
+--- PASS: TestVerifiedPoolExpires (0.00s)
+=== RUN   TestCandidateListPutsVerifiedFirst
+--- PASS: TestCandidateListPutsVerifiedFirst (0.00s)
+=== RUN   TestUnderlayFailureIsNotNodeFailure
+--- PASS: TestUnderlayFailureIsNotNodeFailure (0.00s)
+=== RUN   TestProbeKindOtherIsConservativeNotNodeFailure
+--- PASS: TestProbeKindOtherIsConservativeNotNodeFailure (0.00s)
+=== RUN   TestUpstreamTimeoutDoesNotMarkNode
+--- PASS: TestUpstreamTimeoutDoesNotMarkNode (0.00s)
+=== RUN   TestWARPOpenVPNSharesSubscribeTunAddress
+--- PASS: TestWARPOpenVPNSharesSubscribeTunAddress (0.00s)
+=== RUN   TestBridgeAddrComesFromSession
+--- PASS: TestBridgeAddrComesFromSession (0.00s)
+=== RUN   TestWARPOpenVPNBridgeIsInternal
+--- PASS: TestWARPOpenVPNBridgeIsInternal (0.00s)
+=== RUN   TestForgetVerifiedEndpointEvictsOnlyTargetAndPersists
+--- PASS: TestForgetVerifiedEndpointEvictsOnlyTargetAndPersists (0.00s)
+=== RUN   TestConnectWithoutBackendFailsLoudly
+--- PASS: TestConnectWithoutBackendFailsLoudly (0.01s)
+=== RUN   TestConnectThenDisconnect
+--- PASS: TestConnectThenDisconnect (0.01s)
+=== RUN   TestStatusJSONShape
+--- PASS: TestStatusJSONShape (0.00s)
+=== RUN   TestDisconnectDuringConnectingCancels
+--- PASS: TestDisconnectDuringConnectingCancels (0.00s)
+=== RUN   TestStaleConnectCannotReviveAfterStop
+--- PASS: TestStaleConnectCannotReviveAfterStop (0.00s)
+=== RUN   TestRenderUAPI
+--- PASS: TestRenderUAPI (0.00s)
+=== RUN   TestExitMetaProxyPort
+--- PASS: TestExitMetaProxyPort (0.00s)
+=== RUN   TestApplyExitMetaFillsMissingIP
+--- PASS: TestApplyExitMetaFillsMissingIP (0.00s)
+=== RUN   TestApplyExitMetaKeepsExistingIP
+--- PASS: TestApplyExitMetaKeepsExistingIP (0.00s)
+=== RUN   TestApplyExitMetaIgnoresWhenNotConnected
+--- PASS: TestApplyExitMetaIgnoresWhenNotConnected (0.00s)
+=== RUN   TestKernelWARPBaseHandoffGuards
+--- PASS: TestKernelWARPBaseHandoffGuards (0.00s)
+=== RUN   TestSnapshotExitRelayNodeIDJSON
+--- PASS: TestSnapshotExitRelayNodeIDJSON (0.00s)
+=== RUN   TestExitRelayNodeIDOnlyForOpenVPN
+--- PASS: TestExitRelayNodeIDOnlyForOpenVPN (0.00s)
+=== RUN   TestReselectFrontNeverBlocksOnLiveProbe
+--- PASS: TestReselectFrontNeverBlocksOnLiveProbe (0.00s)
+=== RUN   TestReselectFrontEmptyNodesIsNoop
+--- PASS: TestReselectFrontEmptyNodesIsNoop (0.00s)
+=== RUN   TestHighestBpsNodeIgnoresForeignNames
+--- PASS: TestHighestBpsNodeIgnoresForeignNames (0.00s)
+=== RUN   TestHighestBpsNodeSkipsZeroBps
+--- PASS: TestHighestBpsNodeSkipsZeroBps (0.00s)
+=== RUN   TestFrontHandoffTriesFor
+--- PASS: TestFrontHandoffTriesFor (0.00s)
+=== RUN   TestFrontIdleRetryNotCounted
+--- PASS: TestFrontIdleRetryNotCounted (0.00s)
+=== RUN   TestFrontRealHandshakeFailureStillCounts
+--- PASS: TestFrontRealHandshakeFailureStillCounts (0.00s)
+=== RUN   TestFrontIdleAndRealTogether
+--- PASS: TestFrontIdleAndRealTogether (0.00s)
+=== RUN   TestFrontControllerDownDetectsRefused
+--- PASS: TestFrontControllerDownDetectsRefused (0.00s)
+=== RUN   TestFrontWatchPortFollowsKernel
+--- PASS: TestFrontWatchPortFollowsKernel (0.00s)
+=== RUN   TestFrontWatchPortDownNotCounted
+--- PASS: TestFrontWatchPortDownNotCounted (0.00s)
+=== RUN   TestFrontWatchPortFailLeavesStreakAlone
+--- PASS: TestFrontWatchPortFailLeavesStreakAlone (0.00s)
+=== RUN   TestFrontControllerDownHeartbeatNotCounted
+--- PASS: TestFrontControllerDownHeartbeatNotCounted (0.00s)
+=== RUN   TestFrontControllerDownHeartbeatIsWired
+--- PASS: TestFrontControllerDownHeartbeatIsWired (0.00s)
+=== RUN   TestFrontProbeWaitsForReadyFirst
+--- PASS: TestFrontProbeWaitsForReadyFirst (0.00s)
+=== RUN   TestFrontProbeReadyWaitIsOptional
+--- PASS: TestFrontProbeReadyWaitIsOptional (0.00s)
+=== RUN   TestFrontProbeReadyWaitKeepsVerdictWording
+--- PASS: TestFrontProbeReadyWaitKeepsVerdictWording (0.00s)
+=== RUN   TestFrontProbeRawFlapsBlocksReady
+--- PASS: TestFrontProbeRawFlapsBlocksReady (0.00s)
+=== RUN   TestFrontSpikeVerdict
+--- PASS: TestFrontSpikeVerdict (0.00s)
+=== RUN   TestFrontWatchSpike
+--- PASS: TestFrontWatchSpike (0.00s)
+=== RUN   TestFrontJitterVerdict
+--- PASS: TestFrontJitterVerdict (0.00s)
+=== RUN   TestOpenVPNWatchAnyHandshakeComplete
+--- PASS: TestOpenVPNWatchAnyHandshakeComplete (0.00s)
+=== RUN   TestProbeEarlyExitUsesSettledFlaps
+--- PASS: TestProbeEarlyExitUsesSettledFlaps (0.00s)
+=== RUN   TestFrontFlapDetector
+--- PASS: TestFrontFlapDetector (0.00s)
+=== RUN   TestFrontWatchSummary
+--- PASS: TestFrontWatchSummary (0.00s)
+=== RUN   TestFrontHealLineDetector
+--- PASS: TestFrontHealLineDetector (0.00s)
+=== RUN   TestFrontFlapSelfHeals
+--- PASS: TestFrontFlapSelfHeals (0.00s)
+=== RUN   TestFrontFlapStillFloodsWithoutHeal
+--- PASS: TestFrontFlapStillFloodsWithoutHeal (0.00s)
+=== RUN   TestFrontFlapNeedsOwnHeal
+--- PASS: TestFrontFlapNeedsOwnHeal (0.00s)
+=== RUN   TestFrontSessionDeadUsesRawFlapsAfterSelfHeal
+--- PASS: TestFrontSessionDeadUsesRawFlapsAfterSelfHeal (0.00s)
+=== RUN   TestFrontWatchResetsPerEndpoint
+--- PASS: TestFrontWatchResetsPerEndpoint (0.00s)
+=== RUN   TestFrontWatchEndpointResetsSession
+--- PASS: TestFrontWatchEndpointResetsSession (0.00s)
+=== RUN   TestLiveDial
+    live_test.go:23: 设置 WARP_LIVE=1 才跑真实连接测试
+--- SKIP: TestLiveDial (0.00s)
+=== RUN   TestLiveThroughput
+    live_throughput_test.go:29: 设置 WARP_LIVE=1 才跑真实连接测试
+--- SKIP: TestLiveThroughput (0.00s)
+=== RUN   TestIsLocalSessionFailure
+--- PASS: TestIsLocalSessionFailure (0.00s)
+=== RUN   TestLocalSessionFailureVerdict
+--- PASS: TestLocalSessionFailureVerdict (0.00s)
+=== RUN   TestNodeFailureAllowedAndAccountBlocker
+--- PASS: TestNodeFailureAllowedAndAccountBlocker (0.00s)
+=== RUN   TestProbeKindClassifiesLocalFailures
+--- PASS: TestProbeKindClassifiesLocalFailures (0.00s)
+=== RUN   TestStopPhaseClosedLinesIgnored
+--- PASS: TestStopPhaseClosedLinesIgnored (0.00s)
+=== RUN   TestLiveLocalFailureConsumedOnce
+--- PASS: TestLiveLocalFailureConsumedOnce (0.00s)
+=== RUN   TestLocalRecoveryGraceSuppressesNodeMarks
+--- PASS: TestLocalRecoveryGraceSuppressesNodeMarks (0.00s)
+=== RUN   TestRecoveryGraceWiring
+--- PASS: TestRecoveryGraceWiring (0.00s)
+=== RUN   TestConnectedLocalFailureWiring
+--- PASS: TestConnectedLocalFailureWiring (0.00s)
+=== RUN   TestEgressFailureDisarmsEvidenceBeforeStop
+--- PASS: TestEgressFailureDisarmsEvidenceBeforeStop (0.00s)
+=== RUN   TestEngineLocalSessionFailureSnapshotAndReset
+--- PASS: TestEngineLocalSessionFailureSnapshotAndReset (0.01s)
+=== RUN   TestEngineAccountResetSignal
+--- PASS: TestEngineAccountResetSignal (0.01s)
+=== RUN   TestEngineIsolatedPermissionErrorIsAmbiguous
+--- PASS: TestEngineIsolatedPermissionErrorIsAmbiguous (0.01s)
+=== RUN   TestLongTaskStuckDoesNotBlockNext
+--- PASS: TestLongTaskStuckDoesNotBlockNext (0.08s)
+=== RUN   TestLongTaskMutualExclusionStillHolds
+--- PASS: TestLongTaskMutualExclusionStillHolds (0.00s)
+=== RUN   TestLongTaskCancelClearsBusy
+--- PASS: TestLongTaskCancelClearsBusy (0.02s)
+=== RUN   TestLongTaskConcurrentOnlyOneWins
+--- PASS: TestLongTaskConcurrentOnlyOneWins (0.00s)
+=== RUN   TestOpenvpnExitWarmupFailure
+--- PASS: TestOpenvpnExitWarmupFailure (0.00s)
+=== RUN   TestNoInProcessExitFallback
+--- PASS: TestNoInProcessExitFallback (0.00s)
+=== RUN   TestOpenvpnWarmupWorthMarking
+--- PASS: TestOpenvpnWarmupWorthMarking (0.00s)
+=== RUN   TestSoloCandidateGetsFullWarmupWindow
+--- PASS: TestSoloCandidateGetsFullWarmupWindow (0.00s)
+=== RUN   TestOpenVPNDedLineDetector
+--- PASS: TestOpenVPNDedLineDetector (0.00s)
+=== RUN   TestOpenVPNWatchMarksOnce
+--- PASS: TestOpenVPNWatchMarksOnce (0.00s)
+=== RUN   TestOpenvpnDeathIsNodeVerdict
+--- PASS: TestOpenvpnDeathIsNodeVerdict (0.00s)
+=== RUN   TestClassifyProbeError
+--- PASS: TestClassifyProbeError (0.00s)
+=== RUN   TestClassifyProbeErrorKeepsNoKill
+--- PASS: TestClassifyProbeErrorKeepsNoKill (0.00s)
+=== RUN   TestProbeSkipLiveIDs
+--- PASS: TestProbeSkipLiveIDs (0.00s)
+=== RUN   TestProtectDelta
+--- PASS: TestProtectDelta (0.00s)
+=== RUN   TestFormatProtectClassDelta
+--- PASS: TestFormatProtectClassDelta (0.00s)
+=== RUN   TestWithProtectFailureHint
+--- PASS: TestWithProtectFailureHint (0.00s)
+=== RUN   TestRelayRankSortAndMinGain
+--- PASS: TestRelayRankSortAndMinGain (0.00s)
+=== RUN   TestRelayRankIsWiredIntoWinnerPath
+--- PASS: TestRelayRankIsWiredIntoWinnerPath (0.00s)
+=== RUN   TestRelayRankBudgetCoversProbeStages
+--- PASS: TestRelayRankBudgetCoversProbeStages (0.00s)
+=== RUN   TestRelayRankDoesNotBlameRelayForOwnCancel
+--- PASS: TestRelayRankDoesNotBlameRelayForOwnCancel (0.00s)
+=== RUN   TestFrontSpeedFloorRejectsSawtoothEndpoints
+--- PASS: TestFrontSpeedFloorRejectsSawtoothEndpoints (0.00s)
+=== RUN   TestSelfcheckStillOnRejectsOldSessionGeneration
+--- PASS: TestSelfcheckStillOnRejectsOldSessionGeneration (0.00s)
+=== RUN   TestSelfcheckLiveness
+--- PASS: TestSelfcheckLiveness (0.00s)
+=== RUN   TestSelfcheckLivenessAddrIsLiteralIP
+--- PASS: TestSelfcheckLivenessAddrIsLiteralIP (0.00s)
+=== RUN   TestSelfcheckSkipLogicUnchanged
+--- PASS: TestSelfcheckSkipLogicUnchanged (0.00s)
+=== RUN   TestSelfcheckVerdict
+--- PASS: TestSelfcheckVerdict (0.00s)
+=== RUN   TestSelfcheckKBPerSec
+--- PASS: TestSelfcheckKBPerSec (0.00s)
+=== RUN   TestSelfcheckRetryWorth
+--- PASS: TestSelfcheckRetryWorth (0.00s)
+=== RUN   TestSelfcheckDelayIsLongEnough
+--- PASS: TestSelfcheckDelayIsLongEnough (0.00s)
+=== RUN   TestFrontDeadShouldRecover
+--- PASS: TestFrontDeadShouldRecover (0.00s)
+=== RUN   TestTunnelNeedsRemeasure
+--- PASS: TestTunnelNeedsRemeasure (0.00s)
+=== RUN   TestSelfcheckTunnelDeadButEgressAlive
+--- PASS: TestSelfcheckTunnelDeadButEgressAlive (0.00s)
+=== RUN   TestSelfcheckRetryWorthStall
+--- PASS: TestSelfcheckRetryWorthStall (0.00s)
+=== RUN   TestSelfcheckRetryWorthCancelled
+--- PASS: TestSelfcheckRetryWorthCancelled (0.00s)
+=== RUN   TestSelfcheckProbeWindowsAligned
+--- PASS: TestSelfcheckProbeWindowsAligned (0.00s)
+=== RUN   TestSelfcheckEgressAge
+--- PASS: TestSelfcheckEgressAge (0.00s)
+=== RUN   TestSelfcheckVerdictTargetSideFailure
+--- PASS: TestSelfcheckVerdictTargetSideFailure (0.00s)
+=== RUN   TestSelfcheckVerdictEgressProbeFailed
+--- PASS: TestSelfcheckVerdictEgressProbeFailed (0.00s)
+=== RUN   TestSelfcheckVerdictRouteMatched
+--- PASS: TestSelfcheckVerdictRouteMatched (0.00s)
+=== RUN   TestWarpBackendNoteTCPMatch
+--- PASS: TestWarpBackendNoteTCPMatch (0.00s)
+=== RUN   TestMeasureEgressViaLocalSocksWithoutSession
+--- PASS: TestMeasureEgressViaLocalSocksWithoutSession (0.00s)
+=== RUN   TestNodeCacheKeyMatchesBetweenWriteAndRead
+--- PASS: TestNodeCacheKeyMatchesBetweenWriteAndRead (0.00s)
+=== RUN   TestPrepareSubNodesUsesCacheWithoutFetching
+--- PASS: TestPrepareSubNodesUsesCacheWithoutFetching (0.00s)
+=== RUN   TestPrepareSubNodesFullListIgnoresCache
+--- PASS: TestPrepareSubNodesFullListIgnoresCache (2.04s)
+=== RUN   TestBackgroundFrontProbeIsGone
+--- PASS: TestBackgroundFrontProbeIsGone (0.00s)
+=== RUN   TestReselectTakesEgress
+--- PASS: TestReselectTakesEgress (0.00s)
+=== RUN   TestClearSubNodesDropsPrepared
+--- PASS: TestClearSubNodesDropsPrepared (0.00s)
+=== RUN   TestClearSubNodesOnEmptyIsHarmless
+--- PASS: TestClearSubNodesOnEmptyIsHarmless (0.00s)
+=== RUN   TestLongTasksResetTransientBeforeUnderlay
+--- PASS: TestLongTasksResetTransientBeforeUnderlay (0.00s)
+=== RUN   TestResetTransientDoesNotTouchTunFD
+--- PASS: TestResetTransientDoesNotTouchTunFD (0.00s)
+=== RUN   TestDupTunFDAvoidingSkipsBusyNumber
+--- PASS: TestDupTunFDAvoidingSkipsBusyNumber (0.00s)
+=== RUN   TestHighestBpsNodePicksFastestNotFirst
+--- PASS: TestHighestBpsNodePicksFastestNotFirst (0.00s)
+=== RUN   TestHighestBpsNodeIgnoresUnknownNames
+--- PASS: TestHighestBpsNodeIgnoresUnknownNames (0.00s)
+=== RUN   TestHighestBpsNodeNoData
+--- PASS: TestHighestBpsNodeNoData (0.00s)
+=== RUN   TestReselectFrontNoChangeWhenBestAlreadyFirst
+--- PASS: TestReselectFrontNoChangeWhenBestAlreadyFirst (0.00s)
+=== RUN   TestPickByBandwidthNoPorts
+--- PASS: TestPickByBandwidthNoPorts (0.00s)
+=== RUN   TestTestOpenVPNNodesEmpty
+--- PASS: TestTestOpenVPNNodesEmpty (0.00s)
+=== RUN   TestProbeSummary
+--- PASS: TestProbeSummary (0.00s)
+=== RUN   TestNodeDNSServersOverseasOnly
+--- PASS: TestNodeDNSServersOverseasOnly (0.00s)
+=== RUN   TestSubDelaysPersist
+--- PASS: TestSubDelaysPersist (0.00s)
+=== RUN   TestPreferResponsiveKeepsAllNodes
+--- PASS: TestPreferResponsiveKeepsAllNodes (0.00s)
+=== RUN   TestContainsNameFindsSelectedNode
+--- PASS: TestContainsNameFindsSelectedNode (0.00s)
+=== RUN   TestPreferResponsiveDeprioritizesFailed
+--- PASS: TestPreferResponsiveDeprioritizesFailed (0.00s)
+=== RUN   TestClearSubNodeFailed
+--- PASS: TestClearSubNodeFailed (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine	2.269s
+=== RUN   TestMihomoAcceptsNarrowHijack
+time="2026-12-23T06:31:54.040820652Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.040987241Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.041029820Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.041168688Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestMihomoAcceptsNarrowHijack (0.01s)
+PASS
+=== RUN   TestInternalResolverIgnoresFakeIP
+time="2026-12-23T06:31:54.062074544Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.062287577Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.062297932Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.062355668Z" level=info msg="Initial configuration complete, total time: 0ms"
+    fakeip_test.go:188: 客户端拿到假地址 198.19.0.4；FindHostByIP="xehn-fakeip-probe.example"(found=true)；MappingEnabled=true
+    fakeip_test.go:206: 内部解析器拿到真实地址 203.0.113.77 —— 假地址不是它产生的，只能来自内核自己的 dns-hijack 接住了上游查询（见 config.go）
+--- PASS: TestInternalResolverIgnoresFakeIP (0.01s)
+PASS
+=== RUN   TestWARPBaseRendersKernelOutbound
+time="2026-12-23T06:31:54.083979703Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.084276022Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.084306594Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.084478417Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-23T06:31:54.093539361Z" level=info msg="Sniffer is closed"
+time="2026-12-23T06:31:54.093563088Z" level=info msg="Use tcp concurrent"
+time="2026-12-23T06:31:54.093676369Z" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:33473"
+time="2026-12-23T06:31:54.093713097Z" level=warning msg="[TUN] get tun name failed for fd 1, fallback to use tun interface name xehn-sub"
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+Failed to write to log, write /dev/stdout: bad file descriptor
+=== RUN   TestAWGOptionOnlyEngineVerifiedKeys
+--- PASS: TestAWGOptionOnlyEngineVerifiedKeys (0.00s)
+=== RUN   TestBuildConfigEgressChainsBehindNodeGroup
+--- PASS: TestBuildConfigEgressChainsBehindNodeGroup (0.00s)
+=== RUN   TestBuildConfigEgressDirectSkipsDialerProxy
+--- PASS: TestBuildConfigEgressDirectSkipsDialerProxy (0.00s)
+=== RUN   TestBuildConfigWithoutEgressKeepsLegacyShape
+--- PASS: TestBuildConfigWithoutEgressKeepsLegacyShape (0.00s)
+=== RUN   TestBuildConfigEgressIgnoresEngineInternalKeys
+--- PASS: TestBuildConfigEgressIgnoresEngineInternalKeys (0.00s)
+=== RUN   TestBuildConfigPsiphonSocksEgress
+time="2026-12-23T06:31:54.099125311Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.099434607Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.099449069Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.099553353Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestBuildConfigPsiphonSocksEgress (0.00s)
+=== RUN   TestBuildConfigOpenVPNKeepsUDPAllowed
+--- PASS: TestBuildConfigOpenVPNKeepsUDPAllowed (0.00s)
+=== RUN   TestBuildConfigPureSubUDPDisabledEmitsReject
+--- PASS: TestBuildConfigPureSubUDPDisabledEmitsReject (0.00s)
+=== RUN   TestBuildConfigSubOpenVPNWithBBRStack
+time="2026-12-23T06:31:54.101366332Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.101696440Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.101748631Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.102073117Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestBuildConfigSubOpenVPNWithBBRStack (0.00s)
+=== RUN   TestBuildConfigParses
+time="2026-12-23T06:31:54.104175385Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.104431791Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.104447646Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.104511733Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestBuildConfigParses (0.00s)
+=== RUN   TestBuildConfigRejectsEmpty
+--- PASS: TestBuildConfigRejectsEmpty (0.00s)
+=== RUN   TestBuildConfigSplitRules
+time="2026-12-23T06:31:54.104938395Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.105050235Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.105060365Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.105108072Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-23T06:31:54.105389682Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.105480020Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.105502907Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.105552766Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestBuildConfigSplitRules (0.00s)
+=== RUN   TestMeasureNodeDelaysStream
+--- PASS: TestMeasureNodeDelaysStream (0.30s)
+=== RUN   TestMeasureNodeDelaysStreamNoController
+--- PASS: TestMeasureNodeDelaysStreamNoController (0.00s)
+=== RUN   TestMeasureNodeDelaysStreamReportsReason
+--- PASS: TestMeasureNodeDelaysStreamReportsReason (0.00s)
+=== RUN   TestDelayProbeURLNotCorrupted
+--- PASS: TestDelayProbeURLNotCorrupted (0.00s)
+=== RUN   TestBuildConfigDNSRouting
+time="2026-12-23T06:31:54.408911289Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.409078903Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.409093049Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.409152842Z" level=info msg="Initial configuration complete, total time: 0ms"
+time="2026-12-23T06:31:54.409334326Z" level=info msg="Start initial configuration in progress"
+time="2026-12-23T06:31:54.409417897Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-23T06:31:54.409428971Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-23T06:31:54.409442196Z" level=info msg="Initial configuration complete, total time: 0ms"
+--- PASS: TestBuildConfigDNSRouting (0.00s)
+=== RUN   TestPickV4First
+--- PASS: TestPickV4First (0.00s)
+=== RUN   TestDNSHijackCoversTunSelfAddress
+--- PASS: TestDNSHijackCoversTunSelfAddress (0.00s)
+=== RUN   TestResolverDNSMustNotCollideWithHijack
+--- PASS: TestResolverDNSMustNotCollideWithHijack (0.00s)
+=== RUN   TestDNSHijackOnlyAppServers
+--- PASS: TestDNSHijackOnlyAppServers (0.00s)
+=== RUN   TestMihomoAcceptsNarrowHijack
+    kernel_isolation_test.go:34: 内核启动用例在独立进程中运行（mihomo 全局日志级别竞态）
+--- SKIP: TestMihomoAcceptsNarrowHijack (0.00s)
+=== RUN   TestInternalResolverIgnoresFakeIP
+    kernel_isolation_test.go:34: 内核启动用例在独立进程中运行（mihomo 全局日志级别竞态）
+--- SKIP: TestInternalResolverIgnoresFakeIP (0.00s)
+=== RUN   TestLiveFrontFlap
+    front_flap_live_test.go:239: 设置 XEHN_LIVE_FRONT=1 才跑（会注册 WARP 设备并占用约 5 分钟）
+--- SKIP: TestLiveFrontFlap (0.00s)
+=== RUN   TestLiveSubscriptionDelay
+    live_delay_test.go:19: set XEHN_LIVE=1 to run against the live subscription
+--- SKIP: TestLiveSubscriptionDelay (0.00s)
+=== RUN   TestLiveDoHThroughNode
+    live_dns_test.go:23: set XEHN_LIVE=1
+--- SKIP: TestLiveDoHThroughNode (0.00s)
+=== RUN   TestLivePickByBandwidth
+    live_pickbw_test.go:17: set XEHN_LIVE=1 to run
+--- SKIP: TestLivePickByBandwidth (0.00s)
+=== RUN   TestLiveSpeedSourceDiag
+    live_speeddiag_test.go:19: set XEHN_LIVE=1 to run
+--- SKIP: TestLiveSpeedSourceDiag (0.00s)
+=== RUN   TestLiveSpeedMeasurementModes
+    live_speedmode_test.go:19: set XEHN_LIVE=1 to run
+--- SKIP: TestLiveSpeedMeasurementModes (0.00s)
+=== RUN   TestLiveSpeedTargets
+    live_speedtargets_test.go:20: set XEHN_LIVE=1 to run
+--- SKIP: TestLiveSpeedTargets (0.00s)
+=== RUN   TestLiveRealTraffic
+    live_traffic_test.go:21: set XEHN_LIVE=1 to run
+--- SKIP: TestLiveRealTraffic (0.00s)
+=== RUN   TestConfigFingerprintDistinguishesReloads
+--- PASS: TestConfigFingerprintDistinguishesReloads (0.00s)
+=== RUN   TestSkipIdenticalReload
+--- PASS: TestSkipIdenticalReload (0.00s)
+=== RUN   TestProtectWindowBounds
+--- PASS: TestProtectWindowBounds (0.00s)
+=== RUN   TestProtectBlocksReloadIgnoresRunning
+--- PASS: TestProtectBlocksReloadIgnoresRunning (0.00s)
+=== RUN   TestStopUnbindsLogf
+--- PASS: TestStopUnbindsLogf (0.00s)
+=== RUN   TestEmitKernelDiagNoDuplicatePrefix
+--- PASS: TestEmitKernelDiagNoDuplicatePrefix (0.00s)
+=== RUN   TestNodeCacheRoundTrip
+--- PASS: TestNodeCacheRoundTrip (0.01s)
+=== RUN   TestResolveHostsConcurrentNoStarvation
+--- PASS: TestResolveHostsConcurrentNoStarvation (0.80s)
+=== RUN   TestResolveHostsConcurrentPerHostTimeout
+--- PASS: TestResolveHostsConcurrentPerHostTimeout (0.15s)
+=== RUN   TestResolveNodeServersKeepsUnresolved
+--- PASS: TestResolveNodeServersKeepsUnresolved (0.00s)
+=== RUN   TestDownloadBpsMultiOneFastStreamIsNotZero
+    speed_measure_test.go:50: 128KB 瞬时返回 → 853 KB/s
+--- PASS: TestDownloadBpsMultiOneFastStreamIsNotZero (0.00s)
+=== RUN   TestDownloadBpsMultiOneScalesWithStreams
+    speed_measure_test.go:66: 单流 633 KB/s，4 流 2523 KB/s（4.0x）
+--- PASS: TestDownloadBpsMultiOneScalesWithStreams (7.07s)
+=== RUN   TestDownloadBpsOneWarmupHelpsSlowStart
+    speed_measure_test.go:105: 预热后 7198 KB/s
+--- PASS: TestDownloadBpsOneWarmupHelpsSlowStart (1.87s)
+=== RUN   TestSpeedURLsPreferWorkingSource
+--- PASS: TestSpeedURLsPreferWorkingSource (0.00s)
+=== RUN   TestRankNodesUsesMultiStreamMeasurement
+    speed_measure_test.go:173: 单流=633 KB/s，RankNodes 多流=2521 KB/s (4.0x)
+--- PASS: TestRankNodesUsesMultiStreamMeasurement (7.09s)
+=== RUN   TestRankCacheRoundTrip
+--- PASS: TestRankCacheRoundTrip (0.00s)
+=== RUN   TestSortByRankIgnoresBadOrder
+--- PASS: TestSortByRankIgnoresBadOrder (0.00s)
+=== RUN   TestCloseAllConnectionsRequestsDelete
+--- PASS: TestCloseAllConnectionsRequestsDelete (0.00s)
+=== RUN   TestCloseAllConnectionsNoPort
+--- PASS: TestCloseAllConnectionsNoPort (0.00s)
+=== RUN   TestStopClosesOldProxiesAndIsIdempotent
+time="2026-12-23T06:32:11.401142351Z" level=warning msg="Mihomo shutting down"
+time="2026-12-23T06:32:11.401186064Z" level=info msg="[内核] 已显式关闭旧出站 2 个"
+--- PASS: TestStopClosesOldProxiesAndIsIdempotent (0.00s)
+=== RUN   TestStopHoldsLockWhileClosingProxies
+time="2026-12-23T06:32:11.401296166Z" level=warning msg="Mihomo shutting down"
+time="2026-12-23T06:32:11.501633878Z" level=info msg="[内核] 已显式关闭旧出站 1 个"
+--- PASS: TestStopHoldsLockWhileClosingProxies (0.10s)
+=== RUN   TestCloseProxiesBoundedTimesOut
+--- PASS: TestCloseProxiesBoundedTimesOut (0.05s)
+=== RUN   TestParseSubscriptionFormats
+--- PASS: TestParseSubscriptionFormats (0.00s)
+=== RUN   TestTraceURLByIPIsLiteralIPAndHTTPS
+--- PASS: TestTraceURLByIPIsLiteralIPAndHTTPS (0.00s)
+=== RUN   TestParseTrace
+--- PASS: TestParseTrace (0.00s)
+=== RUN   TestParseTraceWarpOn
+--- PASS: TestParseTraceWarpOn (0.00s)
+=== RUN   TestParseTraceGarbage
+--- PASS: TestParseTraceGarbage (0.00s)
+=== RUN   TestVLESSWSFoldedByConverter
+--- PASS: TestVLESSWSFoldedByConverter (0.00s)
+=== RUN   TestNormalizeTransportFoldsFlatKeys
+--- PASS: TestNormalizeTransportFoldsFlatKeys (0.00s)
+=== RUN   TestNormalizeTransportKeepsExplicitOptions
+--- PASS: TestNormalizeTransportKeepsExplicitOptions (0.00s)
+=== RUN   TestNormalizeTransportGrpcAndH2
+--- PASS: TestNormalizeTransportGrpcAndH2 (0.00s)
+=== RUN   TestNormalizeTransportLeavesTCPAlone
+--- PASS: TestNormalizeTransportLeavesTCPAlone (0.00s)
+=== RUN   TestWARPBaseRendersKernelOutbound
+    kernel_isolation_test.go:34: 内核启动用例在独立进程中运行（mihomo 全局日志级别竞态）
+--- SKIP: TestWARPBaseRendersKernelOutbound (0.00s)
+=== RUN   TestWARPBaseAbsentFallsBackToBridge
+--- PASS: TestWARPBaseAbsentFallsBackToBridge (0.00s)
+=== RUN   TestWarpBaseKeepaliveBelowHandshakeRetry
+--- PASS: TestWarpBaseKeepaliveBelowHandshakeRetry (0.00s)
+=== RUN   TestPatchTLSHostKeepsSingleHostHeader
+=== RUN   TestPatchTLSHostKeepsSingleHostHeader/订阅用小写_host，不得再补一个大写_Host
+=== RUN   TestPatchTLSHostKeepsSingleHostHeader/订阅什么_host_都没配，补的必须是_servername_而不是伪装域名
+=== RUN   TestPatchTLSHostKeepsSingleHostHeader/订阅连_servername_都没配，才退回原域名
+=== RUN   TestPatchTLSHostKeepsSingleHostHeader/连_ws-opts_都没有时不能凭空造一个
+--- PASS: TestPatchTLSHostKeepsSingleHostHeader (0.00s)
+    --- PASS: TestPatchTLSHostKeepsSingleHostHeader/订阅用小写_host，不得再补一个大写_Host (0.00s)
+    --- PASS: TestPatchTLSHostKeepsSingleHostHeader/订阅什么_host_都没配，补的必须是_servername_而不是伪装域名 (0.00s)
+    --- PASS: TestPatchTLSHostKeepsSingleHostHeader/订阅连_servername_都没配，才退回原域名 (0.00s)
+    --- PASS: TestPatchTLSHostKeepsSingleHostHeader/连_ws-opts_都没有时不能凭空造一个 (0.00s)
+=== RUN   TestPatchTLSHostSurvivesMihomoHeaderAdd
+--- PASS: TestPatchTLSHostSurvivesMihomoHeaderAdd (0.00s)
+=== RUN   TestWSHeaderValueCaseInsensitive
+--- PASS: TestWSHeaderValueCaseInsensitive (0.00s)
+=== RUN   TestSetWSHeaderReusesExistingKey
+--- PASS: TestSetWSHeaderReusesExistingKey (0.00s)
+=== RUN   TestNormalizeTransportNoDuplicateHost
+--- PASS: TestNormalizeTransportNoDuplicateHost (0.00s)
+=== RUN   TestDuplicateHostHeaderIsNondeterministic
+    ws_host_test.go:209: 双键采样：正确 616 次 / 错误 4384 次（错误占比 87.7%）
+--- PASS: TestDuplicateHostHeaderIsNondeterministic (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/subout	17.534s
+?   	github.com/xhwarp/android-engine/third_party/mihomo/common/contextutils	[no test files]
+?   	github.com/xhwarp/android-engine/third_party/mihomo/common/pool	[no test files]
+?   	github.com/xhwarp/android-engine/third_party/mihomo/openvpn	[no test files]
+=== RUN   TestAccountFromCacheKeepsExpiredAccount
+--- PASS: TestAccountFromCacheKeepsExpiredAccount (0.00s)
+=== RUN   TestAccountFromCacheFreshAccount
+--- PASS: TestAccountFromCacheFreshAccount (0.00s)
+=== RUN   TestAccountFromCacheMissingFile
+--- PASS: TestAccountFromCacheMissingFile (0.00s)
+=== RUN   TestLoadOrRegisterAccountUsesSuppliedJSON
+--- PASS: TestLoadOrRegisterAccountUsesSuppliedJSON (0.00s)
+=== RUN   TestDeviceBindBatchRoundTripAndClose
+--- PASS: TestDeviceBindBatchRoundTripAndClose (0.03s)
+=== RUN   TestClassDowngradeBlocked
+--- PASS: TestClassDowngradeBlocked (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonWithoutPsiphonIsEmpty
+--- PASS: TestSessionDataPlaneFailReasonWithoutPsiphonIsEmpty (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonFromNotice
+--- PASS: TestSessionDataPlaneFailReasonFromNotice (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonClearedByReset
+--- PASS: TestSessionDataPlaneFailReasonClearedByReset (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonSurvivesAfterReady
+--- PASS: TestSessionDataPlaneFailReasonSurvivesAfterReady (0.00s)
+=== RUN   TestWaitDataPlaneZeroTimeoutIsFast
+--- PASS: TestWaitDataPlaneZeroTimeoutIsFast (0.00s)
+=== RUN   TestMeasureTunnelBpsReportsReason
+--- PASS: TestMeasureTunnelBpsReportsReason (0.05s)
+=== RUN   TestMeasureTunnelBpsViaReasonIsTargetScoped
+--- PASS: TestMeasureTunnelBpsViaReasonIsTargetScoped (2.00s)
+=== RUN   TestTunnelProbeTargetsFallBack
+--- PASS: TestTunnelProbeTargetsFallBack (0.00s)
+=== RUN   TestDNSProbeQueryEncoding
+--- PASS: TestDNSProbeQueryEncoding (0.00s)
+=== RUN   TestDNSProbeResponseParsing
+--- PASS: TestDNSProbeResponseParsing (0.00s)
+=== RUN   TestDNSProbeDetectsFakeIP
+--- PASS: TestDNSProbeDetectsFakeIP (0.00s)
+=== RUN   TestDNSProbeAgainstLocalServer
+--- PASS: TestDNSProbeAgainstLocalServer (0.00s)
+=== RUN   TestDNSDiagnosisVerdict
+--- PASS: TestDNSDiagnosisVerdict (0.00s)
+=== RUN   TestFormatDNSDiagnosisKeepsHostStack
+--- PASS: TestFormatDNSDiagnosisKeepsHostStack (0.00s)
+=== RUN   TestEndpointHandshakeBudget
+--- PASS: TestEndpointHandshakeBudget (0.00s)
+=== RUN   TestSeedProbeSpeedIPRejectsInvalidAndPrivate
+--- PASS: TestSeedProbeSpeedIPRejectsInvalidAndPrivate (0.00s)
+=== RUN   TestLookupProbeSpeedIPRespectsActiveTunFD
+--- PASS: TestLookupProbeSpeedIPRespectsActiveTunFD (0.00s)
+=== RUN   TestBuildWARPBaseParamsProtocols
+--- PASS: TestBuildWARPBaseParamsProtocols (0.00s)
+=== RUN   TestProtectControlProtectsOutboundAndSkipsLoopback
+--- PASS: TestProtectControlProtectsOutboundAndSkipsLoopback (0.00s)
+=== RUN   TestSeedProbeSpeedIPRejectsFakeIPPool
+--- PASS: TestSeedProbeSpeedIPRejectsFakeIPPool (0.00s)
+=== RUN   TestCachedProbeSpeedIPSelfHeals
+--- PASS: TestCachedProbeSpeedIPSelfHeals (0.00s)
+=== RUN   TestUnusableProbeIPv4
+--- PASS: TestUnusableProbeIPv4 (0.00s)
+=== RUN   TestBuildWARPBaseParamsPrefersFrontAccount
+--- PASS: TestBuildWARPBaseParamsPrefersFrontAccount (0.00s)
+=== RUN   TestClampTCPMSS
+--- PASS: TestClampTCPMSS (0.00s)
+=== RUN   TestTunnelMTUFor
+--- PASS: TestTunnelMTUFor (0.00s)
+=== RUN   TestNestedMTUFitsOuter
+    nest_mtu_test.go:67: 外层 1280：内层 1200，封装后 1260（余量 20）
+    nest_mtu_test.go:67: 外层 1400：内层 1320，封装后 1388（余量 12）
+    nest_mtu_test.go:67: 外层 1500：内层 1420，封装后 1484（余量 16）
+--- PASS: TestNestedMTUFitsOuter (0.00s)
+=== RUN   TestKotlinNestedOverheadMatchesEngine
+--- PASS: TestKotlinNestedOverheadMatchesEngine (0.00s)
+=== RUN   TestOpenVPNCountersReportUpDown
+--- PASS: TestOpenVPNCountersReportUpDown (0.00s)
+=== RUN   TestOpenVPNCountersDownloadOnly
+--- PASS: TestOpenVPNCountersDownloadOnly (0.00s)
+=== RUN   TestOpenVPNCountersUploadOnly
+--- PASS: TestOpenVPNCountersUploadOnly (0.00s)
+=== RUN   TestOpenVPNStatLineUsesUpDown
+--- PASS: TestOpenVPNStatLineUsesUpDown (0.00s)
+=== RUN   TestOpenVPNCountersReturnSwapped
+--- PASS: TestOpenVPNCountersReturnSwapped (0.00s)
+=== RUN   TestOpenVPNDiagLineHasAllThreeFacts
+--- PASS: TestOpenVPNDiagLineHasAllThreeFacts (0.00s)
+=== RUN   TestOpenVPNDiagLineSurvivesZeroValue
+--- PASS: TestOpenVPNDiagLineSurvivesZeroValue (0.00s)
+=== RUN   TestOpenVPNFailPathsCarryDiag
+--- PASS: TestOpenVPNFailPathsCarryDiag (0.00s)
+=== RUN   TestPacketMuxReadErrorIsLabelled
+--- PASS: TestPacketMuxReadErrorIsLabelled (0.00s)
+=== RUN   TestVerifyOpenVPNInBandNilClient
+--- PASS: TestVerifyOpenVPNInBandNilClient (0.00s)
+=== RUN   TestOpenVPNTunFromPushRejectsMissingV4
+--- PASS: TestOpenVPNTunFromPushRejectsMissingV4 (0.00s)
+=== RUN   TestPumpAddressRewriteRoundTrip
+--- PASS: TestPumpAddressRewriteRoundTrip (0.00s)
+=== RUN   TestPumpAddressRewriteIgnoresOtherPackets
+--- PASS: TestPumpAddressRewriteIgnoresOtherPackets (0.00s)
+=== RUN   TestOpenVPNKeepaliveConstant
+--- PASS: TestOpenVPNKeepaliveConstant (0.00s)
+=== RUN   TestSilentDeathPropagatesToRecoverySignal
+--- PASS: TestSilentDeathPropagatesToRecoverySignal (0.00s)
+=== RUN   TestHealthyTunnelNeverReportsFailure
+--- PASS: TestHealthyTunnelNeverReportsFailure (0.00s)
+=== RUN   TestFailureReasonConcurrentReadWrite
+--- PASS: TestFailureReasonConcurrentReadWrite (0.00s)
+=== RUN   TestSilentLimitCoversMobileHandover
+--- PASS: TestSilentLimitCoversMobileHandover (0.00s)
+=== RUN   TestOpenVPNSilentLimitIsSixKeepalives
+--- PASS: TestOpenVPNSilentLimitIsSixKeepalives (0.00s)
+=== RUN   TestOpenVPNExitFailureReasonKeepsFirstCause
+--- PASS: TestOpenVPNExitFailureReasonKeepsFirstCause (0.00s)
+=== RUN   TestOpenVPNExitFailureReasonNilSafe
+--- PASS: TestOpenVPNExitFailureReasonNilSafe (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonCoversOpenVPN
+--- PASS: TestSessionDataPlaneFailReasonCoversOpenVPN (0.00s)
+=== RUN   TestSessionDataPlaneFailReasonAfterClose
+--- PASS: TestSessionDataPlaneFailReasonAfterClose (0.00s)
+=== RUN   TestOpenVPNSilentJudgeDirection
+--- PASS: TestOpenVPNSilentJudgeDirection (0.00s)
+=== RUN   TestOpenVPNPumpCountMatchesGoroutines
+--- PASS: TestOpenVPNPumpCountMatchesGoroutines (0.00s)
+=== RUN   TestOpenVPNSilentWatchdogStopsOnCancel
+--- PASS: TestOpenVPNSilentWatchdogStopsOnCancel (0.00s)
+=== RUN   TestParseOpenVPNConfig
+--- PASS: TestParseOpenVPNConfig (0.00s)
+=== RUN   TestParseOpenVPNConfigRejectsMissingRemote
+--- PASS: TestParseOpenVPNConfigRejectsMissingRemote (0.00s)
+=== RUN   TestOpenVPNTunFromPush
+--- PASS: TestOpenVPNTunFromPush (0.00s)
+=== RUN   TestFetchMetaErrRejectsHTTPNon200
+--- PASS: TestFetchMetaErrRejectsHTTPNon200 (0.00s)
+=== RUN   TestParseExitIPCountryFormats
+--- PASS: TestParseExitIPCountryFormats (0.00s)
+=== RUN   TestBuildPsiphonConfigLoadsCleanly
+    openvpn_test.go:162: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestBuildPsiphonConfigLoadsCleanly (0.00s)
+=== RUN   TestUpstreamProxyDisablesTactics
+    openvpn_test.go:192: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestUpstreamProxyDisablesTactics (0.00s)
+=== RUN   TestBuildPsiphonConfigWithModeSynthetic
+--- PASS: TestBuildPsiphonConfigWithModeSynthetic (0.00s)
+=== RUN   TestUpstreamProxyDisablesTacticsSynthetic
+--- PASS: TestUpstreamProxyDisablesTacticsSynthetic (0.00s)
+=== RUN   TestNormalizeOpenVPNProtoAndParseClientVariants
+--- PASS: TestNormalizeOpenVPNProtoAndParseClientVariants (0.00s)
+=== RUN   TestProbeResultForSpeedDoesNotFailZeroBpsAfterHandshake
+--- PASS: TestProbeResultForSpeedDoesNotFailZeroBpsAfterHandshake (0.00s)
+=== RUN   TestDialUDPViaSOCKS5RoundTripAndRejectsUnsupported
+--- PASS: TestDialUDPViaSOCKS5RoundTripAndRejectsUnsupported (0.00s)
+=== RUN   TestSpeedProbeFallbackOnHTTP429
+--- PASS: TestSpeedProbeFallbackOnHTTP429 (1.11s)
+=== RUN   TestSpeedFallbackNotGatedByMultiURL
+--- PASS: TestSpeedFallbackNotGatedByMultiURL (0.00s)
+=== RUN   TestParseProcNetDevTakesOnlyTun
+--- PASS: TestParseProcNetDevTakesOnlyTun (0.00s)
+=== RUN   TestParseProcNetDevNoTun
+--- PASS: TestParseProcNetDevNoTun (0.00s)
+=== RUN   TestParseProcNetDevMultipleTun
+--- PASS: TestParseProcNetDevMultipleTun (0.00s)
+=== RUN   TestParseProcNetDevMalformed
+--- PASS: TestParseProcNetDevMalformed (0.00s)
+=== RUN   TestAnyTunIfaceCountersFallsBackToProc
+--- PASS: TestAnyTunIfaceCountersFallsBackToProc (0.00s)
+=== RUN   TestClassifyProtectAddress
+--- PASS: TestClassifyProtectAddress (0.00s)
+=== RUN   TestProtectStatsSnapshotAndReset
+--- PASS: TestProtectStatsSnapshotAndReset (0.00s)
+=== RUN   TestWaitDataPlaneSkipsWithoutPacketTunnel
+--- PASS: TestWaitDataPlaneSkipsWithoutPacketTunnel (0.00s)
+=== RUN   TestWaitDataPlaneSucceedsOnEstablishedChannel
+--- PASS: TestWaitDataPlaneSucceedsOnEstablishedChannel (0.10s)
+=== RUN   TestWaitDataPlaneFailsFastOnDialFailure
+--- PASS: TestWaitDataPlaneFailsFastOnDialFailure (0.05s)
+=== RUN   TestWaitDataPlaneNoNoticeIsNotFailure
+--- PASS: TestWaitDataPlaneNoNoticeIsNotFailure (0.30s)
+=== RUN   TestWaitDataPlaneZeroTimeoutChecksOnlyCurrentState
+--- PASS: TestWaitDataPlaneZeroTimeoutChecksOnlyCurrentState (0.00s)
+=== RUN   TestWaitDataPlaneRespectsContextCancel
+--- PASS: TestWaitDataPlaneRespectsContextCancel (0.05s)
+=== RUN   TestResetDataPlaneClearsAllCriteria
+--- PASS: TestResetDataPlaneClearsAllCriteria (0.00s)
+=== RUN   TestReadyRequiresBothSocksAndTunnel
+--- PASS: TestReadyRequiresBothSocksAndTunnel (0.00s)
+=== RUN   TestProbeExitViaSocksRoundTrip
+--- PASS: TestProbeExitViaSocksRoundTrip (0.00s)
+=== RUN   TestProbeExitViaSocksErrorsAndFallback
+--- PASS: TestProbeExitViaSocksErrorsAndFallback (0.00s)
+=== RUN   TestSessionPsiphonSocksAccessor
+--- PASS: TestSessionPsiphonSocksAccessor (0.00s)
+=== RUN   TestConnectPathExcludesMeekProtocols
+    psiphon_proto_test.go:38: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestConnectPathExcludesMeekProtocols (0.00s)
+=== RUN   TestRegionsPathKeepsMeekProtocols
+    psiphon_proto_test.go:100: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestRegionsPathKeepsMeekProtocols (0.00s)
+=== RUN   TestSubscriptionPathAlsoExcludesMeek
+    psiphon_proto_test.go:136: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestSubscriptionPathAlsoExcludesMeek (0.00s)
+=== RUN   TestSubscriptionPsiphonSocksOnlyPoolConfig
+    psiphon_proto_test.go:167: no client.config fixture: open ../../app/src/main/assets/psiphon/client.config: no such file or directory
+--- SKIP: TestSubscriptionPsiphonSocksOnlyPoolConfig (0.00s)
+=== RUN   TestRuleSetDecideCustom
+--- PASS: TestRuleSetDecideCustom (0.00s)
+=== RUN   TestRuleSetPolicyDefaults
+--- PASS: TestRuleSetPolicyDefaults (0.00s)
+=== RUN   TestRuleSetSkipsBadLines
+--- PASS: TestRuleSetSkipsBadLines (0.00s)
+=== RUN   TestNilRuleSetIsAllProxy
+--- PASS: TestNilRuleSetIsAllProxy (0.00s)
+=== RUN   TestRuleSetBypassCNCIDRs
+--- PASS: TestRuleSetBypassCNCIDRs (0.00s)
+=== RUN   TestResetLocalSessionStateClearsGlobals
+--- PASS: TestResetLocalSessionStateClearsGlobals (0.00s)
+=== RUN   TestOVPNLocalAddrResetBoundary
+--- PASS: TestOVPNLocalAddrResetBoundary (0.00s)
+=== RUN   TestSocksAddrUsable
+--- PASS: TestSocksAddrUsable (0.00s)
+=== RUN   TestMeasureViaLocalSocksRejectsBadAddr
+--- PASS: TestMeasureViaLocalSocksRejectsBadAddr (0.00s)
+=== RUN   TestSocksUDPAssociateRoundTrip
+--- PASS: TestSocksUDPAssociateRoundTrip (0.00s)
+=== RUN   TestParseSocksUDPDatagramRejectsFragments
+--- PASS: TestParseSocksUDPDatagramRejectsFragments (0.00s)
+=== RUN   TestNoSingleStreamBandwidthProbeInProduction
+--- PASS: TestNoSingleStreamBandwidthProbeInProduction (0.00s)
+=== RUN   TestSingleStreamHelperStaysDeleted
+--- PASS: TestSingleStreamHelperStaysDeleted (0.00s)
+=== RUN   TestSpeedFloorRelaxed
+--- PASS: TestSpeedFloorRelaxed (0.00s)
+=== RUN   TestSpeedFloorRelaxIsWiredIntoSelection
+--- PASS: TestSpeedFloorRelaxIsWiredIntoSelection (0.00s)
+=== RUN   TestHostStackInTunRejectsUnknownLocal
+--- PASS: TestHostStackInTunRejectsUnknownLocal (0.00s)
+=== RUN   TestHostStackInTunRejectsForeignLocal
+--- PASS: TestHostStackInTunRejectsForeignLocal (0.00s)
+=== RUN   TestHostStackProbeInTunnelDoesNotPanic
+--- PASS: TestHostStackProbeInTunnelDoesNotPanic (0.00s)
+=== RUN   TestHostRouteSourceStringNotEmpty
+--- PASS: TestHostRouteSourceStringNotEmpty (0.00s)
+=== RUN   TestTunIfaceCountersRejectsBadNames
+--- PASS: TestTunIfaceCountersRejectsBadNames (0.00s)
+=== RUN   TestTunIfaceCountersUnknownIface
+--- PASS: TestTunIfaceCountersUnknownIface (0.00s)
+=== RUN   TestTunIfaceNamesOnlyTun
+--- PASS: TestTunIfaceNamesOnlyTun (0.00s)
+=== RUN   TestAnyTunIfaceCountersNeverPanics
+--- PASS: TestAnyTunIfaceCountersNeverPanics (0.00s)
+=== RUN   TestPsiphonTunIfaceCachesAfterDataPlane
+--- PASS: TestPsiphonTunIfaceCachesAfterDataPlane (0.00s)
+=== RUN   TestTunIfaceCountersParsesTrailingNewline
+--- PASS: TestTunIfaceCountersParsesTrailingNewline (0.00s)
+=== RUN   TestMasquePinFailure
+--- PASS: TestMasquePinFailure (0.00s)
+=== RUN   TestNoNetworkFailure
+--- PASS: TestNoNetworkFailure (0.00s)
+=== RUN   TestMasquePinBlocked
+--- PASS: TestMasquePinBlocked (0.00s)
+=== RUN   TestSkipProtoNowOnlyBlocksMasque
+--- PASS: TestSkipProtoNowOnlyBlocksMasque (0.00s)
+=== RUN   TestOrderProtosMasqueHintDoesNotWinFirstSlot
+--- PASS: TestOrderProtosMasqueHintDoesNotWinFirstSlot (0.00s)
+=== RUN   TestOrderProtosFastHintWinsFirstSlot
+--- PASS: TestOrderProtosFastHintWinsFirstSlot (0.00s)
+=== RUN   TestOrderProtosMasqueFirstWhenFastProtoRecentlyFailed
+--- PASS: TestOrderProtosMasqueFirstWhenFastProtoRecentlyFailed (0.00s)
+=== RUN   TestOrderProtosNoDuplicates
+--- PASS: TestOrderProtosNoDuplicates (0.00s)
+=== RUN   TestStrictProtoOnlyUserChoice
+--- PASS: TestStrictProtoOnlyUserChoice (0.00s)
+=== RUN   TestFastProtoFailedMemoryExpires
+--- PASS: TestFastProtoFailedMemoryExpires (0.00s)
+=== RUN   TestHeuristicClassNeedsEvidence
+--- PASS: TestHeuristicClassNeedsEvidence (0.00s)
+=== RUN   TestResidentialASNIsNotDatacenter
+--- PASS: TestResidentialASNIsNotDatacenter (0.00s)
+=== RUN   TestCompareWithPCCLassification
+    vpngate_pc_compare_test.go:52: 未设置 PC_STAGE_DIR
+--- SKIP: TestCompareWithPCCLassification (0.00s)
+=== RUN   TestVerifyCandidateEgressStrictRejectsProvenCache
+--- PASS: TestVerifyCandidateEgressStrictRejectsProvenCache (0.00s)
+=== RUN   TestFetchVPNGateTextWithFallbackSkipsDeadEndpointOnRetry
+--- PASS: TestFetchVPNGateTextWithFallbackSkipsDeadEndpointOnRetry (0.00s)
+=== RUN   TestCandidatesExcludesSkippedEndpointFromPreferAndPool
+--- PASS: TestCandidatesExcludesSkippedEndpointFromPreferAndPool (0.00s)
+=== RUN   TestOrderFetchProtosKeepsFallbackEvenInStrictUserMode
+--- PASS: TestOrderFetchProtosKeepsFallbackEvenInStrictUserMode (0.00s)
+=== RUN   TestCandidatesExcludesAllSkipListIPs
+--- PASS: TestCandidatesExcludesAllSkipListIPs (0.00s)
+=== RUN   TestParseVPNGateMirrorAPIs
+--- PASS: TestParseVPNGateMirrorAPIs (0.00s)
+=== RUN   TestParseRiseupEIPProducesValidMultiProtoNodes
+--- PASS: TestParseRiseupEIPProducesValidMultiProtoNodes (0.00s)
+=== RUN   TestMergeVPNGateNodesDeduplicatesAndPreservesCacheWithinTTL
+--- PASS: TestMergeVPNGateNodesDeduplicatesAndPreservesCacheWithinTTL (0.00s)
+=== RUN   TestFetchVPNGateTextWithFallbackTracksMultiAttemptSkipsAndUsesActiveProxyFirst
+--- PASS: TestFetchVPNGateTextWithFallbackTracksMultiAttemptSkipsAndUsesActiveProxyFirst (0.00s)
+=== RUN   TestFetchVPNGateTextFallsBackToHTTPAndMirrors
+--- PASS: TestFetchVPNGateTextFallsBackToHTTPAndMirrors (0.00s)
+=== RUN   TestFetchRiseupNodesEndToEndWithPrivateTLS
+--- PASS: TestFetchRiseupNodesEndToEndWithPrivateTLS (0.00s)
+=== RUN   TestCloneClientWithPEMTrustsPrivateCA
+--- PASS: TestCloneClientWithPEMTrustsPrivateCA (0.00s)
+=== RUN   TestParseVPNGateCSV
+--- PASS: TestParseVPNGateCSV (0.00s)
+=== RUN   TestParseVPNGateCSVSkipsBrokenRows
+--- PASS: TestParseVPNGateCSVSkipsBrokenRows (0.00s)
+=== RUN   TestEnrichClassify
+--- PASS: TestEnrichClassify (0.00s)
+=== RUN   TestParseRealVPNGateSample
+    vpngate_test.go:103: 未设置 VPNGATE_SAMPLE
+--- SKIP: TestParseRealVPNGateSample (0.00s)
+=== RUN   TestParseASN
+--- PASS: TestParseASN (0.00s)
+=== RUN   TestParseVPNGateCSVOrderIgnoresSelfReportedSpeed
+--- PASS: TestParseVPNGateCSVOrderIgnoresSelfReportedSpeed (0.00s)
+=== RUN   TestLiveWWarpNetstack
+    live_wwarp_test.go:31: 设置 XEHN_LIVE_WWARP=1 才跑（会注册设备并占用一分钟）
+--- SKIP: TestLiveWWarpNetstack (0.00s)
+PASS
+ok  	github.com/xhwarp/android-engine/warp	3.728s
+?   	github.com/xhwarp/android-engine/warp/netstackx	[no test files]
+
