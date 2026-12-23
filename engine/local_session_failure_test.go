@@ -128,6 +128,50 @@ func TestStopPhaseClosedLinesIgnored(t *testing.T) {
 	}
 }
 
+func TestLiveLocalFailureConsumedOnce(t *testing.T) {
+	b := &warpBackend{}
+	b.beginConnectAttempt()
+	if b.ConsumeLiveLocalFailure() {
+		t.Fatal("还没有日志时不该有 live 标记")
+	}
+	b.noteLocalFailureLine("[WG](warp-base) peer - Failed to send data packets: dial udp 8.6.112.37:2408: connect: network is unreachable")
+	if !b.ConsumeLiveLocalFailure() {
+		t.Fatal("已连接会话内的 network is unreachable 应置 live 标记")
+	}
+	if b.ConsumeLiveLocalFailure() {
+		t.Fatal("live 标记只能被消费一次")
+	}
+	// operation not permitted 单独出现不置 live 标记（歧义，避免误触发快速重建）
+	b.noteLocalFailureLine("write udp ...: write: operation not permitted")
+	if b.ConsumeLiveLocalFailure() {
+		t.Fatal("孤立 operation not permitted 不该置 live 标记")
+	}
+	// Stop 阶段（采集已关闭）同样不置 live
+	b.endLocalFailureWindow()
+	b.noteLocalFailureLine("[WG](warp-base) connection closed: read packet: read udp 1.2.3.4:1->8.6.112.1:2408: use of closed network connection")
+	if b.ConsumeLiveLocalFailure() {
+		t.Fatal("Stop 阶段的 closed 不该置 live 标记")
+	}
+}
+
+func TestConnectedLocalFailureWiring(t *testing.T) {
+	src, err := os.ReadFile("engine.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	for _, want := range []string{
+		"wb.ConsumeLiveLocalFailure()",
+		"已连接会话出现本地会话失效（旧 socket 已关闭 / 网络不可达），正在重建",
+		"markLocalSessionFailure()",
+		"markNeedsRecover()",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("engine.go 缺 0.2.227 已连接本地失效接线：%s", want)
+		}
+	}
+}
+
 func TestEgressFailureDisarmsEvidenceBeforeStop(t *testing.T) {
 	src, err := os.ReadFile("egress_native_warp_openvpn.go")
 	if err != nil {

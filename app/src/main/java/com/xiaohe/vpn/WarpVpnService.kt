@@ -238,6 +238,14 @@ class WarpVpnService : VpnService() {
         private const val LOCAL_FAILURE_MAX_RETRIES = 2
 
         /**
+         * 已连接后本地失效重建前等待网络稳定的时间（0.2.227）。
+         *
+         * 断网恢复过渡期里物理网络刚回来、WARP 前置/中继还处于半通状态；立刻批量
+         * 预热中继会把一批本来能用的节点判超时。等 2.5s 再开始重建。
+         */
+        private const val LOCAL_RECOVER_SETTLE_MS = 2_500L
+
+        /**
          * 一次交给引擎多少个**同国**候选（0.2.212）。
          *
          * 引擎只把前 `1 + nativeEgressAltCount`（=3）个渲染成出口组，但它在渲染
@@ -2407,6 +2415,17 @@ class WarpVpnService : VpnService() {
         physical ?: cm.getLinkProperties(cm.activeNetwork ?: return@runCatching "")?.interfaceName.orEmpty()
     }.getOrDefault("")
 
+    /** 当前是否存在可用的物理（非 VPN）网络（0.2.227）。 */
+    private fun hasUsablePhysicalNetwork(): Boolean = runCatching {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching false
+        cm.allNetworks.any { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@any false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }.getOrDefault(false)
+
     /**
      * 出口看门狗：引擎判定「连续探测失败且无数据流动」后会在快照里置 needRecover，
      * 这里负责**断开 → 换端点 → 重连**。
@@ -2513,7 +2532,15 @@ class WarpVpnService : VpnService() {
                 attempts++
                 stableTicks = 0
                 lastRecoverAt = now
-                EngineBridge.note("[vpn] 出口长时间无数据，自动重连（第 $attempts 次）")
+                // 0.2.227：已连接阶段也可能收到本地失效判定（旧 socket 已关闭 /
+                // 网络不可达）。它和“出口长时间无数据”的恢复路径相同，但日志与
+                // 等待策略必须区分，避免用户以为链路自然卡死。
+                val localFailure = snapshot.localSessionFailure
+                if (localFailure) {
+                    EngineBridge.note("[vpn] 本地会话失效（旧 socket/网络不可达），自动重建（第 $attempts 次）")
+                } else {
+                    EngineBridge.note("[vpn] 出口长时间无数据，自动重连（第 $attempts 次）")
+                }
                 val s = SettingsStore.load(this@WarpVpnService)
                 // 让上一轮立即失效：取消它的协程、禁止 Go 回调再建 tun。
                 // 以前只 disconnect 不取消，旧协程还会在 600ms 后把新连接覆盖掉。
@@ -2527,6 +2554,19 @@ class WarpVpnService : VpnService() {
                 }
                 closeTun()
                 delay(600)
+                if (localFailure) {
+                    // 断网恢复过渡期：先等物理网络可用（最多 60s），再等一会儿让
+                    // 网络稳定，避免刚恢复就批量判死中继（0.2.227）。
+                    var waited = 0L
+                    while (isActive && waited < 60_000L && !hasUsablePhysicalNetwork()) {
+                        if (waited == 0L) {
+                            EngineBridge.note("[vpn] 当前没有可用物理网络，等待网络恢复后再重建")
+                        }
+                        delay(500)
+                        waited += 500
+                    }
+                    delay(LOCAL_RECOVER_SETTLE_MS)
+                }
                 startConnect(
                     Intent(this@WarpVpnService, WarpVpnService::class.java).apply {
                         action = ACTION_CONNECT

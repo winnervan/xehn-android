@@ -411,6 +411,15 @@ func (s *session) markNeedsRecover() {
 	s.mu.Unlock()
 }
 
+// markLocalSessionFailure 标记「这次失败/中断属于本地会话失效」（0.2.227）。
+// 已连接阶段的健康监护命中本地 socket/网络失效时，和 needRecover 一起置位，
+// App 的看门狗据此走「本地失效快速重建」而不是「出口长时间无数据」。
+func (s *session) markLocalSessionFailure() {
+	s.mu.Lock()
+	s.snap.LocalSessionFailure = true
+	s.mu.Unlock()
+}
+
 // clearNeedsRecover 撤掉上面的标记（隧道自己恢复了，或者新一次连接开始了）。
 func (s *session) clearNeedsRecover() {
 	s.mu.Lock()

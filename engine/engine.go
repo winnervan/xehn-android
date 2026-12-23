@@ -1760,6 +1760,18 @@ func (e *Engine) startStats() {
 				continue
 			}
 			idleTicks = 0
+			// 0.2.227：已连接会话的健康监护也复用本地会话失效判据。
+			//
+			// mihomo 内核（warp-base / openvpn 出口）在底层断网或旧 socket 被关闭时
+			// 会打 `network is unreachable` / `use of closed network connection`。
+			// 旧路径要等出口数据面连续 3 次探测失败（≈45s，甚至 90s 零流量兜底）
+			// 才 NeedRecover，期间用户一直看着「已连接」却没网。这里一旦见到确凿
+			// 本地失效就立刻判死，让看门狗快速重建。
+			if wb := e.warpBackendOf(); wb != nil && wb.ConsumeLiveLocalFailure() {
+				e.sess.logf("[engine] 已连接会话出现本地会话失效（旧 socket 已关闭 / 网络不可达），正在重建")
+				e.sess.markLocalSessionFailure()
+				e.sess.markNeedsRecover()
+			}
 			tx, rx := e.dataCounters()
 			now := time.Now()
 			var up, down int64
@@ -2311,6 +2323,11 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 			return
 		}
 
+		// 0.2.227：连接成功进入已连接态前，清掉连接阶段积累的 live 本地失效标记，
+		// 否则第一个 2s 采样 tick 会把刚才连接期的 transient 日志误判成断线。
+		if wb := e.warpBackendOf(); wb != nil {
+			wb.ResetLiveLocalFailure()
+		}
 		e.sess.setExit(req.Proto, res.Endpoint, res.ExitIP, res.Country)
 		e.sess.setEgress(res.Egress)
 		// 住宅出口没起来时的降级标记（0.2.207）：随连接结果一起写进快照，

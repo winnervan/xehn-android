@@ -52,3 +52,23 @@ func TestAppAccountResetRetryAndLocalRetryWiring(t *testing.T) {
 		}
 	}
 }
+
+// TestAppConnectedLocalRecoverWiring 守住 0.2.227：已连接阶段本地失效走看门狗
+// 快速重建，并且断网恢复时先等物理网络可用、再等稳定时间，避免刚恢复就批量判死。
+func TestAppConnectedLocalRecoverWiring(t *testing.T) {
+	svc, err := readAppFile("WarpVpnService.kt")
+	if err != nil {
+		t.Fatalf("读 WarpVpnService.kt 失败: %v", err)
+	}
+	for _, want := range []string{
+		"val localFailure = snapshot.localSessionFailure",
+		"本地会话失效（旧 socket/网络不可达），自动重建",
+		"LOCAL_RECOVER_SETTLE_MS",
+		"hasUsablePhysicalNetwork()",
+		"当前没有可用物理网络，等待网络恢复后再重建",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Fatalf("WarpVpnService.kt 缺 0.2.227 本地失效恢复接线：%s", want)
+		}
+	}
+}

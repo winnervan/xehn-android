@@ -88,6 +88,7 @@ func (b *warpBackend) beginLocalFailureWindow() {
 	b.localUnreachableSeen = false
 	b.localPermSeen = false
 	b.localEvidenceArmed = true
+	b.liveLocalFailure = false
 	b.mu.Unlock()
 }
 
@@ -133,9 +134,39 @@ func (b *warpBackend) noteLocalFailureLine(line string) {
 	if unreach {
 		b.localUnreachableSeen = true
 	}
+	// 0.2.227：已连接会话里的确凿本地失效单独记一个「live」标记，供健康监护
+	// 立即判死；孤立 operation not permitted 不设它（见文件头判据）。
+	if closed || unreach {
+		b.liveLocalFailure = true
+	}
 	if perm {
 		b.localPermSeen = true
 	}
+	b.mu.Unlock()
+}
+
+// ConsumeLiveLocalFailure 取走「已连接会话出现确凿本地失效」的一次性标记
+// （0.2.227）。只返回 true 一次，避免每个 2s tick 重复触发。
+func (b *warpBackend) ConsumeLiveLocalFailure() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := b.liveLocalFailure
+	b.liveLocalFailure = false
+	return v
+}
+
+// ResetLiveLocalFailure 在连接成功进入已连接态前清掉「连接阶段」积累的 live 标记
+// （0.2.227）：连接阶段见过 network unreachable 但最终连上了，就不该在第一个
+// 2s 采样 tick 立刻被判死。
+func (b *warpBackend) ResetLiveLocalFailure() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.liveLocalFailure = false
 	b.mu.Unlock()
 }
 
@@ -217,6 +248,7 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	b.localUnreachableSeen = false
 	b.localPermSeen = false
 	b.localEvidenceArmed = false
+	b.liveLocalFailure = false
 	b.mu.Unlock()
 	warp.ResetLocalSessionState()
 	b.clearEndpointReuseCache()

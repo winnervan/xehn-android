@@ -50,6 +50,10 @@ type warpBackend struct {
 	// 主动 Stop 内核前必须 endLocalFailureWindow，否则 Stop 阶段旧出站关闭产生的
 	// closed 日志会被误判成本地失效，触发一次不必要的“正在重建”。
 	localEvidenceArmed bool
+	// liveLocalFailure 是「已连接会话」期间见过的确凿本地失效（0.2.227）。
+	// Engine 的健康监护每 2s 取一次；一旦命中就立刻 markNeedsRecover，不等
+	// 出口数据面 3 次探测失败（45s+）。
+	liveLocalFailure bool
 	// 连续整体失败次数。达到 2 就重置本地账号缓存（下次自动重新注册）——
 	// Cloudflare 注销设备后的表象和「网络不通」一模一样，只能靠这个兜底。
 	accountFailStreak int
