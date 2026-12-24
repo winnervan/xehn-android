@@ -1,0 +1,100 @@
+# 0.2.228 — AUTH_FAILED 瞬态冷却收敛与首次恢复尝试过渡期
+
+0.2.227 已发布（真机复测通过）；本版按 0.2.227 遗留观察项做最小修复。
+回滚基线为 `v0.2.227`；不动更早的 tag/Release。
+
+## 1. AUTH_FAILED 瞬态拒绝不误冷却可用节点
+
+0.2.225 把任意一次 AUTH_FAILED 都写成 10 分钟冷却，但真机取证（0.2.183）里
+AUTH_FAILED 的根因是**同源并发登录**（并行预热 + 混合复核），不是节点凭据坏。
+并行预热一上来就多条登录在途，这类拒绝无法归因到单个节点，写冷却等于误杀。
+
+- 新增 `noteOpenVPNAuthFailure(id, parallelCandidates)`：
+  - `parallelCandidates > 1`（并行预热 / 批量探测）：按瞬态处理，不写冷却、
+    不计待复核次数，并清掉该节点之前的待复核计数；
+  - `parallelCandidates == 1`（独占登录）：记一次待复核，连续 2 次
+    （`openvpnAuthStrikeLimit`）才写 10 分钟冷却；
+  - 任何成功（探测成功 / 连接成功）仍走 `clearOpenVPNAuthFailed`，同时清掉
+    冷却与待复核计数。
+- 预热路径（`verifyNativeOpenVPNEgress`）与批量探测路径（`TestOpenVPNNodes`）
+  都改为按本轮候选数走上述判据；并发轮拒绝落日志
+  `按瞬态处理不写冷却`，独占登录凑满两次落
+  `独占登录连续 2 次凭据被拒，写入 10m0s 冷却`。
+- 冷却仍只把候选垫到最后，不删除候选，不写 `ovpnFailed`，不参与抖动轮撤销。
+
+## 2. 已连接本地会话失效日志去重
+
+0.2.227 真机上「已连接会话出现本地会话失效…正在重建」连续输出两次：同一故障
+会连续打出多行 closed / network unreachable，`ConsumeLiveLocalFailure` 消费后
+下一行又把 `liveLocalFailure` 置位，而会话还没切走。
+
+- 新增 `liveLocalFailureReported`：本次已连接会话的 live 标记被消费后，后续同类
+  日志不再重新置位；
+- `ResetLiveLocalFailure`（连接成功进入已连接态前）、`beginLocalFailureWindow`、
+  `ResetAfterLocalSessionFailure` 复位该标记，新会话重新武装；
+- 新增单测断言：首次消费后同故障多行日志不再触发；复位后新会话可再次触发。
+
+## 3. 断网恢复过渡期覆盖首次恢复尝试且不耗名额
+
+0.2.227 日志里恢复尝试持续 88.6s，超过固定 30s 的 `localRecoveryGrace`，
+4 个候选仍在后半段被写进失败记忆。
+
+- 新增 `recoveryAttemptPending` / `recoveryAttemptActive`：
+  - `ResetAfterLocalSessionFailure` 置 pending；
+  - `beginConnectAttempt` 消费一次 pending 转为 active（仅复位后首次 Connect）；
+  - `inLocalRecoveryGrace` 在 active 期间恒为 true（覆盖整次尝试），
+    固定 30s 窗口仍保留；
+  - `Connect` 返回时清 active，过渡期随之收口。
+- App 侧：看门狗本地失效重建的 Intent 带 `EXTRA_LOCAL_RECOVERY`，连接循环
+  `recoveryFreePending` 只对首次恢复尝试生效：失败时 `attempts--` 不占 3 节点
+  名额，并落日志 `本地失效恢复过渡期：首次恢复尝试失败不占节点名额`；
+  与账号重置免名额同时命中时不重复退回。
+
+## 4. selfcheck 会话代数 / ovpnLocalAddr 边界回归
+
+- `TestSelfcheckStillOnRejectsOldSessionGeneration`：验证同端点原地复位后
+  旧 selfcheck goroutine 不能给新会话下结论，新会话自己的自检通过。
+- `TestOVPNLocalAddrResetBoundary`（warp 包）：复位后 `openVPNLocalAddrNow()`
+  必须返回 false，非法地址被拒绝。
+- 两项均由单测覆盖，本轮无代码改动。
+
+## 5. 未命中失败路径的覆盖说明
+
+本版新增路径在真机复测前先由单测/源码断言覆盖，真机复测重点见下：
+
+- AUTH_FAILED 并发瞬态、独占首次待复核、连续两次冷却、成功后清计数：
+  `TestAuthFailedTransientNotCooled`；真机侧观察
+  `按瞬态处理不写冷却` / `独占登录连续 2 次凭据被拒，写入 10m0s 冷却` 是否出现。
+- 本地失效日志去重：`TestLiveLocalFailureConsumedOnce` 追加断言；真机观察
+  「正在重建」每轮恢复只出现一次。
+- 恢复过渡期覆盖首次尝试：`TestRecoveryGraceCoversFirstAttempt`；真机观察
+  88s 级恢复尝试的后半段是否出现 `本地故障恢复过渡期…暂不记节点失败记忆`。
+- App 首次恢复尝试免名额：`TestAppLocalRecoveryFreeAttemptWiring`（源码断言）；
+  真机观察 `首次恢复尝试失败不占节点名额` 且 `本次第 N/3 个` 计数不提前到 3。
+
+## 测试
+
+- 新增/更新：
+  `TestAuthFailedTransientNotCooled`、
+  `TestLiveLocalFailureConsumedOnce`（追加）、
+  `TestRecoveryGraceCoversFirstAttempt`、
+  `TestAppLocalRecoveryFreeAttemptWiring`；
+- 本机执行 `go test ./...`、`go vet ./...` 全绿；`-race` 由 CI 执行
+  （本机 proot 内核 TSan 报 `unsupported VMA range`，无法本地运行）。
+
+## 真机复测重点
+
+1. 常规连接/断开/重连回归正常；
+2. 出现 AUTH_FAILED 时，若本轮为并行预热/批量探测，日志写「按瞬态处理不写冷却」，
+   不出现该节点进入冷却垫后的提示；独占登录第二次被拒才出现冷却；
+3. 已连接断网重建时，「已连接会话出现本地会话失效…正在重建」只出现一次；
+4. 长时间恢复尝试中，后半段预热失败仍提示恢复过渡期、不写节点失败记忆，
+   App 侧首次恢复失败不消耗 3 节点名额；
+5. 无物理网络等待、网络恢复后重建成功等 0.2.227 行为保持正常。
+
+## 维护者说明（不进用户更新日志）
+
+- 版本：versionName `0.2.228`、versionCode `231`。
+- 回滚基线：`v0.2.227`；不动更早 tag/Release。
+- 未真机复测前不打 tag、不发 Release。
+- 每项修复各自一个 commit；第 4 项仅回归确认，无代码改动。
