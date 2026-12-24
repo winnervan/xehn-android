@@ -1038,10 +1038,22 @@ collect:
 				//
 				// 0.2.225：AUTH_FAILED 是凭据被拒（确定性失败），不是网络失败。
 				// 它进独立的 auth 冷却，不写 ovpnFailed，也不参与抖动轮撤销。
+				// 0.2.228：并行预热下的 AUTH_FAILED 按瞬态处理（同源并发登录
+				// 本身就会触发），只有独占登录的重复拒绝才写冷却。
 				if openvpnAuthFailed(r.err.Error()) {
 					authFail++
-					b.markOpenVPNAuthFailed(r.node)
 					b.clearOpenVPNFailure(r.node)
+					cooled, transient := b.noteOpenVPNAuthFailure(r.node, spawned)
+					switch {
+					case transient:
+						report(fmt.Sprintf(
+							"OpenVPN 出口：%s 凭据被拒（AUTH_FAILED），本轮 %d 个候选并行登录，"+
+								"按瞬态处理不写冷却", r.node, spawned))
+					case cooled:
+						report(fmt.Sprintf(
+							"OpenVPN 出口：%s 独占登录连续 %d 次凭据被拒，写入 %v 冷却",
+							r.node, openvpnAuthStrikeLimit, openvpnAuthCoolTTL))
+					}
 				} else if b.inLocalRecoveryGrace() {
 					// 0.2.227：本地失效复位后的恢复过渡期，网络刚回来，中继大面积
 					// 超时多半是过渡态 —— 暂不写节点失败记忆，避免批量判死。

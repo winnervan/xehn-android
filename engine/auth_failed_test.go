@@ -96,3 +96,61 @@ func TestAuthFailedCooldownIndependentOfWarmupUndo(t *testing.T) {
 		t.Fatal("超过冷却期后不应仍算 AUTH_FAILED 冷却")
 	}
 }
+
+// TestAuthFailedTransientNotCooled 钉住 0.2.228：
+// 并发轮的 AUTH_FAILED 是瞬态（同源并发登录），不写冷却也不计数；
+// 独占登录的一次拒绝只记待复核，连续两次才写冷却；中途成功清计数。
+func TestAuthFailedTransientNotCooled(t *testing.T) {
+	var b warpBackend
+
+	// 并行预热 / 批量探测：同一轮多条登录在途，多少个拒绝都不冷却。
+	for i := 0; i < 3; i++ {
+		cooled, transient := b.noteOpenVPNAuthFailure("kr-parallel", 5)
+		if cooled || !transient {
+			t.Fatalf("第 %d 次并发 AUTH_FAILED 应按瞬态处理：cooled=%v transient=%v",
+				i+1, cooled, transient)
+		}
+	}
+	if b.openVPNAuthCooling("kr-parallel") {
+		t.Fatal("并发轮的 AUTH_FAILED 不应写冷却")
+	}
+
+	// 独占登录：第一次只记待复核。
+	cooled, transient := b.noteOpenVPNAuthFailure("kr-solo", 1)
+	if cooled || transient {
+		t.Fatalf("独占登录首次拒绝应只记待复核：cooled=%v transient=%v", cooled, transient)
+	}
+	if b.openVPNAuthCooling("kr-solo") {
+		t.Fatal("一次独占登录拒绝不应写冷却")
+	}
+
+	// 中途成功：清掉待复核计数，下一次独占拒绝仍只记待复核。
+	b.clearOpenVPNAuthFailed("kr-solo")
+	cooled, transient = b.noteOpenVPNAuthFailure("kr-solo", 1)
+	if cooled || transient {
+		t.Fatalf("成功后再来一次独占拒绝不应立刻冷却：cooled=%v transient=%v", cooled, transient)
+	}
+
+	// 连续第二次独占拒绝：写入冷却。
+	cooled, transient = b.noteOpenVPNAuthFailure("kr-solo", 1)
+	if !cooled || transient {
+		t.Fatalf("连续两次独占拒绝应写冷却：cooled=%v transient=%v", cooled, transient)
+	}
+	if !b.openVPNAuthCooling("kr-solo") {
+		t.Fatal("连续两次独占拒绝后应在冷却期")
+	}
+
+	// 并发拒绝不算“连续独占拒绝”：中间夹一次并发拒绝后，需要重新凑两次。
+	if cooled, _ = b.noteOpenVPNAuthFailure("kr-mix", 1); cooled {
+		t.Fatal("首次独占拒绝不应冷却")
+	}
+	if cooled, transient = b.noteOpenVPNAuthFailure("kr-mix", 3); cooled || !transient {
+		t.Fatalf("并发拒绝应按瞬态处理：cooled=%v transient=%v", cooled, transient)
+	}
+	if cooled, _ = b.noteOpenVPNAuthFailure("kr-mix", 1); cooled {
+		t.Fatal("并发拒绝应清掉待复核计数，此时不应写冷却")
+	}
+	if cooled, _ = b.noteOpenVPNAuthFailure("kr-mix", 1); !cooled {
+		t.Fatal("重新凑满两次独占拒绝后应写冷却")
+	}
+}

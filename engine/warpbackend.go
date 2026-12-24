@@ -138,6 +138,13 @@ type warpBackend struct {
 	// 既不参与 undoWarmupRoundMarks（抖动轮只撤网络失败），也不被「连续 3 轮
 	// 全灭清空失败记忆」顺带清掉。冷却期内只在候选排序上垫后，不删除候选。
 	ovpnAuthFailed map[string]time.Time
+	// ovpnAuthStrikes 是「独占登录下凭据被拒」的连续次数（0.2.228）。
+	//
+	// 单次 AUTH_FAILED 不足以判死：同源并发登录（并行预热 / 批量探测 /
+	// 残留旧隧道）本身就会让服务器回 AUTH_FAILED（0.2.183 取证）。只有独占
+	// 登录的拒绝才计数，累计两次才写进 ovpnAuthFailed；中途成功会清掉计数。
+	// 并发轮里的 AUTH_FAILED 无法归因到节点，按瞬态忽略、不计数。
+	ovpnAuthStrikes map[string]int
 	// ovpnMarkedRound 是「本轮预热刚刚被写进失败记忆」的节点（0.2.213）。
 	//
 	// 只为一件事存在：**前置抖动轮写进去的账必须能撤回来**。那一轮的失败已经被
@@ -920,6 +927,14 @@ func (b *warpBackend) clearOpenVPNFailure(id string) {
 // openvpnAuthCoolTTL 是「凭据被拒」候选的独立冷却期（0.2.225）。
 const openvpnAuthCoolTTL = 10 * time.Minute
 
+// openvpnAuthStrikeLimit 是写入凭据冷却前需要的独占登录拒绝次数（0.2.228）。
+//
+// 为什么是 2 而不是 1：真机取证里 AUTH_FAILED 的根因是同源并发登录
+// （0.2.183：3 条并行 + 混合复核），一次拒绝不能当成节点的结论。独占登录
+// 下重复两次仍被拒，才足够说明凭据本身有问题；中途任何一次成功都会把
+// 计数清掉（clearOpenVPNAuthFailed），所以瞬态不会累积成冷却。
+const openvpnAuthStrikeLimit = 2
+
 func (b *warpBackend) markOpenVPNAuthFailed(id string) {
 	if id == "" {
 		return
@@ -936,6 +951,44 @@ func (b *warpBackend) clearOpenVPNAuthFailed(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.ovpnAuthFailed, id)
+	delete(b.ovpnAuthStrikes, id)
+}
+
+// noteOpenVPNAuthFailure 记录一次 AUTH_FAILED，并按并发口径决定是否写冷却（0.2.228）。
+//
+// parallelCandidates 是同一轮里一起尝试登录的候选数（含本次）：
+//
+//   - >1：同源并发登录本身就能触发 AUTH_FAILED（0.2.183 取证），这次拒绝
+//     无法归因到节点，按瞬态忽略、清掉待复核计数、不写冷却（transient=true）；
+//   - ==1：独占登录下的一次拒绝先记待复核；累计 openvpnAuthStrikeLimit 次
+//     才写冷却（cooled=true）。中途成功由 clearOpenVPNAuthFailed 清掉计数。
+//
+// 返回值 cooled 表示本次已写入冷却，transient 表示按并发瞬态处理。
+func (b *warpBackend) noteOpenVPNAuthFailure(id string, parallelCandidates int) (cooled, transient bool) {
+	if id == "" {
+		return false, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if parallelCandidates > 1 {
+		// 并发拒绝不能给待复核计数“凑数”，也把之前那一次独占拒绝的
+		// 确定性冲淡了：重新计数，等连续两次独占拒绝再下结论。
+		delete(b.ovpnAuthStrikes, id)
+		return false, true
+	}
+	if b.ovpnAuthStrikes == nil {
+		b.ovpnAuthStrikes = make(map[string]int, 4)
+	}
+	b.ovpnAuthStrikes[id]++
+	if b.ovpnAuthStrikes[id] < openvpnAuthStrikeLimit {
+		return false, false
+	}
+	if b.ovpnAuthFailed == nil {
+		b.ovpnAuthFailed = make(map[string]time.Time, 4)
+	}
+	b.ovpnAuthFailed[id] = time.Now()
+	delete(b.ovpnAuthStrikes, id)
+	return true, false
 }
 
 // openVPNAuthCooling 报告该节点是否仍在凭据被拒的冷却期内。
@@ -1400,8 +1453,20 @@ dispatch:
 				case probeKindAuth:
 					b.noteSilent(id, true)
 					// 0.2.225：凭据被拒走独立冷却，不写网络失败记忆。
-					b.markOpenVPNAuthFailed(id)
+					// 0.2.228：批量探测是多节点并发登录，AUTH_FAILED 无法归因
+					// 到单个节点，按瞬态处理；只有独占登录的重复拒绝才写冷却。
 					b.clearOpenVPNFailure(id)
+					cooled, transient := b.noteOpenVPNAuthFailure(id, len(order))
+					switch {
+					case transient:
+						report(fmt.Sprintf(
+							"[测速] %s 凭据被拒（AUTH_FAILED），本轮 %d 个节点并发探测，"+
+								"按瞬态处理不写冷却", id, len(order)))
+					case cooled:
+						report(fmt.Sprintf(
+							"[测速] %s 独占登录连续 %d 次凭据被拒，写入 %v 冷却",
+							id, openvpnAuthStrikeLimit, openvpnAuthCoolTTL))
+					}
 				}
 				p.Upstream = isUnderlayFailure(perr)
 				// **上游没接通不等于节点坏了**（0.2.96）。
