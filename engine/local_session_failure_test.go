@@ -141,6 +141,18 @@ func TestLiveLocalFailureConsumedOnce(t *testing.T) {
 	if b.ConsumeLiveLocalFailure() {
 		t.Fatal("live 标记只能被消费一次")
 	}
+	// 0.2.228：同一次故障的多行日志在消费后不再重复置位（否则「正在重建」会
+	// 被健康监护在会话切走前再打一遍，真机曾连续输出两次）。
+	b.noteLocalFailureLine("[WG](warp-base) connection closed: read packet: read udp 1.2.3.4:1->8.6.112.1:2408: use of closed network connection")
+	if b.ConsumeLiveLocalFailure() {
+		t.Fatal("同一次已连接会话的后续本地失效日志不应再次触发 live 标记")
+	}
+	// 新连接成功进入已连接态前会 ResetLiveLocalFailure：新会话重新武装。
+	b.ResetLiveLocalFailure()
+	b.noteLocalFailureLine("[WG](warp-base) peer - Failed to send data packets: dial udp 8.6.112.37:2408: connect: network is unreachable")
+	if !b.ConsumeLiveLocalFailure() {
+		t.Fatal("新会话应重新武装 live 标记")
+	}
 	// operation not permitted 单独出现不置 live 标记（歧义，避免误触发快速重建）
 	b.noteLocalFailureLine("write udp ...: write: operation not permitted")
 	if b.ConsumeLiveLocalFailure() {

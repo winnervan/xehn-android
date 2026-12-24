@@ -54,6 +54,11 @@ type warpBackend struct {
 	// Engine 的健康监护每 2s 取一次；一旦命中就立刻 markNeedsRecover，不等
 	// 出口数据面 3 次探测失败（45s+）。
 	liveLocalFailure bool
+	// liveLocalFailureReported 表示本次已连接会话的 live 标记已经被消费过
+	// （0.2.228）。同一故障会连续打出多行 closed/unreachable 日志；如果不记住
+	// 已消费，下一行又会被置位，健康监护在会话还没切走时就会把「正在重建」
+	// 日志再打一遍。ResetLiveLocalFailure（新连接）/beginLocalFailureWindow 复位。
+	liveLocalFailureReported bool
 	// lastLocalFailureReset 是最近一次「本地会话失效复位」的时刻（0.2.227）。
 	// 之后的恢复过渡期内不写节点失败记忆，避免网络刚恢复时的批量超时把好节点判死。
 	lastLocalFailureReset time.Time

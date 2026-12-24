@@ -97,6 +97,7 @@ func (b *warpBackend) beginLocalFailureWindow() {
 	b.localPermSeen = false
 	b.localEvidenceArmed = true
 	b.liveLocalFailure = false
+	b.liveLocalFailureReported = false
 	b.mu.Unlock()
 }
 
@@ -144,7 +145,9 @@ func (b *warpBackend) noteLocalFailureLine(line string) {
 	}
 	// 0.2.227：已连接会话里的确凿本地失效单独记一个「live」标记，供健康监护
 	// 立即判死；孤立 operation not permitted 不设它（见文件头判据）。
-	if closed || unreach {
+	// 0.2.228：同一次故障会连续打出多行日志，已消费过就不再置位，
+	// 避免健康监护在会话切走前把「正在重建」日志重复输出。
+	if (closed || unreach) && !b.liveLocalFailureReported {
 		b.liveLocalFailure = true
 	}
 	if perm {
@@ -163,6 +166,9 @@ func (b *warpBackend) ConsumeLiveLocalFailure() bool {
 	defer b.mu.Unlock()
 	v := b.liveLocalFailure
 	b.liveLocalFailure = false
+	if v {
+		b.liveLocalFailureReported = true
+	}
 	return v
 }
 
@@ -175,6 +181,7 @@ func (b *warpBackend) ResetLiveLocalFailure() {
 	}
 	b.mu.Lock()
 	b.liveLocalFailure = false
+	b.liveLocalFailureReported = false
 	b.mu.Unlock()
 }
 
@@ -273,6 +280,7 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	b.localPermSeen = false
 	b.localEvidenceArmed = false
 	b.liveLocalFailure = false
+	b.liveLocalFailureReported = false
 	b.lastLocalFailureReset = time.Now()
 	b.mu.Unlock()
 	warp.ResetLocalSessionState()
