@@ -72,3 +72,23 @@ func TestAppConnectedLocalRecoverWiring(t *testing.T) {
 		}
 	}
 }
+
+// TestAppLocalRecoveryFreeAttemptWiring 钉住 0.2.228：本地失效恢复的首次尝试
+// 带 EXTRA_LOCAL_RECOVERY 标记，失败时退回 3 节点名额且只免一次。
+func TestAppLocalRecoveryFreeAttemptWiring(t *testing.T) {
+	svc, err := readAppFile("WarpVpnService.kt")
+	if err != nil {
+		t.Fatalf("读 WarpVpnService.kt 失败: %v", err)
+	}
+	for _, want := range []string{
+		"EXTRA_LOCAL_RECOVERY",
+		"putExtra(EXTRA_LOCAL_RECOVERY, localFailure)",
+		"recoveryFreePending = localRecovery",
+		"首次恢复尝试失败不占节点名额",
+		"if (!freeRetry) attempts = (attempts - 1).coerceAtLeast(0)",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Fatalf("WarpVpnService.kt 缺 0.2.228 恢复首次尝试免名额接线：%s", want)
+		}
+	}
+}

@@ -200,6 +200,45 @@ func TestRecoveryGraceWiring(t *testing.T) {
 	}
 }
 
+// TestRecoveryGraceCoversFirstAttempt 钉住 0.2.228：本地失效复位后的首次恢复
+// 尝试可能跑 88s+（超过固定 30s 窗口），整次尝试期间都不写节点失败记忆；
+// 尝试结束后恢复记账，且第二次 Connect 不再享受「首次尝试」待遇。
+func TestRecoveryGraceCoversFirstAttempt(t *testing.T) {
+	b := &warpBackend{}
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now()
+	b.recoveryAttemptPending = true
+	b.mu.Unlock()
+	timeoutMsg := "出口在 20s 内没能开始转发: Timeout → http://1.1.1.1/"
+
+	b.beginConnectAttempt()
+	// 模拟这次恢复尝试已经跑了 88s：固定 30s 窗口早已过期。
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now().Add(-localRecoveryGrace - 58*time.Second)
+	b.mu.Unlock()
+	if !b.inLocalRecoveryGrace() {
+		t.Fatal("首次恢复尝试进行中应始终处于恢复过渡期")
+	}
+	if b.nodeFailureAllowed(timeoutMsg) {
+		t.Fatal("首次恢复尝试期间（超过 30s）也不该写节点失败记忆")
+	}
+	// 尝试结束（Connect 返回时清 active）。
+	b.mu.Lock()
+	b.recoveryAttemptActive = false
+	b.mu.Unlock()
+	if b.inLocalRecoveryGrace() {
+		t.Fatal("首次恢复尝试结束后且固定窗口已过期，不应仍在过渡期")
+	}
+	if !b.nodeFailureAllowed(timeoutMsg) {
+		t.Fatal("首次恢复尝试结束后应恢复正常记账")
+	}
+	// 第二次 Connect 不是首次恢复尝试：pending 已被消费。
+	b.beginConnectAttempt()
+	if b.inLocalRecoveryGrace() {
+		t.Fatal("首次恢复尝试只覆盖复位后的第一次 Connect")
+	}
+}
+
 func TestConnectedLocalFailureWiring(t *testing.T) {
 	src, err := os.ReadFile("engine.go")
 	if err != nil {

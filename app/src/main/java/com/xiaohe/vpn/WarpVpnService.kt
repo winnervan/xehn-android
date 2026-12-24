@@ -54,6 +54,8 @@ class WarpVpnService : VpnService() {
         const val EXTRA_ENDPOINT = "endpoint"
         const val EXTRA_PSIPHON = "psiphon"
         const val EXTRA_OPENVPN = "openvpn"
+        /** 0.2.228：本地会话失效复位后的首次恢复尝试（失败不占 3 节点名额）。 */
+        const val EXTRA_LOCAL_RECOVERY = "localRecovery"
 
         private const val NOTIF_ID = 1001
         private const val CHANNEL_ID = "vpn-state"
@@ -1046,6 +1048,9 @@ class WarpVpnService : VpnService() {
         }
 
         val endpointExtra = intent?.getStringExtra(EXTRA_ENDPOINT) ?: ""
+        // 0.2.228：看门狗因本地会话失效重建通道时带上的标记，首次恢复尝试失败
+        // 不占 3 节点名额（见 connectLoop 的 recoveryFreePending）。
+        val localRecovery = intent?.getBooleanExtra(EXTRA_LOCAL_RECOVERY, false) == true
 
         // 3) 选出口节点 + 4) 拨号 + 5) 出口测速，放进协程里。
         //
@@ -1072,7 +1077,7 @@ class WarpVpnService : VpnService() {
             // `go.Universe$proxyerror: session: 状态 connecting 不能转到 connecting`，
             // 这是 RuntimeException，漏出去会带走整个进程（真机日志里有一整条）。
             try {
-                connectLoop(e, s, proto, endpointExtra, psiphon, openvpn, generation)
+                connectLoop(e, s, proto, endpointExtra, psiphon, openvpn, generation, localRecovery)
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1155,6 +1160,7 @@ class WarpVpnService : VpnService() {
         psiphon: Boolean,
         openvpn: Boolean,
         generation: Long,
+        localRecovery: Boolean,
     ) {
         if (!openvpn) {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
@@ -1203,6 +1209,8 @@ class WarpVpnService : VpnService() {
         var resetRetryUsed = false
         /** 本地会话失效后的重建重试次数（0.2.226）。 */
         var localRetries = 0
+        /** 0.2.228：本地失效恢复过渡期的首次恢复尝试，失败不占节点名额（只免一次）。 */
+        var recoveryFreePending = localRecovery
         /**
          * 本轮的系统 tun 是不是**我们自己的、交给 mihomo 的那一张**（0.2.153）。
          *
@@ -1379,6 +1387,15 @@ class WarpVpnService : VpnService() {
                     tried.clear()
                     preferId = null
                     EngineBridge.note("[vpn] WARP 账号已重置，允许一次新的连接尝试")
+                }
+                // 0.2.228：断网恢复过渡期的首次恢复尝试失败不占 3 节点名额。
+                // 刚等完物理网络恢复、首轮预热跑完，这次失败属于过渡态而非节点结论。
+                // 只免一次，避免恢复期薄弱时无限免额。
+                if (recoveryFreePending) {
+                    recoveryFreePending = false
+                    if (!freeRetry) attempts = (attempts - 1).coerceAtLeast(0)
+                    freeRetry = true
+                    EngineBridge.note("[vpn] 本地失效恢复过渡期：首次恢复尝试失败不占节点名额")
                 }
                 // 0.2.226：本地会话/socket 失效（旧 socket 已关闭 / 网络不可达）
                 // 不是节点的结论：先彻底收掉旧 tun/内核再重建，且不消耗节点名额。
@@ -2573,6 +2590,7 @@ class WarpVpnService : VpnService() {
                         putExtra(EXTRA_PROTO, s.proto)
                         putExtra(EXTRA_PSIPHON, s.psiphon)
                         putExtra(EXTRA_OPENVPN, s.openvpn)
+                        putExtra(EXTRA_LOCAL_RECOVERY, localFailure)
                     }
                 )
             }

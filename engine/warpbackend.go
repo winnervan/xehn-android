@@ -62,6 +62,14 @@ type warpBackend struct {
 	// lastLocalFailureReset 是最近一次「本地会话失效复位」的时刻（0.2.227）。
 	// 之后的恢复过渡期内不写节点失败记忆，避免网络刚恢复时的批量超时把好节点判死。
 	lastLocalFailureReset time.Time
+	// recoveryAttemptPending 表示「下一次 Connect 是本地会话失效复位后的首次恢复
+	// 尝试」（0.2.228）。由 ResetAfterLocalSessionFailure 置位，beginConnectAttempt
+	// 消费一次并转成 recoveryAttemptActive。
+	recoveryAttemptPending bool
+	// recoveryAttemptActive 表示首次恢复尝试正在进行（0.2.228）。
+	// 这次尝试可能跑满 88s+（超过 30s 的固定过渡期），它结束前的所有节点失败都
+	// 按恢复过渡态处理，不写失败记忆；Connect 返回时清掉。
+	recoveryAttemptActive bool
 	// 连续整体失败次数。达到 2 就重置本地账号缓存（下次自动重新注册）——
 	// Cloudflare 注销设备后的表象和「网络不通」一模一样，只能靠这个兜底。
 	accountFailStreak int
@@ -5039,6 +5047,10 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	// 关 fd，表现就是**界面显示未连接、系统 VPN 却一直开着**，手机所有流量都流进
 	// 一个没人读的 tun；用户实测只有退出 App 才恢复（进程消失，fd 被系统回收）。
 	defer func() {
+		// 0.2.228：首次恢复尝试结束，恢复过渡期随之收口（30s 固定窗口仍照旧）。
+		b.mu.Lock()
+		b.recoveryAttemptActive = false
+		b.mu.Unlock()
 		if err == nil {
 			b.mu.Lock()
 			b.accountFailStreak = 0

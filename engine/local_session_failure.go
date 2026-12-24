@@ -83,6 +83,12 @@ type sessionResetBackend interface {
 func (b *warpBackend) beginConnectAttempt() {
 	b.mu.Lock()
 	b.activeExitName = ""
+	// 0.2.228：本地失效复位后的第一次 Connect 就是「首次恢复尝试」，
+	// 它整个运行期间都算恢复过渡期（不受 30s 固定窗口限制）。
+	if b.recoveryAttemptPending {
+		b.recoveryAttemptPending = false
+		b.recoveryAttemptActive = true
+	}
 	b.mu.Unlock()
 	b.beginLocalFailureWindow()
 }
@@ -229,6 +235,11 @@ func (b *warpBackend) inLocalRecoveryGrace() bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// 0.2.228：首次恢复尝试可能持续 88s+，固定 30s 覆盖不到整次尝试。
+	// 只要这次尝试还没结束（Connect 返回时清 active），就一直按过渡期处理。
+	if b.recoveryAttemptActive {
+		return true
+	}
 	if b.lastLocalFailureReset.IsZero() {
 		return false
 	}
@@ -282,6 +293,8 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	b.liveLocalFailure = false
 	b.liveLocalFailureReported = false
 	b.lastLocalFailureReset = time.Now()
+	b.recoveryAttemptPending = true
+	b.recoveryAttemptActive = false
 	b.mu.Unlock()
 	warp.ResetLocalSessionState()
 	b.clearEndpointReuseCache()
