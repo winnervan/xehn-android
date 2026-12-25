@@ -239,6 +239,25 @@ func TestRecoveryGraceCoversFirstAttempt(t *testing.T) {
 	}
 }
 
+// TestArmRecoveryAttemptFromConnectedMonitor 钉住 0.2.228：已连接断网（健康监护
+// 命中）不经 Connect 失败复位，ArmRecoveryAttempt 必须在命中时布防，让下一次
+// Connect 成为首次恢复尝试并覆盖整段尝试。
+func TestArmRecoveryAttemptFromConnectedMonitor(t *testing.T) {
+	b := &warpBackend{}
+	b.ArmRecoveryAttempt()
+	if !b.inLocalRecoveryGrace() {
+		t.Fatal("布防后应处于恢复过渡期")
+	}
+	b.beginConnectAttempt()
+	// 模拟恢复尝试持续超过固定 30s 窗口。
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now().Add(-localRecoveryGrace - time.Minute)
+	b.mu.Unlock()
+	if !b.inLocalRecoveryGrace() {
+		t.Fatal("布防后的首次恢复尝试全程都应处于过渡期")
+	}
+}
+
 func TestConnectedLocalFailureWiring(t *testing.T) {
 	src, err := os.ReadFile("engine.go")
 	if err != nil {
@@ -250,6 +269,7 @@ func TestConnectedLocalFailureWiring(t *testing.T) {
 		"已连接会话出现本地会话失效（旧 socket 已关闭 / 网络不可达），正在重建",
 		"markLocalSessionFailure()",
 		"markNeedsRecover()",
+		"ArmRecoveryAttempt()",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("engine.go 缺 0.2.227 已连接本地失效接线：%s", want)

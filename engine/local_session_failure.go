@@ -302,6 +302,22 @@ func (b *warpBackend) ResetAfterLocalSessionFailure() {
 	subout.Stop()
 }
 
+// ArmRecoveryAttempt 标记「本地会话失效已发生，下一次 Connect 是首次恢复尝试」
+// （0.2.228）。
+//
+// 已连接会话的健康监护命中本地失效时走这里是唯一入口：App 看门狗随后会断开
+// 并重建，这条路径不经过 Connect 失败时的 ResetAfterLocalSessionFailure，
+// 不在这里布防的话恢复过渡期（30s 固定窗口 + 首次尝试全程）根本不会生效。
+func (b *warpBackend) ArmRecoveryAttempt() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.lastLocalFailureReset = time.Now()
+	b.recoveryAttemptPending = true
+	b.mu.Unlock()
+}
+
 // AccountResetCount 返回本进程内本地 WARP 账号被重置的累计次数（0.2.226）。
 func (b *warpBackend) AccountResetCount() int {
 	if b == nil {

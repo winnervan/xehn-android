@@ -41,6 +41,8 @@ AUTH_FAILED 的根因是**同源并发登录**（并行预热 + 混合复核）�
 
 - 新增 `recoveryAttemptPending` / `recoveryAttemptActive`：
   - `ResetAfterLocalSessionFailure` 置 pending；
+  - 已连接会话健康监护命中本地失效时调用 `ArmRecoveryAttempt` 置 pending
+    （这条路径不经过 Connect 失败复位，不布防则过渡期不生效）；
   - `beginConnectAttempt` 消费一次 pending 转为 active（仅复位后首次 Connect）；
   - `inLocalRecoveryGrace` 在 active 期间恒为 true（覆盖整次尝试），
     固定 30s 窗口仍保留；
@@ -78,6 +80,7 @@ AUTH_FAILED 的根因是**同源并发登录**（并行预热 + 混合复核）�
   `TestAuthFailedTransientNotCooled`、
   `TestLiveLocalFailureConsumedOnce`（追加）、
   `TestRecoveryGraceCoversFirstAttempt`、
+  `TestArmRecoveryAttemptFromConnectedMonitor`、
   `TestAppLocalRecoveryFreeAttemptWiring`；
 - 本机执行 `go test ./...`、`go vet ./...` 全绿；`-race` 由 CI 执行
   （本机 proot 内核 TSan 报 `unsupported VMA range`，无法本地运行）。
@@ -91,6 +94,29 @@ AUTH_FAILED 的根因是**同源并发登录**（并行预热 + 混合复核）�
 4. 长时间恢复尝试中，后半段预热失败仍提示恢复过渡期、不写节点失败记忆，
    App 侧首次恢复失败不消耗 3 节点名额；
 5. 无物理网络等待、网络恢复后重建成功等 0.2.227 行为保持正常。
+
+## 真机日志分析（2026-12-25，部分）
+
+日志来自 `0.2.228(231)`（对应版本升号提交 `78815fe` 的构建；其后补丁见下）。
+只取出现 `[app] UI 启动 0.2.228(231)` 之后的段作为本版验收证据：
+
+- 常规连接/退出：3 次连接成功（27.6s、33.5s、断网恢复 15.6s），出口 IP 均补全；
+  正常退出时 mihomo 关闭旧出站 14 个、内核代次与 fd 回收正常，无残留系统 VPN。
+- 本地失效日志去重：断网时连续多行
+  `connection closed ... use of closed network connection` /
+  `network is unreachable` 之后，`[engine] 已连接会话出现本地会话失效…正在重建`
+  只出现 1 次（旧版本段同一类场景也各只 1 次），去重生效。
+- AUTH_FAILED：0.2.228 段内未出现 AUTH_FAILED；`按瞬态处理不写冷却` /
+  `独占登录连续 2 次凭据被拒` 未命中，AUTH_FAILED 两条路径仍需真机复测确认。
+- 恢复过渡期：0.2.228 段内断网恢复首次尝试 15.6s 即成功，未命中
+  `本地故障恢复过渡期…暂不记节点失败记忆` 与 `首次恢复尝试失败不占节点名额`。
+- 复核发现缺口：已连接断网（健康监护命中）不经过 Connect 失败时的
+  `ResetAfterLocalSessionFailure`，原实现没有为下一次 Connect 布防首次恢复
+  尝试，过渡期在这条主路径上不会生效。已在后续提交补 `ArmRecoveryAttempt`
+  （健康监护命中时置 pending），需用新构建复测长恢复尝试。
+- 日志前段（0.2.228 启动前）出现过一次 200s 连接无结果强制收尾 + WARP 前置
+  60s 无可用端点，属于旧构建/物理网络未恢复场景，不计入本版验收；其后的
+  `首次恢复尝试失败不占名额` 路径仍待新构建覆盖。
 
 ## 维护者说明（不进用户更新日志）
 

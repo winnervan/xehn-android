@@ -1778,6 +1778,9 @@ func (e *Engine) startStats() {
 				e.sess.logf("[engine] 已连接会话出现本地会话失效（旧 socket 已关闭 / 网络不可达），正在重建")
 				e.sess.markLocalSessionFailure()
 				e.sess.markNeedsRecover()
+				// 0.2.228：这条路径不经过 Connect 失败时的 ResetAfterLocalSessionFailure，
+				// 必须在这里布防，下一次 Connect 才会被当作首次恢复尝试（整段过渡期）。
+				wb.ArmRecoveryAttempt()
 			}
 			tx, rx := e.dataCounters()
 			now := time.Now()
