@@ -145,6 +145,47 @@ func TestStaleConnectCannotReviveAfterStop(t *testing.T) {
 	}
 }
 
+// 0.2.229：停止/断开必须取消正在跑的刷新 / 测速长任务。
+// 长任务用的是自己的 ctx，里面会建 60s 预算的 WARP 前置；不取消就会在
+// 断开之后继续刷握手日志。idle 状态下 Disconnect 原本直接返回，尤其不能漏。
+func TestDisconnectCancelsRunningLongTask(t *testing.T) {
+	cases := []struct {
+		name      string
+		connected bool
+	}{
+		{name: "idle", connected: false},
+		{name: "connected", connected: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEngine(t.TempDir())
+			if tc.connected {
+				fake := newFake(false)
+				fake.res = Result{ExitIP: "165.22.50.89", Country: "AU", Endpoint: "8.35.211.17:943"}
+				e.setBackend(fake)
+				if err := e.Connect("wg", "8.35.211.17:943", false, false, 1280); err != nil {
+					t.Fatalf("Connect: %v", err)
+				}
+				if s := waitState(t, e, StateConnected, 2*time.Second); s.State != StateConnected {
+					t.Fatalf("expected connected, got %s", s.State)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.registerLongTask(cancel)
+
+			if err := e.Disconnect(); err != nil {
+				t.Fatalf("Disconnect: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("Disconnect 没有取消长任务 ctx：停止后旧握手预算仍会继续")
+			}
+		})
+	}
+}
+
 func TestRenderUAPI(t *testing.T) {
 	device, err := RenderDeviceUAPI("AQID", true, AWGJunk{Jc: 4, Jmin: 20, Jmax: 60, I1: "deadbeef"})
 	if err != nil {

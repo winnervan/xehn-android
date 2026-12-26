@@ -2406,6 +2406,12 @@ func (e *Engine) SetEgressSpeed(bps int64) (err error) {
 // a no-op, from connecting it cancels the attempt.
 func (e *Engine) Disconnect() (err error) {
 	defer e.guardPanicErr("Disconnect", &err)
+	// 0.2.229：停止/断开时一并取消正在跑的刷新 / 测速长任务。
+	//
+	// 它们用的是自己的 ctx（不是连接用的那个），里面也可能在建 WARP 前置
+	// （60s 预算）。不取消就会出现「已经停止，日志还在刷握手 / 无可用端点」
+	// 的残留；而且当前状态是 idle 时本函数后面会直接返回，所以必须放在最前面。
+	e.CancelLongTask()
 	// 断开就把「待重连」和出口附加信息一起清掉：needRecover 是粘滞标记，
 	// 不清的话看门狗每 5 秒都会再重连一次（真机日志里 3 次重连叠在一起）。
 	e.sess.clearNeedsRecover()
