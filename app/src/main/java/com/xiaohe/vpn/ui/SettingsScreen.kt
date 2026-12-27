@@ -726,10 +726,14 @@ fun SettingsScreen(
                                 val results = withContext(Dispatchers.IO) {
                                     EngineBridge.testOpenVpnNodes(ctx, ids)
                                 }
+                                // null = 预检跳过（当前出口在用，引擎已给出明确提示）；
                                 // 空结果 = 引擎拒绝（已有任务在跑）或调用失败。
                                 // 这时**不能**写「本轮 0/N 个已测」—— 那行会把上一轮
                                 // 的进度清零，看起来像刚测的全失败了（真机日志里
                                 // 这行连刷十几次）。
+                                if (results == null) {
+                                    return@launch
+                                }
                                 if (results.isEmpty()) {
                                     EngineBridge.note("[ui] 本轮没有拿到结果（引擎忙或调用失败），保留上一轮进度")
                                     return@launch

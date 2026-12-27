@@ -770,7 +770,7 @@ object EngineBridge {
      *
      * 必须在 IO 线程调用；引擎侧并发 6，单个节点最多 10 秒（100 个最坏约 3 分钟）。
      */
-    fun testOpenVpnNodes(context: Context, ids: List<String>): List<NodeProbeResult> {
+    fun testOpenVpnNodes(context: Context, ids: List<String>): List<NodeProbeResult>? {
         if (ids.isEmpty()) return emptyList()
         // 订阅模式下握手测速也经订阅节点前置，与用户随后连接走的链路一致。
         // 提到函数级：下面写探测结果时要用它决定存到哪条链路的键下。
@@ -788,6 +788,12 @@ object EngineBridge {
             if (!o.optBoolean("ok", false)) {
                 note("[ui] 握手测速失败：${o.optString("error", "未知原因")}")
                 return emptyList()
+            }
+            // 引擎预检把名单全摘了（当前出口在用）：不是失败，界面要能区分，
+            // 不能再渲染成「引擎忙或调用失败」（2026-12-27 真机发现）。
+            if (o.optBoolean("skipped", false)) {
+                note("[ui] 当前出口在用，本轮测速已跳过（先断开或换一个出口再测）")
+                return null
             }
             stopped = o.optBoolean("stopped", false)
             val arr = o.optJSONArray("results") ?: JSONArray()

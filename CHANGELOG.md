@@ -7,6 +7,7 @@
 
 ### 修复
 - 断开/停止时取消正在跑的刷新 / 测速长任务：它们用自己的 ctx（不是连接用的那个），内部可能正在建 60s 预算的 WARP 前置。此前 `Disconnect` 不取消它，idle 状态下还会直接返回，表现就是「已经停止，日志还在刷握手 / 无可用端点」。现在在 `Disconnect` 入口统一取消，覆盖 App 停止、系统撤销 VPN、协议热切换等路径。
+- 断开后复位「当前出口不测」守卫，并区分测速文案：订阅模式 + OpenVPN 出口断开后，`openvpnIDs` 未清，上一轮用过的出口节点被永久拦截，且界面把「预检跳过」误报成「引擎忙或调用失败」。现在 `Disconnect`（idle 提前返回前）清 `openvpnIDs`（保留用户选择，下次连接由 Kotlin 重新写回），断开后该节点恢复可测；全跳过时返回哨兵并映射为 `{"ok":true,"skipped":true}`，界面显示「当前出口在用，本轮测速已跳过」。**连接中不测当前出口的保护不变**（同证书二次登录会踢掉在用会话）。
 
 ### 观察（复核结论，无代码改动）
 - 200s 连接无结果强制收尾维持不变：赛风总预算 150s + 单轮建隧道窗口最多 60s，0.2.60 压到 100s 曾误杀正常连接；防卡死靠每 10 秒进度日志与用户随时可点断开。
@@ -14,6 +15,8 @@
 
 ### 验证
 - 新增 `TestDisconnectCancelsRunningLongTask`（idle / connected 两种状态均断言长任务 ctx 被取消）；`go test ./...`、`go vet ./...` 全绿。
+- 新增 `TestClearOpenVPNExitGuard`（连接中跳过 → 断开后可测、wanted/Label/Country 保留）、`TestDisconnectClearsCurrentExitGuard`（idle 断开也清）、`TestTestOpenVPNNodesAllSkippedReturnsSentinel`；`go vet ./...`、`go test ./...` 全绿。
+- 待真机覆盖：「断开取消长任务」在断开瞬间有正在跑的刷新/测速长任务的场景，本轮日志未命中，复测时一并验证。
 
 ## 0.2.228
 
