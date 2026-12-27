@@ -1,9 +1,12 @@
 # 0.2.229 — 停止后取消旧长任务、断开复位出口守卫与 0.2.228 观察项复核
 
-- 版本：`0.2.229`（versionCode 232）· 分支 `xehn-android` · 代码提交 `4daad39`
-- CI：run `52054944572`（head `4daad39`）success（engine / apk ok，frontlive skipped）
+- 版本：`0.2.229`（versionCode 232）· 分支 `xehn-android` · 发版代码提交 `4daad39`
+- CI：run `52054944572`（head `4daad39`）success（engine / apk ok，frontlive skipped）；
+  之后只改 md（`paths-ignore` 命中），不触发新 run，APK 与本 tag 代码一致
 - 真机复测：2026-12-27 通过，三项守卫修复全部命中，无阻塞项
-- 发布资产：`xehn-0.2.229.apk`，sha256 以发版 run 的 `runs/<run>-apk.log`（`ci-status` 分支）为准
+- 发布资产：`xehn-0.2.229.apk`（91 MB）· sha256 `86be59f670f4ff0c3d2ceb25d384f72f90b667ffd26bbf7d770f879bcee90a89`
+- 资产来源：run `52054944572` 的 `xehn-apk` artifact，签名 v1 / v2 / v3 均通过，含 `psiphon/client.config`，
+  `versionCode='232' versionName='0.2.229'`
 
 0.2.228 已发布并完成真机冒烟；本版按 0.2.228 遗留观察项做最小修复，另修一处
 真机新发现的守卫复位缺失。回滚基线：`v0.2.228`（最新已验证正式版，2026-12-27
@@ -131,6 +134,9 @@
 守卫修复三项已真机验证通过，无阻塞项。回滚基线 `v0.2.228`，发布资产 `xehn-0.2.229.apk`。
 打 `v0.2.229` tag 并建 GitHub Release（发布凭据由用户确认），发布后用正式包做一次
 连接 / 断开 / 重连轻量冒烟。
+
+发布时核对：`sha256sum xehn-0.2.229.apk` 应为
+`86be59f670f4ff0c3d2ceb25d384f72f90b667ffd26bbf7d770f879bcee90a89`。
 
 ## 风险
 
