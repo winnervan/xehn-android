@@ -546,6 +546,27 @@ func (b *warpBackend) SetOpenVPNExit(enabled bool, ids []string, label, country 
 	b.mu.Unlock()
 }
 
+// errProbeSkippedCurrentExit 是「本轮测速名单全被当前出口守卫摘掉」的哨兵错误。
+//
+// 2026-12-27 真机发现：断开后 openvpnIDs 没有复位，守卫把上一轮用过的出口节点
+// 永久拦截，而界面把「预检跳过」渲染成「引擎忙或调用失败」。这里用哨兵把
+// 「预检跳过」和真正的测速失败区分开，Engine.TestOpenVPNNodes 据此返回
+// {"ok":true,"skipped":true}，界面才能给出正确文案。
+var errProbeSkippedCurrentExit = errors.New("本轮没有可测的节点：剩下的都是当前出口")
+
+// clearOpenVPNExit 只清「当前出口在用」的守卫（openvpnIDs）。
+//
+// 为什么只清 openvpnIDs：isCurrentEgress 只看它；openvpnWanted / Label / Country
+// 是用户选择，断开后保留，下次连接 Kotlin 会重新 SetOpenVPNExit 写回。
+// 调用点固定在 Engine.Disconnect（见那里的说明），不在 Close() 里 ——
+// Close() 还会在连接失败清理路径被调用，而 Disconnect 在 idle 时会提前返回，
+// 放 Close() 里会漏掉「断开时本就 idle」的情况。
+func (b *warpBackend) clearOpenVPNExit() {
+	b.mu.Lock()
+	b.openvpnIDs = nil
+	b.mu.Unlock()
+}
+
 // isCurrentEgress 判断某个 OpenVPN 节点 ID 是不是「当前正在用的出口」。
 //
 // 用途只有一个：**取证**。OpenVPN 服务端通常只保留同证书的一条会话，用同一份
@@ -1302,10 +1323,11 @@ func (b *warpBackend) TestOpenVPNNodes(
 			len(liveSkipped), strings.Join(liveSkipped, "、")))
 	}
 	if len(order) == 0 {
-		// 全被跳过不是错误：如实说清，并返回空结果（保持 ok:true 的形状，
-		// 免得界面把「没测」显示成「测速失败」）。
+		// 全被跳过不是测速失败：如实说清，并返回哨兵错误（Engine.TestOpenVPNNodes
+		// 据此返回 {"ok":true,"skipped":true}，界面显示「当前出口在用，已跳过」，
+		// 而不是把「没测」显示成「引擎忙或调用失败」）。
 		report("本轮没有可测的节点：剩下的都是当前出口 —— 先断开或换一个出口再测")
-		return []OpenVPNProbe{}, nil
+		return []OpenVPNProbe{}, errProbeSkippedCurrentExit
 	}
 	if handshake <= 0 {
 		handshake = defaultHandshakeTimeout

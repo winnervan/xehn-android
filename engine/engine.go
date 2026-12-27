@@ -745,6 +745,8 @@ func (e *Engine) PrepareAccounts(proto string) string {
 // Call it from a background thread, never from the UI thread.
 //
 // Returns JSON: {"ok":true,"results":[{"id":"..","ms":123,"ok":true,"error":""}]}
+// 名单全被「当前出口」守卫摘掉时返回 {"ok":true,"skipped":true,"results":[]} ——
+// 界面据此显示「当前出口在用，已跳过」，与「引擎忙或调用失败」区分开。
 func (e *Engine) TestOpenVPNNodes(idsCSV string, subMode bool) string {
 	wb := e.warpBackendOf()
 	if wb == nil {
@@ -786,6 +788,11 @@ func (e *Engine) TestOpenVPNNodes(idsCSV string, subMode bool) string {
 	probes, err := wb.TestOpenVPNNodes(ctx, ids, "", 0, subMode, func(s string) {
 		e.sess.logf("[probe] %s", s)
 	})
+	if errors.Is(err, errProbeSkippedCurrentExit) {
+		// 预检全跳过（当前出口在用）：不是失败，如实返回 skipped 标记，
+		// 界面显示「当前出口在用，已跳过」，不显示「引擎忙或调用失败」。
+		return `{"ok":true,"skipped":true,"results":[],"stopped":false}`
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			e.sess.logf("[engine] 测速已停止：%v", ctx.Err())
@@ -2412,6 +2419,14 @@ func (e *Engine) Disconnect() (err error) {
 	// （60s 预算）。不取消就会出现「已经停止，日志还在刷握手 / 无可用端点」
 	// 的残留；而且当前状态是 idle 时本函数后面会直接返回，所以必须放在最前面。
 	e.CancelLongTask()
+	// 2026-12-27：断开时清掉「当前出口在用」守卫（warpBackend.openvpnIDs）。
+	// 守卫只防「连接中测当前出口把在用会话踢掉」，断开后没有在用会话，不清的话
+	// 上一轮用过的出口节点被永久拦截，界面还把「预检跳过」误报成「引擎忙或调用失败」。
+	// 必须放在 idle 提前返回之前（idle 时 Disconnect 也照清），且不动
+	// openvpnWanted/Label/Country —— 下次连接 Kotlin 会重新 SetOpenVPNExit 写回。
+	if wb := e.warpBackendOf(); wb != nil {
+		wb.clearOpenVPNExit()
+	}
 	// 断开就把「待重连」和出口附加信息一起清掉：needRecover 是粘滞标记，
 	// 不清的话看门狗每 5 秒都会再重连一次（真机日志里 3 次重连叠在一起）。
 	e.sess.clearNeedsRecover()

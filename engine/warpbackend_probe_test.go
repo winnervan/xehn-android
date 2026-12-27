@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/xhwarp/android-engine/warp"
 )
 
 // TestTestOpenVPNNodesEmpty 保证「没给节点」这一路不会被当成一次真的探测：
@@ -38,5 +41,23 @@ func TestProbeSummary(t *testing.T) {
 	bad := probeSummary(OpenVPNProbe{ID: "x", OK: false, Error: "AUTH_FAILED"})
 	if !strings.Contains(bad, "失败") || !strings.Contains(bad, "AUTH_FAILED") {
 		t.Fatalf("失败结果格式不对: %q", bad)
+	}
+}
+
+// 2026-12-27：测速名单全被「当前出口」守卫摘掉时，必须返回哨兵错误，
+// 让 Engine.TestOpenVPNNodes 能区分「预检跳过」与真正的测速失败，
+// 界面才不会把跳过渲染成「引擎忙或调用失败」。
+func TestTestOpenVPNNodesAllSkippedReturnsSentinel(t *testing.T) {
+	b := &warpBackend{workDir: t.TempDir()}
+	// 造一个缓存里存在配置的当前出口节点（跳过判据发生在建上游之前，不碰网络）。
+	b.vpnGate = &warp.VPNGateCache{
+		Nodes: []warp.VPNGateNode{{ID: "jp-live", Config: "client\nremote example.com\n"}},
+	}
+	b.SetOpenVPNExit(true, []string{"jp-live"}, "JP家宽01", "JP")
+	report := func(string) {}
+
+	_, err := b.TestOpenVPNNodes(context.Background(), []string{"jp-live"}, "", 0, false, report)
+	if !errors.Is(err, errProbeSkippedCurrentExit) {
+		t.Fatalf("名单全被当前出口摘掉必须返回哨兵错误：%v", err)
 	}
 }

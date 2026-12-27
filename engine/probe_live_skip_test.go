@@ -43,3 +43,56 @@ func TestProbeSkipLiveIDs(t *testing.T) {
 		t.Fatalf("空输入应返回空：keep=%v skipped=%v", keep, skipped)
 	}
 }
+
+// 2026-12-27：断开后「当前出口不测」守卫必须复位。
+//
+// 真机发现：订阅模式 + OpenVPN 出口断开后 openvpnIDs 没有清，上一轮用过的
+// 出口节点被永久拦截；界面还把「预检跳过」渲染成「引擎忙或调用失败」。
+// 这里锁住：clearOpenVPNExit 只清 openvpnIDs，连接中保护（跳过在用出口）
+// 不变，断开后该节点恢复可测。
+func TestClearOpenVPNExitGuard(t *testing.T) {
+	b := &warpBackend{}
+	b.SetOpenVPNExit(true, []string{"jp-live"}, "JP家宽01", "JP")
+
+	// 连接中：当前出口必须被判为在用、测速必须被跳过（保护不能回退）。
+	if !b.isCurrentEgress("jp-live") {
+		t.Fatal("设置出口后，当前出口必须被判为在用")
+	}
+	if _, skipped := probeSkipLiveIDs([]string{"jp-live"}, b.isCurrentEgress); len(skipped) != 1 {
+		t.Fatal("连接中测当前出口必须被跳过")
+	}
+
+	b.clearOpenVPNExit()
+
+	// 断开后：守卫复位，节点恢复可测。
+	if b.isCurrentEgress("jp-live") {
+		t.Fatal("断开后守卫必须复位：当前出口不再被判为在用")
+	}
+	keep, skipped := probeSkipLiveIDs([]string{"jp-live"}, b.isCurrentEgress)
+	if len(keep) != 1 || len(skipped) != 0 {
+		t.Fatalf("断开后当前出口必须可测：keep=%v skipped=%v", keep, skipped)
+	}
+	// 只清守卫：用户选择保留，下次连接 Kotlin 会重新 SetOpenVPNExit 写回。
+	if !b.openvpnWanted || b.openvpnLabel != "JP家宽01" || b.openvpnCountry != "JP" {
+		t.Fatal("clearOpenVPNExit 不该动 openvpnWanted/Label/Country")
+	}
+}
+
+// Engine.Disconnect 是守卫复位的调用点：idle 时 Disconnect 会提前返回，
+// 清除必须发生在提前返回之前，否则「断开时本就 idle」会漏清。
+func TestDisconnectClearsCurrentExitGuard(t *testing.T) {
+	e := NewEngine(t.TempDir())
+	wb := &warpBackend{}
+	e.setBackend(wb)
+	wb.SetOpenVPNExit(true, []string{"jp-live"}, "JP家宽01", "JP")
+
+	if err := e.Disconnect(); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if wb.isCurrentEgress("jp-live") {
+		t.Fatal("Disconnect 必须清掉当前出口守卫（idle 提前返回也照清）")
+	}
+	if keep, skipped := probeSkipLiveIDs([]string{"jp-live"}, wb.isCurrentEgress); len(keep) != 1 || len(skipped) != 0 {
+		t.Fatalf("断开后测当前节点不应被跳过：keep=%v skipped=%v", keep, skipped)
+	}
+}
