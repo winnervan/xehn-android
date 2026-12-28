@@ -478,6 +478,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 		baseEndpoint = baseSess.Endpoint
 		b.rememberEndpoint(req.Proto, baseEndpoint)
+		report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", baseEndpoint))
 		// 换端点 = 换会话：重握手计数不许从上一条继承（0.2.180）。
 		fw.noteEndpoint(baseEndpoint)
 

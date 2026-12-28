@@ -375,7 +375,7 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 		}
 	}
 
-	tn, err := newTunnel(run)
+	tn, err := newTunnelForDial(run)
 	if err != nil {
 		return nil, fmt.Errorf("初始化 %s 隧道失败: %w", o.Proto, err)
 	}
@@ -508,6 +508,10 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			}
 			attempts++
 			endpoint := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+			// 0.2.230：「上次成功的端点」（Prefer）握手 + 出口验证都过了就直接用，
+			// 不再量速 —— 用户要求「连接先试它，通了直接用，不通才走完整试检」。
+			// 量速（6s 起、不足还要复测）只会让命中缓存的连接白等。
+			cachedHit := o.Prefer != "" && endpoint == o.Prefer
 			// **单端点试检预算要按剩余时间摊开**（0.2.187）。
 			//
 			// 0.2.186 真机原文（一次 60 秒、零收获）：
@@ -527,7 +531,11 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 					tryBudget, o.HandshakeTimeout))
 			}
 			if !tn.handshake(ctx, endpoint, tryBudget) {
-				o.report(fmt.Sprintf("%s 握手没完成（预算 %s），换下一个端点", endpoint, tryBudget))
+				if cachedHit {
+					o.report(fmt.Sprintf("缓存命中端点 %s 握手没完成（预算 %s），改为完整试检", endpoint, tryBudget))
+				} else {
+					o.report(fmt.Sprintf("%s 握手没完成（预算 %s），换下一个端点", endpoint, tryBudget))
+				}
 				continue
 			}
 			o.report(fmt.Sprintf("%s 握手成功，验证出口…", endpoint))
@@ -537,7 +545,11 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 				// 握手成功但过不了数据 —— 这正是「连上了却打不开网页」的那类
 				// 半死端点，继续换下一个，绝不报成功。
 				lastErr = fmt.Errorf("%s 握手成功但数据面不通（%s）", endpoint, why)
-				o.report(fmt.Sprintf("%s 数据面不通（%s），换下一个", endpoint, why))
+				if cachedHit {
+					o.report(fmt.Sprintf("缓存命中端点 %s 数据面不通（%s），改为完整试检", endpoint, why))
+				} else {
+					o.report(fmt.Sprintf("%s 数据面不通（%s），换下一个", endpoint, why))
+				}
 				continue
 			}
 			// 速度门槛：端点池里既有 17 MB/s 的好端点，也有 0.7 MB/s 的坏端点
@@ -550,10 +562,6 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			var verifiedBps int64
 			bps := int64(0)
 			haveBps := false
-			// 0.2.230：「上次成功的端点」（Prefer）握手 + 出口验证都过了就直接用，
-			// 不再量速 —— 用户要求「连接先试它，通了直接用，不通才走完整试检」。
-			// 量速（6s 起、不足还要复测）只会让命中缓存的连接白等。
-			cachedHit := endpoint == o.Prefer && endpoint != ""
 			if !cachedHit && o.MinSpeedBps > 0 && speedTried < speedTries {
 				if tn.stack() != nil {
 					bps, haveBps = measureUnderlayBps(ctx, tn, 4, 6*time.Second), true
@@ -640,7 +648,7 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			// 阶段耗时（0.2.230）：WARP 试检从开始选点到这一刻（握手 + 出口验证）。
 			how := "完整试检"
 			if cachedHit {
-				how = "命中上次成功端点"
+				how = "缓存命中"
 			}
 			o.report(fmt.Sprintf("[耗时] WARP 试检 %dms（端点 %s，%s）",
 				time.Since(selectStart).Milliseconds(), endpoint, how))
@@ -861,6 +869,9 @@ func candidates(o Options) ([]netip.Addr, error) {
 var (
 	egressProbeStrictFn = egressProbeReasonStrict
 	stackDialedAliveFn  = stackDialedAlive
+	// newTunnelForDial 建 WG/AWG 隧道（测试可替换成假隧道，验证「缓存命中先试
+	// 上次成功端点、不通才完整试检」的动作顺序）。
+	newTunnelForDial = newTunnel
 )
 
 // verifyCandidateEgress evaluates egress readiness for a dialed candidate tunnel.

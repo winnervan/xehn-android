@@ -5490,6 +5490,7 @@ func (b *warpBackend) connectPlainWARP(
 	}
 	// 记住这个能用的端点，下次连接直接先试它。
 	b.rememberEndpoint(req.Proto, sess.Endpoint)
+	report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", sess.Endpoint))
 
 	// 隧道 UDP socket 的实际缓冲只打一次（诊断「下行满速、上行几兆」用）。
 	// snd 很小说明 SetWriteBuffer 一档都没设上 —— 那是上行被压死的常见原因
