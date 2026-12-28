@@ -70,9 +70,11 @@ func (b *warpBackend) buildWARPOpenVPNEgress(
 	want := 1 + nativeEgressAltCount
 	cfgs := make([]warp.OpenVPNConfig, 0, want)
 	nodeIDs := make([]string, 0, want)
+	seen := make(map[string]bool, len(ids))
 	tcpN, udpN := 0, 0
 	var lastErr error
 	for _, id := range ids {
+		seen[id] = true
 		if len(cfgs) >= want {
 			break
 		}
@@ -99,6 +101,54 @@ func (b *warpBackend) buildWARPOpenVPNEgress(
 		}
 		cfgs = append(cfgs, cfg)
 		nodeIDs = append(nodeIDs, id)
+	}
+	// 0.2.234：App 交来的同国候选可能不足 16 个。渲染不足时从节点池补满，
+	// 同国优先、不够再跨区（跨区数量在日志里写明）；补进来的节点走同一套
+	// 解析 + 原生出口校验，不把无效配置塞进预热。
+	if len(cfgs) < want {
+		country := b.openvpnCountryLocked()
+		before := len(cfgs)
+		sameAdded := 0
+		for _, n := range b.egressTopUpPool(country, seen) {
+			if len(cfgs) >= want {
+				break
+			}
+			if seen[n.ID] {
+				continue
+			}
+			seen[n.ID] = true
+			cfg, err := warp.ParseOpenVPNConfig(n.Config)
+			if err != nil {
+				lastErr = fmt.Errorf("节点池节点 %s 的配置无法解析: %w", n.ID, err)
+				report(lastErr.Error())
+				continue
+			}
+			if _, err := nativeOpenVPNProxy(cfg, capMTU); err != nil {
+				lastErr = fmt.Errorf("节点池节点 %s 不能作为原生出口: %w", n.ID, err)
+				report(lastErr.Error())
+				continue
+			}
+			if normalizeOVPNProto(cfg.Proto) == "tcp" {
+				tcpN++
+			} else {
+				udpN++
+			}
+			cfgs = append(cfgs, cfg)
+			nodeIDs = append(nodeIDs, n.ID)
+			if country != "" && strings.EqualFold(n.CC, country) {
+				sameAdded++
+			}
+		}
+		if added := len(cfgs) - before; added > 0 {
+			report(fmt.Sprintf(
+				"OpenVPN 出口：渲染候选 %d 个不足 %d，从节点池补入 %d 个（同国 %d，跨区 %d），共 %d 个",
+				before, want, added, sameAdded, added-sameAdded, len(cfgs)))
+		}
+		if len(cfgs) < want {
+			report(fmt.Sprintf(
+				"OpenVPN 出口：节点池补位后有效候选仍不足 %d 个（当前 %d 个）",
+				want, len(cfgs)))
+		}
 	}
 	if len(cfgs) == 0 {
 		if lastErr == nil {
@@ -167,12 +217,12 @@ const (
 	frontProbeTimeoutMs = 2500
 
 	// nativeWARPModeConnectBudget 是「WARP 前置 + OpenVPN 出口」这一整轮连接的总预算
-	// （0.2.230）。
+	// （0.2.230 起，0.2.234 收紧）。
 	//
-	// 用户验收：**失败轮 ≤30 秒报错**。这条路径上的各段（WARP 前置试检、出口预热
-	// 20s、出口校验 12s）原来各管各的，叠起来能拖到几十秒；这里给一个总 deadline，
-	// 到点就报「连接超时」。成功轮远用不到它（目标 ≤10s），留 25s 给慢网余量。
-	nativeWARPModeConnectBudget = 25 * time.Second
+	// 用户验收（0.2.234）：**失败轮 ≤15 秒报错**（候选握手另有 8s 总预算，超时
+	// 立即失败换下一轮）。这条路径上的各段原来各管各的，叠起来能拖到几十秒；
+	// 这里给一个总 deadline，到点就报「连接超时」。成功轮远用不到它（目标 ≤10s）。
+	nativeWARPModeConnectBudget = 15 * time.Second
 
 	// nativeWARPHandshakeTimeout 是 WARP 前置单端点握手预算（0.2.232）。
 	//

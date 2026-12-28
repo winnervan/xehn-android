@@ -348,6 +348,53 @@ func (b *warpBackend) VPNGateNodeConfig(id string) string {
 	return ""
 }
 
+// vpnGatePoolNodes 返回 VPN Gate 节点池的完整快照（含 .ovpn 配置原文）。
+// 缓存未加载时按 VPNGateNodeConfig 的同一套逻辑读盘；返回副本，调用方可以
+// 在锁外遍历（节点池整体替换，不会原地改切片里的节点）。
+func (b *warpBackend) vpnGatePoolNodes() []warp.VPNGateNode {
+	b.mu.Lock()
+	c := b.vpnGate
+	b.mu.Unlock()
+	if c == nil {
+		c = warp.LoadVPNGateCache(b.vpnGatePath())
+		if c == nil {
+			return nil
+		}
+		b.mu.Lock()
+		b.vpnGate = c
+		b.mu.Unlock()
+	}
+	out := make([]warp.VPNGateNode, len(c.Nodes))
+	copy(out, c.Nodes)
+	return out
+}
+
+// egressTopUpPool 返回可用于补满出口候选的节点池条目：先同国、再其余
+// （跨区放最后）。seen 里的 ID 一律跳过 —— 不管它最终是否有效，避免把
+// 已经尝试/解析失败的节点重复塞进渲染候选。
+//
+// wantCountry 是用户在 App 里选的国家码（b.openvpnCountry，通常形如 JP）。
+func (b *warpBackend) egressTopUpPool(wantCountry string, seen map[string]bool) []warp.VPNGateNode {
+	pool := b.vpnGatePoolNodes()
+	if len(pool) == 0 {
+		return nil
+	}
+	cc := strings.TrimSpace(wantCountry)
+	same := make([]warp.VPNGateNode, 0, len(pool))
+	other := make([]warp.VPNGateNode, 0, len(pool))
+	for _, n := range pool {
+		if n.ID == "" || n.Config == "" || seen[n.ID] {
+			continue
+		}
+		if cc != "" && strings.EqualFold(strings.TrimSpace(n.CC), cc) {
+			same = append(same, n)
+		} else {
+			other = append(other, n)
+		}
+	}
+	return append(same, other...)
+}
+
 // RefreshVPNGateNodes 抓一轮节点并落盘。**阻塞**，调用方要放到后台线程。
 //
 // subMode=true（用户选的是订阅模式）时**不建 WARP**：起一个只有 mixed-port 的

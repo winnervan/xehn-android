@@ -15,6 +15,8 @@ func TestAccountRelatedFailureOpenVPNRelayIsNotAccount(t *testing.T) {
 			`出口在 8s 内没能开始转发: Timeout → https://1.1.1.1/cdn-cgi/trace）`,
 		`试了 3 个 OpenVPN 中继都没能开始转发（最后一个错误：` +
 			`出口在 8s 内没能开始转发: Timeout → http://8.8.8.8/）`,
+		// 0.2.234：候选握手 8 秒总预算用尽，同样是中继的事，不该丢账号。
+		"候选握手总预算 8s 用尽（OpenVPN 中继未能在预算内通过握手）：候选握手总预算用尽",
 		// 旧判据唯一能匹配上的那种措辞，不能因为改判据而丢掉。
 		"没有可用的 OpenVPN 节点",
 	}

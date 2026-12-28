@@ -26,6 +26,7 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -92,6 +93,13 @@ const (
 	// 11s 的锚点取 `nativeOpenVPNWarmupWindowSolo`（12s）之下：既能覆盖 8–10s
 	// 的正常预热，又仍然比满窗短一截。
 	nativeOpenVPNWarmupWindowDead = 11 * time.Second
+
+	// nativeWarmupTotalBudget 是候选并行握手的**总预算**（0.2.234）。
+	//
+	// 用户要求：候选握手总预算封顶 8 秒，超时直接失败换下一轮，不许再等
+	// 满单个候选 20s 的窗口。所有候选共享这一个 deadline：到点取消其余
+	// 预热、放弃 mixed-port 复核，立即返回失败，由上层换下一轮节点。
+	nativeWarmupTotalBudget = 8 * time.Second
 
 	// nativeOpenVPNWarmupReqTimeout 是单次预热请求的上限。
 	//
@@ -200,6 +208,26 @@ const (
 	// WARP/直连（warp=on 或国家不符）才把 subEgressLeak 写进快照让 App 熔断。
 	nativeEgressVerifyQuick = time.Second
 )
+
+// errCandidateWarmupBudget 是「候选并行握手的 8 秒总预算用尽」的哨兵错误。
+// 调用方按普通失败处理（换下一轮），**不能**当成前置问题去重试同一个前置。
+var errCandidateWarmupBudget = errors.New("候选握手总预算用尽")
+
+// candidateWarmupBudgetError 把预算到点转成对外错误：父 ctx 自己取消就
+// 原样返回取消原因，否则打印一行预算用尽日志并返回哨兵错误。
+func candidateWarmupBudgetError(parent context.Context, report func(string)) error {
+	if parent != nil && parent.Err() != nil {
+		return parent.Err()
+	}
+	if report != nil {
+		report(fmt.Sprintf(
+			"OpenVPN 出口：候选握手总预算 %s 用尽（没有候选在窗口内通过），"+
+				"本轮直接失败、换下一轮（不再等满单个候选窗口）",
+			nativeWarmupTotalBudget))
+	}
+	return fmt.Errorf("候选握手总预算 %s 用尽（OpenVPN 中继未能在预算内通过握手）：%w",
+		nativeWarmupTotalBudget, errCandidateWarmupBudget)
+}
 
 // fetchEgressTrace 取出口 trace：正常走 subout.FetchTraceViaIP（经 mixed-port 打
 // 1.1.1.1 的字面 IP trace），测试可用 b.egressTraceFn 替换。
@@ -333,7 +361,9 @@ func (b *warpBackend) buildNativeOpenVPNEgress(
 	// 以前是一边解析一边收工：拿满 3 个就 break —— 于是 Kotlin 把 udp 排前面之后，
 	// tcp 中继永远进不了这三个名额。
 	parsed := make([]egressCandidate, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
+		seen[id] = true
 		raw := b.VPNGateNodeConfig(id)
 		if raw == "" {
 			report(fmt.Sprintf("节点 %s 的配置不在缓存里，跳过", id))
@@ -353,6 +383,47 @@ func (b *warpBackend) buildNativeOpenVPNEgress(
 			continue
 		}
 		parsed = append(parsed, egressCandidate{id: id, cfg: cfg})
+	}
+	// 0.2.234：App 交来的候选不足 16 个时，从节点池补满再排序/预热。
+	// 同国优先、不够再跨区，补入数量与跨区数量写日志留档。
+	if len(parsed) < want {
+		country := b.openvpnCountryLocked()
+		before := len(parsed)
+		sameAdded := 0
+		for _, n := range b.egressTopUpPool(country, seen) {
+			if len(parsed) >= want {
+				break
+			}
+			if seen[n.ID] {
+				continue
+			}
+			seen[n.ID] = true
+			cfg, err := warp.ParseOpenVPNConfig(n.Config)
+			if err != nil {
+				lastErr = fmt.Errorf("节点池节点 %s 的配置无法解析: %w", n.ID, err)
+				report(lastErr.Error())
+				continue
+			}
+			if _, err := nativeOpenVPNProxy(cfg, capMTU); err != nil {
+				lastErr = fmt.Errorf("节点池节点 %s 不能作为原生出口: %w", n.ID, err)
+				report(lastErr.Error())
+				continue
+			}
+			parsed = append(parsed, egressCandidate{id: n.ID, cfg: cfg})
+			if country != "" && strings.EqualFold(n.CC, country) {
+				sameAdded++
+			}
+		}
+		if added := len(parsed) - before; added > 0 {
+			report(fmt.Sprintf(
+				"OpenVPN 出口：渲染候选 %d 个不足 %d，从节点池补入 %d 个（同国 %d，跨区 %d），共 %d 个",
+				before, want, added, sameAdded, added-sameAdded, len(parsed)))
+		}
+		if len(parsed) < want {
+			report(fmt.Sprintf(
+				"OpenVPN 出口：节点池补位后有效候选仍不足 %d 个（当前 %d 个）",
+				want, len(parsed)))
+		}
 	}
 	// 上一轮全灭 → 本轮优先 TCP 传输（0.2.189）。
 	parsed = orderCandidatesByProto(parsed, b.tcpFallbackWanted())
@@ -443,6 +514,9 @@ func orderCandidatesByProto(list []egressCandidate, wantTCP bool) []egressCandid
 //
 //	候选数 ≥ 2 → 20s（并行，谁先到用谁；慢的还有机会）
 //	候选数 = 1 → 12s（不存在「先到」，等满 20s 只是把失败轮拖长）
+//
+// 0.2.234 起调用点还会用 nativeWarmupTotalBudget（8s）截断这个窗口：这里
+// 只表示「单个候选最多愿意等多久」，整轮并行握手不会超过 8 秒。
 func nativeWarmupWindowFor(candidates int) time.Duration {
 	// **单候选不再给短窗**（0.2.211）。
 	//
@@ -826,7 +900,9 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	//
 	// 串行唯一的理由是「换中继要切出口组」，但那一步在**选完赢家之后**做一次就够。
 	results := make(chan warmResult, len(cands.NodeIDs))
-	wctx, wcancel := context.WithCancel(ctx)
+	// 0.2.234：候选握手总预算 8 秒。整个并行预热（含 mixed-port 复核）共用
+	// 这一个 deadline；到点立即取消其余候选、直接返回失败，不再等满 20s。
+	wctx, wcancel := context.WithTimeout(ctx, nativeWarmupTotalBudget)
 	defer wcancel()
 	spawned := 0
 	for i, nodeID := range cands.NodeIDs {
@@ -845,6 +921,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		window := nativeWarmupWindowFor(len(cands.NodeIDs))
 		if b.openVPNRecentlyFailed(nodeID) {
 			window = nativeOpenVPNWarmupWindowDead
+		}
+		// 单个候选窗口再长也不能越过整轮 8 秒总预算（0.2.234）。
+		if window > nativeWarmupTotalBudget {
+			window = nativeWarmupTotalBudget
 		}
 		go func(i int, exitName, nodeID string, window time.Duration) {
 			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
@@ -887,12 +967,17 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 
 collect:
 	for {
+		// 预算到点优先收手：结果通道里即使已经堆了一批「被取消」的失败，
+		// 也不再逐条处理/写失败记忆，直接失败交给上层换下一轮。
+		if wctx.Err() != nil {
+			return candidateWarmupBudgetError(ctx, report)
+		}
 		if remaining <= 0 {
 			break collect
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-wctx.Done():
+			return candidateWarmupBudgetError(ctx, report)
 		case <-localTicker.C:
 			if b.localSessionFailureSeen("") {
 				report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
@@ -1034,6 +1119,12 @@ collect:
 		}
 	}
 
+	// 并行预热阶段已经到点（预算用尽）→ 直接失败换下一轮，不进入
+	// mixed-port 串行复核（那会再烧一个 20s 窗口）。
+	if wctx.Err() != nil {
+		return candidateWarmupBudgetError(ctx, report)
+	}
+
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有尝试任何节点")
 	}
@@ -1098,10 +1189,20 @@ collect:
 		confirmName, confirmNode := pickConfirmExit(cands,
 			ow.evidencedExitName(), ow.nodeOfExit(ow.evidencedExitName()))
 		if confirmName != "" {
+			// 复核也要留在 8 秒总预算里：剩余时间不够就不启动，交给上层换下一轮。
+			warmWindow := nativeOpenVPNWarmupWindow
+			if dl, ok := wctx.Deadline(); ok {
+				if rem := time.Until(dl); rem < warmWindow {
+					warmWindow = rem
+				}
+			}
+			if warmWindow <= 0 {
+				return candidateWarmupBudgetError(ctx, report)
+			}
 			if err := b.switchNativeEgressExit(apiPort, confirmName); err == nil {
-				if b.warmupNativeViaMixedPort(ctx, mixedPort, confirmNode,
-					nativeOpenVPNWarmupWindow, report) == nil {
-					if derr := b.confirmEgressDataPlane(ctx, mixedPort, confirmNode, report); derr == nil {
+				if b.warmupNativeViaMixedPort(wctx, mixedPort, confirmNode,
+					warmWindow, report) == nil {
+					if derr := b.confirmEgressDataPlane(wctx, mixedPort, confirmNode, report); derr == nil {
 						report(fmt.Sprintf(
 							"mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", confirmNode))
 						b.markNativeEgressReady(confirmNode)
@@ -1110,6 +1211,9 @@ collect:
 				}
 			}
 		}
+	}
+	if wctx.Err() != nil {
+		return candidateWarmupBudgetError(ctx, report)
 	}
 	// 全灭：记住这一轮，下一次优先试 TCP 传输的中继（0.2.189）。
 	//
