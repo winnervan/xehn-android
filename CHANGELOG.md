@@ -3,6 +3,38 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.233
+
+### 优化（连接耗时账目补齐 + 注册预算封顶）
+- **连接分项账目（`engine/connect_timing.go`）**：`[diag] 连接结束 … 耗时=…` 同时打毫秒
+  （`（%dms）`），并在其后打印六项 `[耗时] 分项`：**账号准备 / tun 建立 / 前置交接 /
+  候选握手 / 出口校验 / 其余**，最后一行 `[耗时] 分项合计` 与「连接结束」的毫秒数
+  严格相等。「其余」= 总耗时 − 已计五项（按毫秒取整；若计时意外重叠则从最大项裁剪，
+  保证永远非负、总和相等）。
+  - 账号准备：`loadOrRegisterAccount` 全程；
+  - tun 建立：WARP+OpenVPN 内核接管系统 tun（dup → 内核入站 → REST API 就绪），
+    以及 OpenVPN / Psiphon 的 `TunProvider` 建 tun 回调；
+  - 前置交接：WARP 拨号（含试检/缓存命中）→ 交给内核 → 交接数据面探测；
+    纯 WARP 的拨号也计入这一段；
+  - 候选握手 / 出口校验：已有两段耗时同步累加进账本，原有三条 `[耗时]` 日志保留。
+- **候选并行 16 + 实际并行数日志**：上一版已把宽度提到 16；本轮在预热开始时先打
+  `OpenVPN 出口：候选预热并行数 N（渲染候选 M 个，上限 16）`（N 为本轮真实起的
+  goroutine 数，全灭轮也可见），首个通过那条仍打印 `并行 N 个候选`。
+- **注册失败重试总预算 10 秒**：`registerWithRetry` 统一调用
+  `registerWithRetryBudget(ctx, 10s, …)`，总预算包含所有重试与间隔；每次尝试的
+  client 超时 = 剩余时间 ÷ 未试次数。到点立即返回「注册重试总预算 10s 已用尽」，
+  `LoadOrRegisterAccount` 直接沿用本地旧凭据继续连接（不删文件、不清内存账号），
+  不再出现 3×15s 拖到 40 秒的情况。
+
+### 验证
+- 新增 `engine/connect_timing_test.go`：五项+其余之和等于总耗时、重叠时裁剪后仍相等、
+  假后端完整 Connect 日志六项齐全且分项之和 = 连接结束耗时。
+- 新增 `engine/warp/register_retry_test.go` 用例：总预算常量 10s、短预算下立即收手并
+  返回「总预算」错误、挂起代理下 `LoadOrRegisterAccount` 10s 内回退旧账号；原有重试
+  3 次 / 第 3 次成功 / 取消即停 / 旧凭据保留用例保留。
+- `go test -count=1 ./...`、`go vet ./...` 全绿（本机 proot 下 `-race` 的
+  ThreadSanitizer 不受支持，失败原因是环境 VMA 不支持，非测试结论）。
+
 ## 0.2.232
 
 ### 优化（连接速度，用户点名的两处）
