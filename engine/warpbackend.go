@@ -35,6 +35,10 @@ type warpBackend struct {
 	session        *warp.Session
 	psiphonSocksFn func() string
 	tunFD          int
+	// egressTraceFn 取出口 trace 的测试钩子（0.2.232）；nil 走 subout.FetchTraceViaIP。
+	// 做成实例字段而不是包级变量：后台补校验的 goroutine 会在测试结束后还在读，
+	// 包级变量被下一个用例改写就会在 -race 下报竞争。
+	egressTraceFn func(mixedPort int, timeout time.Duration) (subout.TraceInfo, error)
 	// 单端点握手超时，来自设置里的「连接超时（秒）」。
 	handshake time.Duration
 	// 账号在第一次连接时解析并缓存；后续连接（换端点、重连）不再走注册。

@@ -75,14 +75,6 @@ func newVerifyTestAPI(t *testing.T, fast map[string]time.Duration) (int, *[]stri
 	return port, &switched, srv.Close
 }
 
-// stubEgressTrace 替换 trace 钩子；返回还原函数。
-func stubEgressTrace(t *testing.T, fn func(port int, timeout time.Duration) (subout.TraceInfo, error)) func() {
-	t.Helper()
-	old := nativeEgressFetchTrace
-	nativeEgressFetchTrace = fn
-	return func() { nativeEgressFetchTrace = old }
-}
-
 func TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak(t *testing.T) {
 	apiPort, _, closeSrv := newVerifyTestAPI(t, map[string]time.Duration{
 		"warp-base":    0,
@@ -91,7 +83,7 @@ func TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak(t *testing.T) {
 	defer closeSrv()
 	mixedPort := apiPort + 1
 
-	restore := stubEgressTrace(t, func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
+	traceFn := func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
 		if timeout <= time.Second {
 			// 快判：比 1s 预算慢得多才回来 → 必然超时
 			time.Sleep(2 * time.Second)
@@ -99,10 +91,10 @@ func TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak(t *testing.T) {
 		}
 		// 后台补校验：出口正常（与节点同 IP）
 		return subout.TraceInfo{IP: "1.2.3.4", Country: "JP", Warp: "off"}, nil
-	})
-	defer restore()
+	}
 
 	b := &warpBackend{}
+	b.egressTraceFn = traceFn
 	b.mu.Lock()
 	b.subPorts = &subPorts{api: apiPort, mixed: mixedPort, group: "订阅出口"}
 	b.mu.Unlock()
@@ -161,7 +153,7 @@ func TestEgressQuickVerifyLeakFusesCandidateAndTriesNext(t *testing.T) {
 		mu    sync.Mutex
 		calls int
 	)
-	restore := stubEgressTrace(t, func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
+	traceFn := func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
 		if timeout <= time.Second {
 			mu.Lock()
 			calls++
@@ -172,10 +164,10 @@ func TestEgressQuickVerifyLeakFusesCandidateAndTriesNext(t *testing.T) {
 			}
 		}
 		return subout.TraceInfo{IP: "2.2.2.2", Country: "JP", Warp: "off"}, nil
-	})
-	defer restore()
+	}
 
 	b := &warpBackend{}
+	b.egressTraceFn = traceFn
 	b.mu.Lock()
 	b.subPorts = &subPorts{api: apiPort, mixed: mixedPort, group: "订阅出口"}
 	b.mu.Unlock()
@@ -219,7 +211,7 @@ func TestEgressBackgroundVerifyLeakSetsFuseSignal(t *testing.T) {
 	defer closeSrv()
 	mixedPort := apiPort + 1
 
-	restore := stubEgressTrace(t, func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
+	traceFn := func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
 		if timeout <= time.Second {
 			// 快判超时 → 先放行
 			time.Sleep(1500 * time.Millisecond)
@@ -227,10 +219,10 @@ func TestEgressBackgroundVerifyLeakSetsFuseSignal(t *testing.T) {
 		}
 		// 后台补校验：出口其实是 WARP
 		return subout.TraceInfo{IP: "104.28.1.1", Country: "CN", Warp: "on"}, nil
-	})
-	defer restore()
+	}
 
 	b := &warpBackend{}
+	b.egressTraceFn = traceFn
 	b.mu.Lock()
 	b.subPorts = &subPorts{api: apiPort, mixed: mixedPort, group: "订阅出口"}
 	b.mu.Unlock()

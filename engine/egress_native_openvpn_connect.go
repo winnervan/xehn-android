@@ -201,9 +201,14 @@ const (
 	nativeEgressVerifyQuick = time.Second
 )
 
-// nativeEgressFetchTrace 取出口 trace 的钩子（行为测试可替换）。
-// 正常路径就是 subout.FetchTraceViaIP：经 mixed-port 打 1.1.1.1 的字面 IP trace。
-var nativeEgressFetchTrace = subout.FetchTraceViaIP
+// fetchEgressTrace 取出口 trace：正常走 subout.FetchTraceViaIP（经 mixed-port 打
+// 1.1.1.1 的字面 IP trace），测试可用 b.egressTraceFn 替换。
+func (b *warpBackend) fetchEgressTrace(mixedPort int, timeout time.Duration) (subout.TraceInfo, error) {
+	if b != nil && b.egressTraceFn != nil {
+		return b.egressTraceFn(mixedPort, timeout)
+	}
+	return subout.FetchTraceViaIP(mixedPort, timeout)
+}
 
 // egressProbeURLs 是「出口能不能过数据」的探测目标，**按顺序轮换**（0.2.150）。
 //
@@ -1246,7 +1251,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 		}
 		// 第一段：字面 IP 的 trace（不依赖 DNS，出口刚起来这一刻最可靠），
 		// 拿到就立刻显示，界面不必为运营商标注多等几秒。
-		if trace, err := nativeEgressFetchTrace(mixed, 8*time.Second); err == nil && trace.IP != "" {
+		if trace, err := b.fetchEgressTrace(mixed, 8*time.Second); err == nil && trace.IP != "" {
 			leak := ""
 			if trace.Warp == "on" {
 				// 出口本该是中继，trace 却说流量从 WARP 出去 —— 中继没在转发，
@@ -1407,7 +1412,7 @@ func (b *warpBackend) confirmEgressDataPlaneQuick(
 	}
 	ch := make(chan quickResult, 1)
 	go func() {
-		tr, err := nativeEgressFetchTrace(mixedPort, nativeEgressVerifyQuick)
+		tr, err := b.fetchEgressTrace(mixedPort, nativeEgressVerifyQuick)
 		ch <- quickResult{trace: tr, err: err}
 	}()
 	timer := time.NewTimer(nativeEgressVerifyQuick)
