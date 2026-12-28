@@ -3,6 +3,33 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.234
+
+### 优化（候选补满 + 候选握手 8 秒总预算）
+- **候选不足 16 时从节点池补满**：`buildWARPOpenVPNEgress` 与
+  `buildNativeOpenVPNEgress` 在有效候选不足 `1 + nativeEgressAltCount`（16）时，
+  按 ID 去重后从 VPN Gate 节点池（含 .ovpn 配置原文）补位：用户选的国家优先，
+  同国不够才跨区，跨区数量写日志。补入节点走同一套解析 + `nativeOpenVPNProxy`
+  校验，无效配置不进入渲染。日志形如
+  `OpenVPN 出口：渲染候选 N 个不足 16，从节点池补入 M 个（同国 X，跨区 Y），共 … 个`。
+- **候选握手总预算 8 秒**：`verifyNativeOpenVPNEgress` 的并行预热共用一个 8s
+  deadline（`nativeWarmupTotalBudget`）；单候选窗口截到 ≤8s；到点立即取消其余候选、
+  不再进入 mixed-port 20s 复核，返回 `errCandidateWarmupBudget`
+  （日志 `候选握手总预算 8s 用尽`，错误文本含「OpenVPN 中继」不算账号失败），
+  直接失败换下一轮。
+- **整轮失败预算 25s → 15s**：`nativeWARPModeConnectBudget` 收紧到 15s，
+  对应验收「缓存命中成功轮 ≤10 秒、失败轮 ≤15 秒报错」。
+
+### 验证
+- 新增 `engine/egress_topup_budget_test.go`：
+  - WARP+OpenVPN 2 个候选 → 从池补到 16，原始候选在前、同国 10 个其次、跨区 4 个最后；
+  - 订阅模式 + OpenVPN 同样补到 16；
+  - 预算常量钉住 8s / 15s；
+  - 假控制器挂住出口握手时，`verifyNativeOpenVPNEgress` 约 8.0s 返回
+    `errCandidateWarmupBudget`，不再烧满 20s。
+- `account_failure_test.go` 增加「候选握手预算错误不计账号失败」用例。
+- `go test -count=1 ./...`、`go vet ./...` 全绿。
+
 ## 0.2.233
 
 ### 优化（连接耗时账目补齐 + 注册预算封顶）
