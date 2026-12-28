@@ -262,8 +262,11 @@ class WarpVpnService : VpnService() {
          *
          * 给满 8 个之后：引擎每轮渲染的 3 个名额都是**没失败过的**，三次点击最多
          * 覆盖 7 个不同中继，而不是同一批重放。
+         *
+         * 0.2.230：引擎把并行预热宽度提到 8（`1 + nativeEgressAltCount`），所以这里
+         * 跟着提到 10 —— 必须仍然严格大于名额数（8），否则失败记忆的重排又排不动。
          */
-        private const val OPENVPN_GROUP_CAP = 8
+        private const val OPENVPN_GROUP_CAP = 10
 
         /**
          * 出口测速要下载的字节数 —— 与电脑版 `openvpnSpeedProbeBytes` 一致（512 KiB）。

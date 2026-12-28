@@ -31,7 +31,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -134,20 +133,12 @@ const (
 	nativeFrontMinSpeedBps = 800_000
 	nativeFrontSpeedTries  = 2
 
-	// nativeRelayRankCollectWindow 是「第一条候选预热通过之后」的最长收集窗。
-	//
-	// 新逻辑：第一条通过后继续等剩余候选跑完再排名（0.2.223）。这个 3s 只用来
-	// 在候选迟迟不返回时报告进度、提醒正在等；真正结束收集的条件是「剩余候选
-	// 都出了结果」或「通过数到 nativeRelayRankMax」或总预算到点，不再因为
-	// 窗口到了就提前按已有成绩挑（那样会丢掉随后通过且更快的备选）。
-	nativeRelayRankCollectWindow = 3 * time.Second
-
-	// nativeRelayRankMax 是参与排名的最多候选数（3 条都要量就太久了）。
-	nativeRelayRankMax = 3
-
 	// nativeRelayRankWarmup / Window / Budget 是给**单条**候选量速的三段参数。
 	//
-	// 只用来排序，不需要精确值；用比通用测速更短的预热与采样窗把代价压下来：
+	// 0.2.230 起它只用于**连接成功后的后台记录**（measureRelayedSpeedBackground）：
+	// 连上之后在后台量一次当前出口、只写一行日志，不参与选路、不阻塞连接。
+	// 之前它还被用于连接期的「按实测速度挑一条」（rankWarmedRelays，已删除）。
+	// 用比通用测速更短的预热与采样窗把代价压下来：
 	// 400ms 预热 + 1.2s 采样，稳态中位数照样能把「169 KB/s」和「2600 KB/s」分开。
 	//
 	// **budget 必须大于 warmup + window + 建连时间**（0.2.204）。
@@ -278,13 +269,13 @@ func egressProbeURL(attempt int) string {
 //	[tunnel] 中继 jp-219.104.130.116-27073 未能起来（出口在 20s 内没能开始转发: Timeout）
 //	[tunnel] 并行预热全灭，且本轮没有任何出口完成过握手：跳过 mixed-port 复核
 //
-// 而同国候选池有 24 个、App 已经按 OPENVPN_GROUP_CAP=8 交了 8 个进来（0.2.212）——
-// 剩下 5 个**一次都没被试过**，只能靠用户再点一次连接才轮到。5 条并行预热把
-// 「一次点击能覆盖的中继数」从 3 提到 5，失败轮时长不变。
+// 而同国候选池有 24 个、App 已经按 OPENVPN_GROUP_CAP 交了 10 个进来（0.2.212）——
+// 剩下的候选**一次都没被试过**，只能靠用户再点一次连接才轮到。
 //
-// 成功路径不受影响：第一条通过后等剩余候选跑完再排名（最多 nativeRelayRankMax(3)
-// 条，0.2.223），与宽度无关。
-const nativeEgressAltCount = 4
+// 0.2.230：并行宽度 5 → 8（用户要求「最多 8 个候选同时握手」）。预热本来就是同时
+// 跑的，加宽不增加失败轮时长；成功路径同时改成「第一条预热通过就做出口校验、
+// 通过即用」，不再等其余候选、不再测速排名。
+const nativeEgressAltCount = 7
 
 // nativeEgressCandidates 是一次连接里渲染进配置的出口候选。
 type nativeEgressCandidates struct {
@@ -748,7 +739,7 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 }
 
 // warmResult 是一条候选出口的预热结果（0.2.203 从 verifyNativeOpenVPNEgress
-// 的局部类型提上来：排名阶段要单独成为一个方法，见 rankWarmedRelays）。
+// 的局部类型提上来；0.2.230 起不再用于排序，只用于失败说明与记录）。
 type warmResult struct {
 	idx  int
 	name string
@@ -757,120 +748,6 @@ type warmResult struct {
 	// window 是这条候选**实际拿到的**预热窗（0.2.210）。短窗超时和满窗超时
 	// 是完全不同的证据强度，失败记忆必须据此区分。
 	window time.Duration
-}
-
-// rankWarmedRelays 在「预热通过」的候选里按实测速度挑一条（0.2.203）。
-//
-// 为什么不再「谁先到就用谁」：真机 0.2.201 日志四轮**全部**是点选的先输、
-// 备选中继跑赢（第 3/3/3/2 个候选先到），而胜出者只保证「最先握上手」，
-// 吞吐却是 226 / 169 / 281 / 2600 KB/s —— 差了一个数量级。
-// 用户已确认「连接时间多几秒可以接受」。
-//
-// 流程：逐条把出口组切过去 → 经 mixed-port 量一小段速度 → 取最快的那条。
-// 量速本身就是「真的在转发」的证据，所以经由这条路选出的候选不必再单独确认
-// 数据面；只有全都量不出速度时才算这一轮失败（调用方会走复核路径）。
-//
-// 只有 1 条候选时完全退回旧行为（切过去 + 确认数据面），不多花一毫秒。
-func (b *warpBackend) rankWarmedRelays(
-	ctx context.Context, apiPort, mixedPort int, passed []warmResult, report func(string),
-) (warmResult, error) {
-	if len(passed) == 1 {
-		w := passed[0]
-		if err := b.switchNativeEgressExit(apiPort, w.name); err != nil {
-			return w, err
-		}
-		if derr := b.confirmEgressDataPlane(ctx, mixedPort, w.node, report); derr != nil {
-			if b.nodeFailureAllowed(derr.Error()) {
-				b.markOpenVPNFailed(w.node)
-			}
-			return w, derr
-		}
-		return w, nil
-	}
-
-	socksAddr := ""
-	if mixedPort > 0 {
-		if a, ok := warp.SocksAddrUsable(net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort))); ok {
-			socksAddr = a
-		}
-	}
-	if socksAddr == "" {
-		// 没有 mixed-port 就没法比较速度：退回「第一条 + 确认数据面」。
-		report("OpenVPN 出口：没有 mixed-port，无法比较候选速度，用第一条通过的")
-		return b.rankWarmedRelays(ctx, apiPort, 0, passed[:1], report)
-	}
-
-	report(fmt.Sprintf("OpenVPN 出口：预热通过 %d 条，按实测速度挑一条（每条量 %s，多花几秒）",
-		len(passed), nativeRelayRankBudget))
-	// 逐条量速；量不出来（= 握手成功但不转发）的记进失败记忆，下一轮排后面。
-	type scored struct {
-		w   warmResult
-		bps int64
-	}
-	var ok []scored
-	for i, w := range passed {
-		if err := ctx.Err(); err != nil {
-			return passed[0], err
-		}
-		if err := b.switchNativeEgressExit(apiPort, w.name); err != nil {
-			report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 切组失败（%v），跳过",
-				i+1, len(passed), w.node, err))
-			continue
-		}
-		bps, why := warp.MeasureViaLocalSocksTuned(ctx, socksAddr, nativeRelayRankStreams,
-			nativeRelayRankWarmup, nativeRelayRankWindow, nativeRelayRankBudget)
-		if bps <= 0 {
-			report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 量不出速度（%s），跳过",
-				i+1, len(passed), w.node, why))
-			// **「测速被取消」不许记失败记忆**（0.2.204）。
-			//
-			// 那个理由只可能来自我们自己给的预算/上下文，跟中继好不好没有任何关系。
-			// 0.2.203 就是把它当成「握手成功但不转发」，让两条已经通过预热的健康
-			// 中继进了 10 分钟失败名单 —— 下一轮排序把它们往后排，用户白等。
-			if !relayRankSelfCancelled(why) {
-				if b.nodeFailureAllowed(why) {
-					b.markOpenVPNFailed(w.node)
-				}
-			}
-			continue
-		}
-		report(fmt.Sprintf("OpenVPN 出口：候选 %d/%d %s 实测 ≈%d KB/s",
-			i+1, len(passed), w.node, bps/1024))
-		ok = append(ok, scored{w: w, bps: bps})
-	}
-	if len(ok) == 0 {
-		return passed[0], fmt.Errorf("预热通过的 %d 条候选都量不出速度", len(passed))
-	}
-	// 按速度降序（稳定排序：同分时保持「先到」的次序）。
-	// 全部候选都测过之后直接取最快的，不再因为「没快够 1.5 倍」退回第一条。
-	sort.SliceStable(ok, func(i, j int) bool { return ok[i].bps > ok[j].bps })
-	// 依次试：最快的那条若「确认数据面」不过，还能退到下一条，
-	// 而不是一次复核失败就把整轮判死（旧行为是 continue 等其它候选，这里等价）。
-	var lastErr error
-	for _, c := range ok {
-		if err := ctx.Err(); err != nil {
-			return c.w, err
-		}
-		if err := b.switchNativeEgressExit(apiPort, c.w.name); err != nil {
-			lastErr = err
-			continue
-		}
-		if derr := b.confirmEgressDataPlane(ctx, mixedPort, c.w.node, report); derr != nil {
-			lastErr = derr
-			if b.nodeFailureAllowed(derr.Error()) {
-				b.markOpenVPNFailed(c.w.node)
-			}
-			report(fmt.Sprintf("OpenVPN 出口：%s 实测最快但数据面不过（%v），退到下一条",
-				c.w.node, derr))
-			continue
-		}
-		report(fmt.Sprintf("OpenVPN 出口：选定 %s（≈%d KB/s）", c.w.node, c.bps/1024))
-		return c.w, nil
-	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("排名里的候选都没能确认数据面")
-	}
-	return ok[0].w, lastErr
 }
 
 // verifyNativeOpenVPNEgress 在连接期把出口真正拉起来，必要时换中继。
@@ -966,16 +843,11 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	// delayBroken：本轮有没有候选的失败是「检测本身出错」而不是「探到了没转发」（0.2.186）。
 	delayBroken := false
 	remaining := spawned
-	// passed：预热通过的候选。**不再「谁先到就用谁」**（0.2.203）。
+	// passed：预热通过（数据面尚未确认）的候选，最后只用来写失败说明。
 	var passed []warmResult
-	// collectC 在第一条通过之后启动：再多等一会儿，让其它候选也有成绩可比。
-	var collectC <-chan time.Time
-	var collectTimer *time.Timer
-	defer func() {
-		if collectTimer != nil {
-			collectTimer.Stop()
-		}
-	}()
+	// warmStarted：整轮并行预热的开始时刻，首个通过的候选用它算「候选握手」耗时（0.2.230）。
+	warmStarted := time.Now()
+	handshakeLogged := false
 	// 0.2.226：本地会话失效（旧 socket 已关闭 / 网络不可达）时立刻放手，
 	// 不再让每个候选烧满 11s/20s 预热窗 —— 换端点、换中继都救不了一条
 	// 已经失效的本地 socket。
@@ -990,18 +862,6 @@ collect:
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-collectC:
-			// 收集窗到：先把已通过的报出来，但**还要等剩余候选跑完** ——
-			// 只要还有一条没出结果，就不能按「先到的这几条」提前收尾，
-			// 否则会漏掉一条其实更快的候选。等 remaining 归零后再统一排名。
-			report(fmt.Sprintf(
-				"OpenVPN 出口：预热已通过 %d 条（还有 %d 条没出结果），等剩余候选跑完再按实测速度挑",
-				len(passed), remaining))
-			collectC = nil
-			if collectTimer != nil {
-				collectTimer.Stop()
-			}
-			continue
 		case <-localTicker.C:
 			if b.localSessionFailureSeen("") {
 				report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
@@ -1081,75 +941,47 @@ collect:
 				continue
 			}
 			report(fmt.Sprintf("OpenVPN 出口：中继 %s 预热通过（第 %d 个候选先到）", r.node, r.idx+1))
+			if !handshakeLogged {
+				handshakeLogged = true
+				report(fmt.Sprintf("[耗时] 候选握手 %dms（首个通过 %s，并行 %d 个候选）",
+					time.Since(warmStarted).Milliseconds(), r.node, spawned))
+			}
 			passed = append(passed, r)
-			// 第一条通过之后开始收集窗口（只启动一次）。
-			if collectC == nil {
-				collectTimer = time.NewTimer(nativeRelayRankCollectWindow)
-				collectC = collectTimer.C
+			// 0.2.230：**第一条预热通过的立刻用**，不等其余候选、不做测速排名。
+			//
+			// 测速排名（rankWarmedRelays，0.2.203）让每个成功轮多花几条候选 × 最多
+			// 8s 的预算，用户要的是「先连上」。现在这里只做「出口校验」：
+			// 切到这条出口 → 确认数据面真的在转发；通过就是它，没通过再等下一条。
+			verifyStart := time.Now()
+			verr := b.switchNativeEgressExit(apiPort, r.name)
+			if verr == nil {
+				verr = b.confirmEgressDataPlane(ctx, mixedPort, r.node, report)
 			}
-			if len(passed) >= nativeRelayRankMax {
-				break collect
+			report(fmt.Sprintf("[耗时] 出口校验 %dms（%s）",
+				time.Since(verifyStart).Milliseconds(), r.node))
+			if verr != nil {
+				lastErr = verr
+				if b.nodeFailureAllowed(verr.Error()) {
+					b.markOpenVPNFailed(r.node)
+				}
+				report(fmt.Sprintf(
+					"OpenVPN 出口：中继 %s 预热通过但出口校验没过（%v），继续等其它候选",
+					r.node, verr))
+				continue
 			}
-			continue
-		}
-	}
-
-	if len(passed) > 0 {
-		winner, rerr := b.rankWarmedRelays(ctx, apiPort, mixedPort, passed, report)
-		if rerr != nil {
-			lastErr = rerr
-			// **排名失败不等于候选失败**（0.2.204）。
-			//
-			// 能进 passed 的都是真的预热通过过的候选；排名只是「谁更快」的取舍。
-			// 0.2.203 真机第 3 轮把它当成了全灭（两条都报「测速被取消」），直接
-			// 掉进下面的 mixed-port 复核分支，白绕一圈才连上：
-			//
-			//	候选 1/2 … 量不出速度（测速被取消），跳过
-			//	候选 2/2 … 量不出速度（测速被取消），跳过
-			//	并行预热全灭：改用 mixed-port 串行复核一次（delay 接口可能测不出这条链路）
-			//	mixed-port 复核通过：中继 jp-219.104.134.176-26080 其实在转发
-			//
-			// 这里退回「第一条 + 确认数据面」，绕不过去再让下游兜底。
-			if w, werr := b.rankWarmedRelays(ctx, apiPort, mixedPort, passed[:1], report); werr == nil {
-				report(fmt.Sprintf("OpenVPN 出口：排名没成，退回第一条通过的 %s（已确认在转发）", w.node))
-				winner, rerr = w, nil
-			} else {
-				lastErr = werr
-				passed = nil
-			}
-		}
-		if rerr == nil {
-			// **这里绝不能再 DELETE /connections（0.2.152）**。
-			//
-			// 0.2.149 及之前的顺序是「切组 → CloseAllConnections → 复核数据面」，
-			// 真机 2026-12-11 20:5x 的日志把代价写得很清楚：
-			//
-			//	[OpenVPN](openvpn-exit~1) handshake complete: prefixes=[10.211.1.81/32]
-			//	OpenVPN 出口：中继 jp-138.64.97.146-21635 预热通过（第 2 个候选先到）
-			//	[OpenVPN](openvpn-exit~1) OpenVPN link closed while reading packet:
-			//	    read udp [::]:52568: use of closed network connection: wait for soft reset
-			//	OpenVPN 出口：中继 jp-138.64.97.146-21635 握手成功但数据不通
-			//	    （trace(IP) …: EOF；ipinfo.io: EOF；ip-api: HTTP 502；cdn-cgi/trace: EOF）
-			//
-			// 也就是说：**我们把刚验证通过的那条 openvpn 链路自己掐断了**，它要重新
-			// 握手（软重置），而复核恰好在重置窗口里，四个源全灭 —— 一个健康中继被
-			// 判死。同一个中继（jp-138.64.86.41）在第二次连接里就顺利通过并跑到
-			// 969 KB/s。
-			//
-			// reselectFrontByBandwidth 那边早就有这条禁令（0.2.86 真机根因，见
-			// subfront_guard_test.go）：DELETE /connections 会把出口载体那条长连接
-			// 一起断掉。这里犯的是同一个错。
-			//
-			// 「预热通过 ≠ 真的在转发」那道复核（0.2.136）已经在 rankWarmedRelays
-			// 里做过：能走到这里的候选，要么经 mixed-port 量出过真实速度，
-			// 要么单一候选时用 confirmEgressDataPlane 确认过。
+			// **这里绝不能再 DELETE /connections（0.2.152）**：
+			// 会把刚验证通过的 openvpn 链路自己掐断，它要重新握手（软重置），
+			// 复核恰好落在重置窗口里，一个健康中继被判死。
 			wcancel() // 其余候选的预热没必要继续跑
-			b.markNativeEgressReady(winner.node)
+			b.markNativeEgressReady(r.node)
 			// 连上了：下一轮不必偏爱 TCP 中继（0.2.189）。
 			b.noteOpenVPNSuccess()
+			// 测速挪到连接之后、后台只记录（0.2.230）：不等它、不参与选路。
+			b.measureRelayedSpeedBackground(mixedPort, r.node, report)
 			return nil
 		}
 	}
+
 	if lastErr == nil {
 		lastErr = fmt.Errorf("没有尝试任何节点")
 	}
@@ -1521,6 +1353,39 @@ func (b *warpBackend) confirmEgressDataPlane(
 			"OpenVPN 出口：出口 IP %s 与节点 %s 不同网段但在同一国家，按正常处理", info.IP, want))
 	}
 	return nil
+}
+
+// measureRelayedSpeedBackground 在连接成功之后**后台**量一次当前出口的下载吞吐
+// （0.2.230）。
+//
+// 只写一行日志：不参与选路、不改任何状态、不阻塞「已连接」。
+// 连接期的「按实测速度挑一条」（rankWarmedRelays）整段删掉了 —— 它让每个成功轮
+// 多花几条候选 × 最多 8s 的预算，用户要的是「先连上」。
+//
+// 用连接期的连接上下文之外的新 context：连上之后原 ctx 可能很快被取消，但这行
+// 测速只是记录，与连接是否已经返回无关。
+func (b *warpBackend) measureRelayedSpeedBackground(mixedPort int, nodeID string, report func(string)) {
+	if mixedPort <= 0 || report == nil {
+		return
+	}
+	go func() {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort))
+		if a, ok := warp.SocksAddrUsable(addr); ok {
+			addr = a
+		}
+		// 稍等一下：刚确认的数据面和 markNativeEgressReady 的出口信息查询都在用
+		// 这条链路，别和它们抢带宽，也等 mihomo 的连接稳定下来。
+		time.Sleep(1500 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), nativeRelayRankBudget)
+		defer cancel()
+		bps, why := warp.MeasureViaLocalSocksTuned(ctx, addr, nativeRelayRankStreams,
+			nativeRelayRankWarmup, nativeRelayRankWindow, nativeRelayRankBudget)
+		if bps <= 0 {
+			report(fmt.Sprintf("[耗时] 后台测速 %s 没拿到数据：%s（只记录，不影响连接）", nodeID, why))
+			return
+		}
+		report(fmt.Sprintf("[耗时] 后台测速 %s ≈%d KB/s（只记录，不参与选路）", nodeID, bps/1024))
+	}()
 }
 
 // AltName 返回第 i 个候选在配置里对应的出口名（i=0 是首选）。
