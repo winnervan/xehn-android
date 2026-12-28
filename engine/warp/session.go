@@ -341,8 +341,11 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 	// 的状态踢乱。
 	// 已经有历史可用端点或速度记录时不做 fd 预扫描：预扫描要等满 15s 才出结果，
 	// 而优先候选本来就要马上握手；按 KnownBps 排好序直接试更快（0.2.223）。
+	// 0.2.230：有「上次成功的端点」（Prefer）时同样不预扫描 —— 需求是「连接先试它，
+	// 通了直接用」，先等 15 秒的择优等于把缓存的意义抹掉。
 	var pick endpointPick
-	if o.MinSpeedBps > 0 && tunFD > 0 && o.Endpoint == "" && len(o.Ports) > 0 && len(cands) > 0 &&
+	if o.MinSpeedBps > 0 && tunFD > 0 && o.Endpoint == "" && o.Prefer == "" &&
+		len(o.Ports) > 0 && len(cands) > 0 &&
 		len(o.PreferList) == 0 && len(o.KnownBps) == 0 {
 		budget := 15 * time.Second
 		if left := time.Until(deadline); left < budget {
@@ -547,7 +550,11 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			var verifiedBps int64
 			bps := int64(0)
 			haveBps := false
-			if o.MinSpeedBps > 0 && speedTried < speedTries {
+			// 0.2.230：「上次成功的端点」（Prefer）握手 + 出口验证都过了就直接用，
+			// 不再量速 —— 用户要求「连接先试它，通了直接用，不通才走完整试检」。
+			// 量速（6s 起、不足还要复测）只会让命中缓存的连接白等。
+			cachedHit := endpoint == o.Prefer && endpoint != ""
+			if !cachedHit && o.MinSpeedBps > 0 && speedTried < speedTries {
 				if tn.stack() != nil {
 					bps, haveBps = measureUnderlayBps(ctx, tn, 4, 6*time.Second), true
 				} else if kb, ok := o.KnownBps[endpoint]; ok {
@@ -630,6 +637,13 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			if o.OnVerified != nil {
 				o.OnVerified(endpoint, verifiedBps)
 			}
+			// 阶段耗时（0.2.230）：WARP 试检从开始选点到这一刻（握手 + 出口验证）。
+			how := "完整试检"
+			if cachedHit {
+				how = "命中上次成功端点"
+			}
+			o.report(fmt.Sprintf("[耗时] WARP 试检 %dms（端点 %s，%s）",
+				time.Since(selectStart).Milliseconds(), endpoint, how))
 			s, aerr := accept(endpoint, body, why, start)
 			if aerr != nil {
 				return nil, aerr
@@ -652,6 +666,8 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 				if o.OnVerified != nil {
 					o.OnVerified(bestEndpoint, bestBps)
 				}
+				o.report(fmt.Sprintf("[耗时] WARP 试检 %dms（端点 %s，全不达标回退最快的）",
+					time.Since(selectStart).Milliseconds(), bestEndpoint))
 				s, aerr := accept(bestEndpoint, body, why, start)
 				if aerr != nil {
 					return nil, aerr
