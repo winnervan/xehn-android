@@ -267,7 +267,7 @@ func (b *warpBackend) clearEndpointReuseCache() {
 		return
 	}
 	b.mu.Lock()
-	b.lastGood = map[string]string{}
+	b.lastGood = map[string]lastEndpoint{}
 	b.verified = nil
 	b.mu.Unlock()
 	if b.workDir != "" {

@@ -189,9 +189,10 @@ type warpBackend struct {
 	// 建系统 VPN 的回调。OpenVPN 必须先握手拿到服务器下发的 ifconfig，
 	// 才能用那个地址 establish —— 所以 tun 要由引擎在连接过程中回调 Kotlin 建。
 	openvpnTun func(warp.OpenVPNTun) (int, error)
-	// 每个协议上一次成功用过的端点（proto -> "ip:port"），落盘在 workDir。
+	// 每个协议上一次成功用过的端点（proto -> 地址 + 成功时间），落盘在 workDir。
 	// 下次连接把它排到候选最前面，避免每次重扫一遍才碰上能过数据的端点。
-	lastGood map[string]string
+	// 0.2.230 起带时间戳：24 小时内的只算「新鲜」，过期后先走完整试检。
+	lastGood map[string]lastEndpoint
 	// 每个协议**整批**验证过能用的端点（proto -> ["ip:port", ...]，好到差），
 	// 落盘在 workDir 的 endpoint-pool.json。
 	//
@@ -1705,19 +1706,48 @@ func probeSummary(p OpenVPNProbe) string {
 	return "失败：" + p.Error
 }
 
+// lastEndpoint 是「上次成功端点」的一条记录（0.2.230）。
+//
+// 以前这里直接存 "ip:port" 字符串，没有时间概念：一条几周前的端点和五分钟前
+// 刚成功过的端点一样「优先」。用户要求「缓存 24 小时过期」，所以带上了成功时刻。
+type lastEndpoint struct {
+	Addr string `json:"addr"`
+	At   int64  `json:"at"`
+}
+
+// lastEndpointTTL 是「上次成功端点」缓存的有效期（0.2.230）。
+const lastEndpointTTL = 24 * time.Hour
+
+// lastEndpointFresh 报告一条缓存记录在 now 这一刻是否还算新鲜。
+//
+// At == 0 视为过期：老格式（纯字符串）或损坏的记录一律当成没有缓存，宁可走
+// 一遍完整试检，也不要拿一条来历不明的端点当「刚成功过」。
+// 时间戳在未来（用户改过系统时钟）也算新鲜 —— 刚写下的记录不该因为时钟跳变
+// 立刻失效。
+func lastEndpointFresh(at int64, now time.Time) bool {
+	if at <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(at, 0)) < lastEndpointTTL
+}
+
 // lastGoodPath 是「上次成功端点」缓存文件。放在 App 私有目录，随 App 卸载消失。
 func (b *warpBackend) lastGoodPath() string {
 	return filepath.Join(b.workDir, "last-endpoint.json")
 }
 
-// preferEndpoint 取出某协议上次成功的端点（没有则为空串）。
+// preferEndpoint 取出某协议上次成功的端点（没有、或已过期则为空串）。
 func (b *warpBackend) preferEndpoint(proto string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.lastGood == nil {
 		b.lastGood = loadEndpointCache(b.lastGoodPath())
 	}
-	return b.lastGood[proto]
+	e, ok := b.lastGood[proto]
+	if !ok || !lastEndpointFresh(e.At, time.Now()) {
+		return ""
+	}
+	return e.Addr
 }
 
 // rememberEndpoint 记下某协议本次成功的端点并落盘。
@@ -1729,12 +1759,10 @@ func (b *warpBackend) rememberEndpoint(proto, endpoint string) {
 	if b.lastGood == nil {
 		b.lastGood = loadEndpointCache(b.lastGoodPath())
 	}
-	if b.lastGood[proto] == endpoint {
-		b.mu.Unlock()
-		return
-	}
-	b.lastGood[proto] = endpoint
-	snapshot := make(map[string]string, len(b.lastGood))
+	// 每次都刷新时间戳：同一条端点再次成功也是「新鲜」的证据，不刷新的话
+	// 一条一直好用的端点会在满 24 小时后被当过期丢掉。
+	b.lastGood[proto] = lastEndpoint{Addr: endpoint, At: time.Now().Unix()}
+	snapshot := make(map[string]lastEndpoint, len(b.lastGood))
 	for k, v := range b.lastGood {
 		snapshot[k] = v
 	}
@@ -1760,7 +1788,7 @@ func (b *warpBackend) forgetEndpointIf(proto, endpoint string) {
 	if b.lastGood == nil {
 		b.lastGood = loadEndpointCache(b.lastGoodPath())
 	}
-	match := b.lastGood[proto] == endpoint
+	match := b.lastGood[proto].Addr == endpoint
 	b.mu.Unlock()
 	if match {
 		b.forgetEndpoint(proto)
@@ -1780,7 +1808,7 @@ func (b *warpBackend) forgetEndpoint(proto string) {
 		return
 	}
 	delete(b.lastGood, proto)
-	snapshot := make(map[string]string, len(b.lastGood))
+	snapshot := make(map[string]lastEndpoint, len(b.lastGood))
 	for k, v := range b.lastGood {
 		snapshot[k] = v
 	}
@@ -1806,20 +1834,32 @@ func (b *warpBackend) forgetAllEndpoints() {
 		b.mu.Unlock()
 		return
 	}
-	b.lastGood = map[string]string{}
+	b.lastGood = map[string]lastEndpoint{}
 	b.mu.Unlock()
 	_ = os.Remove(b.lastGoodPath())
 }
 
 // loadEndpointCache 读缓存；文件不存在或损坏都当作空（下次重新记住即可）。
-func loadEndpointCache(path string) map[string]string {
-	out := map[string]string{}
+//
+// 兼容旧格式：0.2.229 及之前写的是 proto -> "ip:port" 纯字符串，这里读到时
+// 直接跳过（不设 At），preferEndpoint 会把它当过期 —— 旧缓存没有时间戳，
+// 无法判断它是不是几周前的，按新规则重学一遍更稳妥。
+func loadEndpointCache(path string) map[string]lastEndpoint {
+	out := map[string]lastEndpoint{}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return map[string]string{}
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return map[string]lastEndpoint{}
+	}
+	for proto, msg := range raw {
+		var e lastEndpoint
+		if err := json.Unmarshal(msg, &e); err != nil || e.Addr == "" {
+			continue
+		}
+		out[proto] = e
 	}
 	return out
 }
