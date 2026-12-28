@@ -1,0 +1,112 @@
+### race.log
+time="2026-12-28T13:26:58.761677344Z" level=info msg="Start initial configuration in progress"
+time="2026-12-28T13:26:58.763465275Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-28T13:26:58.763516531Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-28T13:26:58.763619723Z" level=info msg="Initial configuration complete, total time: 1ms"
+time="2026-12-28T13:26:58.767853267Z" level=info msg="Start initial configuration in progress"
+time="2026-12-28T13:26:58.769114551Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-28T13:26:58.769173318Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-28T13:26:58.769250261Z" level=info msg="Initial configuration complete, total time: 1ms"
+time="2026-12-28T13:26:58.773283670Z" level=info msg="Start initial configuration in progress"
+time="2026-12-28T13:26:58.774557121Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-28T13:26:58.774629698Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-28T13:26:58.774697378Z" level=info msg="Initial configuration complete, total time: 1ms"
+time="2026-12-28T13:26:58.779292006Z" level=info msg="Start initial configuration in progress"
+time="2026-12-28T13:26:58.780024718Z" level=info msg="Geodata Loader mode: memconservative"
+time="2026-12-28T13:26:58.780070976Z" level=info msg="Geosite Matcher implementation: succinct"
+time="2026-12-28T13:26:58.780283460Z" level=info msg="Initial configuration complete, total time: 0ms"
+==================
+WARNING: DATA RACE
+Write at 0x000006c12bb0 by goroutine 155:
+  github.com/xhwarp/android-engine.stubEgressTrace.func1()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_verify_quick_test.go:83 +0x30
+  runtime.deferreturn()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/runtime/panic.go:668 +0x5d
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+
+Previous read at 0x000006c12bb0 by goroutine 165:
+  github.com/xhwarp/android-engine.(*warpBackend).confirmEgressDataPlaneQuick.func1()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1410 +0x47
+
+Goroutine 155 (running) created at:
+  testing.(*T).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0xb12
+  testing.runTests.func1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2585 +0x84
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.runTests()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2583 +0x9e9
+  testing.(*M).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2443 +0xf4b
+  main.main()
+      _testmain.go:566 +0x164
+
+Goroutine 165 (running) created at:
+  github.com/xhwarp/android-engine.(*warpBackend).confirmEgressDataPlaneQuick()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1409 +0x12a
+  github.com/xhwarp/android-engine.(*warpBackend).verifyNativeOpenVPNEgress()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:973 +0xf27
+  github.com/xhwarp/android-engine.TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_verify_quick_test.go:121 +0x4e5
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+==================
+--- FAIL: TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak (1.15s)
+    testing.go:1712: race detected during execution of test
+==================
+WARNING: DATA RACE
+Read at 0x000006c12bb0 by goroutine 194:
+  github.com/xhwarp/android-engine.(*warpBackend).markNativeEgressReady.func1()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1249 +0xf2
+  github.com/xhwarp/android-engine.(*warpBackend).markNativeEgressReady.gowrap1()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1263 +0x57
+
+Previous write at 0x000006c12bb0 by goroutine 174:
+  github.com/xhwarp/android-engine.stubEgressTrace.func1()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_verify_quick_test.go:83 +0x30
+  runtime.deferreturn()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/runtime/panic.go:668 +0x5d
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+
+Goroutine 194 (running) created at:
+  github.com/xhwarp/android-engine.(*warpBackend).markNativeEgressReady()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1220 +0x359
+  github.com/xhwarp/android-engine.(*warpBackend).verifyNativeOpenVPNEgress()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_native_openvpn_connect.go:1006 +0x1a9b
+  github.com/xhwarp/android-engine.TestEgressQuickVerifyLeakFusesCandidateAndTriesNext()
+      /home/runner/work/xehn-android/xehn-android/engine/egress_verify_quick_test.go:196 +0x646
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.(*T).Run.gowrap1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0x38
+
+Goroutine 174 (running) created at:
+  testing.(*T).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2101 +0xb12
+  testing.runTests.func1()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2585 +0x84
+  testing.tRunner()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2036 +0x21c
+  testing.runTests()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2583 +0x9e9
+  testing.(*M).Run()
+      /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.linux-amd64/src/testing/testing.go:2443 +0xf4b
+  main.main()
+      _testmain.go:566 +0x164
+==================
+--- FAIL: TestEgressQuickVerifyLeakFusesCandidateAndTriesNext (0.20s)
+    testing.go:1712: race detected during execution of test
+FAIL
+FAIL	github.com/xhwarp/android-engine	7.137s
+ok  	github.com/xhwarp/android-engine/subout	21.819s
+FAIL
+
