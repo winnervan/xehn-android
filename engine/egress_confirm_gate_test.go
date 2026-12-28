@@ -304,10 +304,10 @@ func TestParallelWarmupWidth(t *testing.T) {
 		t.Fatalf("并行预热宽度降到 %d：死批团灭时一次点击只覆盖 %d 条中继，"+
 			"而同国候选经常有 6–24 个（0.2.212 起 App 交 8 个）", width, width)
 	}
-	// 0.2.230：用户要求「最多 8 个候选同时握手」。再往上加宽就要重新评估
-	// 并发登录与手机上 8 条 OpenVPN 出站同时预热的内存/流量代价。
-	if width > 8 {
-		t.Fatalf("并行预热宽度 %d 超过「最多 8 个候选同时握手」的要求", width)
+	// 0.2.232：用户要求「并行 16 个候选握手」。再往上加宽就要重新评估
+	// 并发登录与手机上 16 条 OpenVPN 出站同时预热的内存/流量代价。
+	if width > 16 {
+		t.Fatalf("并行预热宽度 %d 超过「并行 16 个候选握手」的要求", width)
 	}
 	// App 侧必须交得够：组里的候选数少于渲染宽度时，多出来的槽位等于浪费。
 	if kt, err := readAppFile("WarpVpnService.kt"); err == nil {

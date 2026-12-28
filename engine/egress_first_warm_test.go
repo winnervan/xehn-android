@@ -131,9 +131,9 @@ func TestNativeEgressTakesFirstWarmRelayWithoutWaitingForOthers(t *testing.T) {
 	}
 }
 
-// 最多 8 个候选同时握手：候选槽位就是并行数（每个候选一个 goroutine）。
-func TestNativeEgressParallelSlotsAreEight(t *testing.T) {
-	if got := 1 + nativeEgressAltCount; got != 8 {
-		t.Fatalf("并行预热宽度 = %d，需求是「最多 8 个候选同时握手」", got)
+// 0.2.232：最多 16 个候选同时握手：候选槽位就是并行数（每个候选一个 goroutine）。
+func TestNativeEgressParallelSlotsAreSixteen(t *testing.T) {
+	if got := 1 + nativeEgressAltCount; got != 16 {
+		t.Fatalf("并行预热宽度 = %d，需求是「并行 16 个候选握手」（0.2.232）", got)
 	}
 }

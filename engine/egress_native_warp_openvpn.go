@@ -173,6 +173,13 @@ const (
 	// 20s、出口校验 12s）原来各管各的，叠起来能拖到几十秒；这里给一个总 deadline，
 	// 到点就报「连接超时」。成功轮远用不到它（目标 ≤10s），留 25s 给慢网余量。
 	nativeWARPModeConnectBudget = 25 * time.Second
+
+	// nativeWARPHandshakeTimeout 是 WARP 前置单端点握手预算（0.2.232）。
+	//
+	// 4s → 2.5s（用户要求）：真机日志里死端点各占 4s（「握手没完成（预算 4s）」），
+	// 降到 2.5s 后失败端点少等 1.5s；健康端点实测 0.6–0.9s 就握手成功，仍有余量。
+	// 与 warp.Options 的默认值（warp/session.go 的 2500ms）对齐。
+	nativeWARPHandshakeTimeout = 2500 * time.Millisecond
 )
 
 // errWarpBaseNoDataPlane 表示「前置交接给内核之后不转发字节」。
@@ -459,9 +466,11 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			OnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(req.Proto, endpoint, bps)
 			},
-			IPv6:             req.IPv6,
-			Sample:           2,
-			HandshakeTimeout: 4 * time.Second,
+			IPv6:   req.IPv6,
+			Sample: 2,
+			// 0.2.232：握手超时 4s → 2.5s（用户要求）。失败端点少等 1.5s，
+			// 缓存命中那条也按同一预算判（预算由 endpointHandshakeBudget 取）。
+			HandshakeTimeout: nativeWARPHandshakeTimeout,
 			VerifyTimeout:    8 * time.Second,
 			// 上游速度地板：见 nativeFrontMinSpeedBps 的说明（0.2.206 从 400 KB/s 提到 800 KB/s）。
 			MinSpeedBps:   nativeFrontMinSpeedBps,

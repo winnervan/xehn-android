@@ -48,7 +48,9 @@ func TestEgressProbeVerifyNoReset(t *testing.T) {
 			"健康中继被判死，0.2.151 真机日志）")
 	}
 	// 反向断言：它必须真的去做数据面复核，不能因为「怕误判」干脆不验。
-	if !strings.Contains(body, "confirmEgressDataPlane(") {
+	// 0.2.232 起连接期复核是 1s 快判（confirmEgressDataPlaneQuick）：
+	// 超时先放行，后台补校验；快判本身仍是消费同一份 trace 定性。
+	if !strings.Contains(body, "confirmEgressDataPlaneQuick(") {
 		t.Fatal("verifyNativeOpenVPNEgress 不再复核数据面了：预热通过 ≠ 真的在转发" +
 			"（0.2.136 的教训）")
 	}
