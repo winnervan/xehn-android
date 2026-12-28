@@ -212,14 +212,17 @@ func LoadOrRegisterAccount(ctx context.Context, accountPath, accountJSON string,
 		}
 	}
 
-	client := &http.Client{Timeout: registerTimeout, Transport: regTransport(nil)}
-	a, err := registerWARP(ctx, client)
+	// 注册最多试 3 次、有已通代理就先走代理（0.2.230，见 registerWithRetry）。
+	a, err := registerWithRetry(ctx, registerTimeout, report, func(c *http.Client) (account, error) {
+		return registerWARP(ctx, c)
+	})
 	if err != nil {
 		if stale != nil {
 			// 用旧凭据继续：比「连都连不上」好。真失效的话握手会一直失败，
-			// 连续两次后 accountFailStreak 会删掉缓存、下次重新注册。
+			// 但**注册失败本身不会清掉旧凭据**（0.2.230）：这里不删文件、也不
+			// 清内存里的账号，只是继续用这份旧凭据。
 			applyAccount(*stale)
-			report(fmt.Sprintf("注册被墙或超时（%v）：改用本地旧账号继续连接（若握手连续失败两次会自动重置）", err))
+			report(fmt.Sprintf("注册被墙或超时（%v）：改用本地旧账号继续连接（旧凭据保留，未清除）", err))
 			raw, _ := json.Marshal(*stale)
 			return string(raw), nil
 		}

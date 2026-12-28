@@ -95,8 +95,10 @@ func ensureOuterAccount(ctx context.Context, o Options) (*account, error) {
 		}
 	}
 	o.report("登记外层设备（WARP-in-WARP 需要第二套账号）…")
-	client := &http.Client{Timeout: registerTimeout, Transport: regTransport(nil)}
-	a, err := registerWARP(ctx, client)
+	// 最多试 3 次、有已通代理先走代理（0.2.230）。
+	a, err := registerWithRetry(ctx, registerTimeout, o.report, func(c *http.Client) (account, error) {
+		return registerWARP(ctx, c)
+	})
 	if err != nil {
 		return nil, err
 	}

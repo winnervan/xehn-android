@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +36,16 @@ const (
 	registerTimeout = 15 * time.Second
 	relayTimeout    = 45 * time.Second
 	regTunnelMSS    = 1200
+
+	// registerAttempts 是「一次注册」最多试几次（0.2.230）。
+	//
+	// 原先只打一次：在国内 `api.cloudflareclient.com` 经常是「有时通、有时
+	// 超时」，一次超时就给用户报「注册 WARP 账号失败」，而同样的请求隔一秒
+	// 重发往往就通了。重试三次、每次新建 client，既不共享失败的连接，也不会
+	// 把一个瞬时超时当成结论。
+	registerAttempts = 3
+	// registerRetryGap 是两次注册尝试之间的间隔。
+	registerRetryGap = 800 * time.Millisecond
 )
 
 type account struct {
@@ -286,6 +297,82 @@ func regTransport(proxy *url.URL) *http.Transport {
 		t.Proxy = http.ProxyURL(proxy)
 	}
 	return t
+}
+
+// registerProxy 是「注册请求优先走的那条已通代理」（0.2.230）。
+//
+// 引擎在调用注册前用 SetRegisterProxy 设置（通常是当前活跃会话的本地 SOCKS，
+// 例如 `socks5://127.0.0.1:1080`）；空串 = 直连。用 atomic.Value 是为了让
+// 注册（后台 goroutine）和设置它的连接路径之间没有数据竞争。
+var registerProxy atomic.Value
+
+// SetRegisterProxy 设置注册请求要走的代理地址；传空恢复直连。
+func SetRegisterProxy(proxyURL string) {
+	registerProxy.Store(strings.TrimSpace(proxyURL))
+}
+
+func currentRegisterProxy() string {
+	v, _ := registerProxy.Load().(string)
+	return v
+}
+
+// registerClient 建一个注册用的 HTTP client：有已通代理就走代理，没有就直连。
+func registerClient(timeout time.Duration) *http.Client {
+	tr := regTransport(nil)
+	if p := currentRegisterProxy(); p != "" {
+		if u, err := url.Parse(p); err == nil && u.Host != "" {
+			tr.Proxy = http.ProxyURL(u)
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
+// registerWithRetry 最多尝试 registerAttempts 次注册；ctx 取消/到点立即停。
+//
+// 每次尝试都用新的 client（不共享上一条失败连接），并在两次尝试之间打一行
+// 日志说明第几次失败 —— 用户看日志就能分辨「注册被墙」和「注册接口 500」。
+func registerWithRetry[T any](
+	ctx context.Context, timeout time.Duration, report func(string),
+	fn func(*http.Client) (T, error),
+) (T, error) {
+	var zero T
+	var lastErr error
+	if report == nil {
+		report = func(string) {}
+	}
+	for attempt := 1; attempt <= registerAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return zero, lastErr
+			}
+			return zero, err
+		}
+		per := timeout
+		// 整段注册还受外层 ctx 的 deadline 约束：把剩余时间摊给还没试的次数，
+		// 免得第一次就把 45s 吃光、后两次永远轮不到（0.2.230）。
+		if dl, ok := ctx.Deadline(); ok {
+			if share := time.Until(dl) / time.Duration(registerAttempts-attempt+1); share < per {
+				per = share
+			}
+		}
+		val, err := fn(registerClient(per))
+		if err == nil {
+			return val, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return zero, lastErr
+		}
+		if attempt < registerAttempts {
+			report(fmt.Sprintf("注册请求失败（第 %d/%d 次）：%v；重试…", attempt, registerAttempts, err))
+			select {
+			case <-ctx.Done():
+				return zero, lastErr
+			case <-time.After(registerRetryGap):
+			}
+		}
+	}
+	return zero, lastErr
 }
 
 func proxyClient(proxyURL string) (*http.Client, error) {

@@ -395,7 +395,11 @@ func (b *warpBackend) RefreshVPNGateNodes(ctx context.Context, subMode bool, rep
 		// 只有当前没有可直接复用的活跃隧道时，才去准备临时 WARP 账号；
 		// 不过即使活跃隧道抓取失败回退到临时 WARP，也依然需要先备好账号，所以
 		// 非订阅模式下缓存账号存在就直接加载（无网络消耗）。
+		// 注册优先走「已通的代理」（0.2.230）：活跃会话的本地 SOCKS 正在转发，
+		// 注册请求经它出去；没有活跃会话就直连（warp 侧会再试 3 次）。
+		warp.SetRegisterProxy(socksProxyURL(activeSocks))
 		raw, err := warp.LoadOrRegisterAccount(ctx, b.accountPath(), accountJSON, report)
+		warp.SetRegisterProxy("")
 		if err != nil && activeSocks == "" && !activeSystemVPN {
 			return 0, err
 		}
@@ -503,7 +507,7 @@ func (b *warpBackend) PrepareAccounts(ctx context.Context, proto string, report 
 	b.mu.Lock()
 	accountJSON := b.accountJSON
 	b.mu.Unlock()
-	raw, err := warp.LoadOrRegisterAccount(ctx, b.accountPath(), accountJSON, report)
+	raw, err := b.loadOrRegisterAccount(ctx, accountJSON, report)
 	if err != nil {
 		return fmt.Errorf("注册 WARP 账号失败：%w", err)
 	}
@@ -2909,6 +2913,36 @@ func (b *warpBackend) accountPath() string {
 	return filepath.Join(b.workDir, "account.json")
 }
 
+// socksProxyURL 把本地 SOCKS 地址（"127.0.0.1:1080"）包成 http.Transport
+// 认的代理 URL；已经是 URL 或空串就原样返回。
+func socksProxyURL(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if strings.Contains(addr, "://") {
+		return addr
+	}
+	return "socks5://" + addr
+}
+
+// liveRegisterProxy 返回当前「已通的本地代理」：活跃会话的本地 SOCKS 监听。
+// 没有活跃会话就返回空串，注册请求直接走网络（0.2.230）。
+func (b *warpBackend) liveRegisterProxy() string {
+	if b == nil {
+		return ""
+	}
+	return socksProxyURL(b.SocksAddr())
+}
+
+// loadOrRegisterAccount 统一入口：注册前先告诉 warp 包「已通代理」是什么，
+// 注册完后立刻清掉（下一次没有代理时不能还拿着这条可能已经失效的地址）。
+func (b *warpBackend) loadOrRegisterAccount(ctx context.Context, accountJSON string, report func(string)) (string, error) {
+	warp.SetRegisterProxy(b.liveRegisterProxy())
+	defer warp.SetRegisterProxy("")
+	return warp.LoadOrRegisterAccount(ctx, b.accountPath(), accountJSON, report)
+}
+
 // SetAccountJSON 让上层（Kotlin）直接喂一份账号，跳过网络注册。
 //
 // 这份 JSON 还可以内嵌 masque / outer 两台附加设备（见 assets/account.json）。
@@ -5175,7 +5209,7 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	// 1) 账号：本地缓存 → 外部喂入 → 现注册。注册要联网，在部分网络里会失败，
 	//    所以错误里必须写清「怎么办」。
 	report("准备 WARP 账号…")
-	raw, err := warp.LoadOrRegisterAccount(ctx, b.accountPath(), accountJSON, report)
+	raw, err := b.loadOrRegisterAccount(ctx, accountJSON, report)
 	if err != nil {
 		return Result{}, err
 	}

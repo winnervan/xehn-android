@@ -41,7 +41,6 @@ func TestAccountRelatedFailureStillCatchesRealAccountIssues(t *testing.T) {
 	// 真正与账号有关、不含任何排除词的失败，必须计入。
 	must := []string{
 		"WARP 前置隧道建立失败: 握手被拒",
-		"账号注册失败: HTTP 403",
 		"设备凭据被注销",
 	}
 	for _, m := range must {
@@ -67,5 +66,24 @@ func TestAccountRelatedFailureIgnoresCancel(t *testing.T) {
 	// 文本里带 canceled 但没传 flag 时，仍按文本走（不误伤非取消场景）。
 	if !accountRelatedFailure("context canceled", false) {
 		t.Error("没有 canceled 标记时按文本判据走")
+	}
+}
+
+// 0.2.230：注册失败不许重置账号。
+//
+// 注册打的是 Cloudflare 登记接口，超时/被墙只是「现在登记不上」，与本地
+// 那份旧凭据有没有效无关。把它计入账号失败，连续两轮超时就会删掉旧凭据 ——
+// 正是用户明确不接受的「注册失败重置账号」。
+func TestAccountRelatedFailureExcludesRegistrationFailures(t *testing.T) {
+	reg := []string{
+		`注册 WARP 账号失败（POST /reg: Post "https://api.cloudflareclient.com/v0a4005/reg": context deadline exceeded）；可在电脑上跑 warpscout register 生成 account.json 后导入`,
+		`注册 WARP 账号失败：MASQUE 注册失败: 登记 ECDSA 公钥超时`,
+		`注册前置专用账号失败: PATCH /reg/abc: i/o timeout`,
+		`账号注册失败: HTTP 403`,
+	}
+	for _, m := range reg {
+		if accountRelatedFailure(m, false) {
+			t.Errorf("注册失败不该算账号失败（不能清旧凭据）：%s", m)
+		}
 	}
 }
