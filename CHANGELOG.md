@@ -3,6 +3,16 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.232
+
+### 优化（连接速度，用户点名的两处）
+- **候选握手并行 8 → 16**：`nativeEgressAltCount` 7 → 15（1+15=16 路并行预热），App `OPENVPN_GROUP_CAP` 10 → 18（仍严格大于名额数）；首个候选预热通过立即用并取消其余（不排序、不等其余）。**WARP 前置单端点握手超时 4s → 2.5s**（`nativeWARPHandshakeTimeout`，与 warp 默认对齐），死端点少等 1.5s。
+- **出口校验与隧道建立并行**：连接期校验改 1s 快判（`confirmEgressDataPlaneQuick`）：1s 内拿到 trace 且 `warp=on` / 国家不符 → 熔断该候选；1s 内没结论 → 先放行连接，后台由 `markNativeEgressReady` 的 trace 补校验，只有确认回退到 WARP/直连才写 `egressLeak` 让 App 熔断。三段 `[耗时]` 日志保留（超时先放行会在括号标注）。
+
+### 验证
+- 新增 `engine/egress_verify_quick_test.go`：1s 超时先放行、快判 `warp=on` 熔断候选、后台 `warp=on` 写 `egressLeak`、2.5s 握手常量接线；宽度用例改为 16。
+- `go test -count=1 ./...`、`go vet ./...` 全绿；真机复测待做（缓存命中轮连续 3 轮成功且每轮 ≤10 秒）。
+
 ## 0.2.231
 
 ### 修复（用户点名的两处）
