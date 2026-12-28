@@ -5279,9 +5279,10 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 				"到 设置 → 出口 选「无」再连一次就能只用 WARP 上网", oerr)
 	}
 	// 普通 WARP（纯 WARP）—— 没有第二跳出口时就是这条路。
-	// 40 万字节/秒 = 400 KB/s 地板、60s 预算：与 0.2.206 之前完全一致。
+	// 40 万字节/秒 = 400 KB/s 地板；整轮预算 0.2.230 从 60s 收到 25s：
+	// 用户验收要求失败轮 ≤30 秒报错。（命中的 Prefer 端点不再量速，见 warp/session.go）
 	return b.connectPlainWARP(ctx, req, report, handshake, tunFD, mtu,
-		60*time.Second, 400_000)
+		nativeWARPModeConnectBudget, 400_000)
 }
 
 // releaseLeftoverTunFD 关掉一个**还没有被隧道设备/Psiphon 接管**的 tun fd，

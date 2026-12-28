@@ -165,6 +165,14 @@ const (
 	frontHandoffTries   = 2
 	frontProbeTries     = 3
 	frontProbeTimeoutMs = 2500
+
+	// nativeWARPModeConnectBudget 是「WARP 前置 + OpenVPN 出口」这一整轮连接的总预算
+	// （0.2.230）。
+	//
+	// 用户验收：**失败轮 ≤30 秒报错**。这条路径上的各段（WARP 前置试检、出口预热
+	// 20s、出口校验 12s）原来各管各的，叠起来能拖到几十秒；这里给一个总 deadline，
+	// 到点就报「连接超时」。成功轮远用不到它（目标 ≤10s），留 25s 给慢网余量。
+	nativeWARPModeConnectBudget = 25 * time.Second
 )
 
 // errWarpBaseNoDataPlane 表示「前置交接给内核之后不转发字节」。
@@ -347,6 +355,20 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			err = withProtectFailureHint(err, protectBase, warp.ProtectStatsSnapshot())
 		}
 	}()
+	// 总预算（0.2.230）：本轮任何一段都不许把「失败轮」拖过 30 秒。外层如果已经
+	// 给了更短的 deadline 就沿用它。
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > nativeWARPModeConnectBudget {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, nativeWARPModeConnectBudget)
+		defer cancel()
+		defer func() {
+			if err != nil && errors.Is(err, context.DeadlineExceeded) &&
+				ctx.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("连接超时（预算 %s 内没能连上）：%w",
+					nativeWARPModeConnectBudget, err)
+			}
+		}()
+	}
 	// 前置桥用自己的回环端口，不占用户的本地代理配置；用户的那个（可能绑
 	// 0.0.0.0）在 WARP 基隧道里另开，见下面 Dial 的传参。
 	bridgeListen := warpBridgeListen
