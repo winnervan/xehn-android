@@ -5213,7 +5213,9 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	// 1) 账号：本地缓存 → 外部喂入 → 现注册。注册要联网，在部分网络里会失败，
 	//    所以错误里必须写清「怎么办」。
 	report("准备 WARP 账号…")
+	accountStarted := time.Now()
 	raw, err := b.loadOrRegisterAccount(ctx, accountJSON, report)
+	connectTimingFrom(ctx).add(connectStageAccount, time.Since(accountStarted))
 	if err != nil {
 		return Result{}, err
 	}
@@ -5451,6 +5453,8 @@ func (b *warpBackend) connectPlainWARP(
 
 	// 3) 拨号 + 验证。fd 模式下这一步的出口验证是走**真实系统网络**做的，
 	//    所以它同时证明了「系统 VPN 真的在路由」，而不只是握手成功。
+	// 纯 WARP 的「前置」就是这条基础隧道：拨号 + 试检/出口验证算「前置交接」。
+	frontStarted := time.Now()
 	sess, err := warp.Dial(ctx, warp.Options{
 		Proto:    req.Proto,
 		Endpoint: req.Endpoint,
@@ -5513,6 +5517,7 @@ func (b *warpBackend) connectPlainWARP(
 		Rules:  rules,
 		Report: report,
 	})
+	connectTimingFrom(ctx).add(connectStageFront, time.Since(frontStarted))
 	if err != nil {
 		// 连不上时把这个「上次成功端点」从优选缓存里删掉：它多半已经死了，
 		// 留着只会让下一次连接又从它开始（用户看到的就是「一直卡在同一个断点」）。

@@ -457,6 +457,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 成出口的前置）。
 		//
 		// 必须在 warp.Apply 之后：Apply 会重设 fd / MTU 等全局状态。
+		// 前置交接：WARP 拨号（含试检/缓存命中）→ 交给内核（wireguard 出站或
+		// warp-bridge）→ 交接数据面探测。内核接管 tun 的那段时间记在「tun 建立」，
+		// 这里在调用内核前停表，保证两段不重叠（0.2.233）。
+		finishFront := connectTimingFrom(ctx).span(connectStageFront)
 		baseSess, berr := warp.Dial(ctx, warp.Options{
 			Proto:      req.Proto,
 			Endpoint:   req.Endpoint,
@@ -483,6 +487,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			Report:        func(s string) { report("[warp] " + s) },
 		})
 		if berr != nil {
+			finishFront()
 			return Result{}, fmt.Errorf("WARP 前置隧道建立失败: %w", berr)
 		}
 		baseEndpoint = baseSess.Endpoint
@@ -525,11 +530,13 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			bridgeAddr = baseSess.InternalSocksAddr()
 			if bridgeAddr == "" {
 				baseSess.Close()
+				finishFront()
 				return Result{}, fmt.Errorf("WARP 前置的本地 SOCKS 没有拿到实际端口（内部错误）")
 			}
 			report(fmt.Sprintf("WARP 前置桥就绪：%s", bridgeAddr))
 			activeSess = baseSess
 		}
+		finishFront()
 
 		// 系统 tun 使用 mihomo 固定的 198.18.0.1/30，同步告知 HostStackProbeInTunnel，
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
@@ -735,6 +742,18 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	mtu int, fw *frontWatch, ow *openvpnWatch, protectBase warp.ProtectSnapshot,
 	report func(string),
 ) (apiPort, mixedPort int, err error) {
+	// 内核接管系统 tun（dup fd → 建内核 tun 入站 → REST API 就绪）的时间记
+	// 「tun 建立」。出口候选预热与校验在 addTun 之后，不混进这一段。
+	tunStarted := time.Now()
+	tunRecorded := false
+	addTunTiming := func() {
+		if tunRecorded {
+			return
+		}
+		tunRecorded = true
+		connectTimingFrom(ctx).add(connectStageTun, time.Since(tunStarted))
+	}
+	defer addTunTiming()
 	apiPort = freeLoopbackPort()
 	mixedPort = freeLoopbackPort()
 	dnsPort := freeLoopbackPort()
@@ -858,6 +877,7 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if !waitController(apiPort, 5*time.Second) {
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
 	}
+	addTunTiming()
 	// 出站 socket 的「排除出系统 VPN」成败（0.2.159，纯观测）。
 	//
 	// 数字必须分两层说：**本轮**增量（相对 connectNativeOpenVPNWARPMode 入口的
@@ -896,9 +916,13 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	// 30 秒后才重握手恢复。这里 2.5 秒 × 3 次就能把这条坏会话挑出来，交给上层
 	// 换端点重来。
 	if warpBase != nil {
-		if perr := probeWarpBaseDataPlane(apiPort, fw, func() {
+		// 交接数据面探测属于「前置交接」（与 kernel 接管 tun 分开记账）。
+		probeStarted := time.Now()
+		perr := probeWarpBaseDataPlane(apiPort, fw, func() {
 			b.waitWarpBaseReady(ctx, apiPort, report)
-		}, report); perr != nil {
+		}, report)
+		connectTimingFrom(ctx).add(connectStageFront, time.Since(probeStarted))
+		if perr != nil {
 			return apiPort, mixedPort, perr
 		}
 		// 交接验过之后开始心跳：出口预热这 32 秒里前置到底还活着没有，

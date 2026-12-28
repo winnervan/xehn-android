@@ -85,8 +85,8 @@ func EnsureFrontAccount(ctx context.Context, workDir string, report func(string)
 	}
 	// 最多试 3 次、有已通代理先走代理（0.2.230）；失败时旧的专用账号文件
 	// （如果有）保持不变。
-	a, err := registerWithRetry(ctx, registerTimeout, report, func(c *http.Client) (account, error) {
-		return registerWARP(ctx, c)
+	a, err := registerWithRetry(ctx, registerTimeout, report, func(rctx context.Context, c *http.Client) (account, error) {
+		return registerWARP(rctx, c)
 	})
 	if err != nil {
 		return fmt.Errorf("注册前置专用账号失败: %w", err)

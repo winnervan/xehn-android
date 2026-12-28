@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ func TestRegisterRetryAttemptsThreeTimes(t *testing.T) {
 	var reports []string
 	_, err := registerWithRetry(context.Background(), time.Second, func(s string) {
 		reports = append(reports, s)
-	}, func(c *http.Client) (int, error) {
+	}, func(_ context.Context, _ *http.Client) (int, error) {
 		calls++
 		return 0, errors.New("注册接口超时")
 	})
@@ -35,7 +36,7 @@ func TestRegisterRetryAttemptsThreeTimes(t *testing.T) {
 // 前两次失败、第三次成功：整体算成功，不再多试。
 func TestRegisterRetrySucceedsOnThirdAttempt(t *testing.T) {
 	calls := 0
-	got, err := registerWithRetry(context.Background(), time.Second, nil, func(c *http.Client) (string, error) {
+	got, err := registerWithRetry(context.Background(), time.Second, nil, func(_ context.Context, _ *http.Client) (string, error) {
 		calls++
 		if calls < 3 {
 			return "", errors.New("临时失败")
@@ -54,7 +55,7 @@ func TestRegisterRetrySucceedsOnThirdAttempt(t *testing.T) {
 func TestRegisterRetryStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	_, err := registerWithRetry(ctx, time.Second, nil, func(c *http.Client) (int, error) {
+	_, err := registerWithRetry(ctx, time.Second, nil, func(_ context.Context, _ *http.Client) (int, error) {
 		calls++
 		cancel()
 		return 0, errors.New("canceled")
@@ -130,5 +131,101 @@ func TestRegistrationFailureKeepsStaleAccountFile(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatalf("注册失败不该改写旧账号文件\n之前: %s\n之后: %s", before, after)
+	}
+}
+
+// 用户验收：注册失败重试总预算 10 秒，超了直接用旧凭据继续。
+// 用一个「只收 CONNECT、从不回应」的本地代理模拟注册被墙/超时，实际走
+// LoadOrRegisterAccount 全流程：必须在 ~10s 内返回旧账号，而不是 3×15s。
+func TestRegistrationBudgetFallsBackToStaleWithinTenSeconds(t *testing.T) {
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	defer func() {
+		close(stop)
+		srv.Close()
+	}()
+	SetRegisterProxy(srv.URL)
+	t.Cleanup(func() { SetRegisterProxy("") })
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "account.json")
+	old := account{
+		ID: "old-id", Token: "old-token",
+		PrivateKey: "b2xkLXByaXZhdGUta2V5", PeerPublicKey: "b2xkLXBlZXIta2V5",
+	}
+	if err := saveAccount(path, old); err != nil {
+		t.Fatalf("准备旧账号失败：%v", err)
+	}
+	stale := time.Now().Add(-15 * 24 * time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatalf("改旧账号时间失败：%v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	raw, err := LoadOrRegisterAccount(ctx, path, "", nil)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("注册预算用尽后应回退旧账号，不该报错：%v", err)
+	}
+	if !strings.Contains(raw, "old-id") {
+		t.Fatalf("应返回旧账号凭据，实际 %s", raw)
+	}
+	if elapsed > registerTotalBudget+2*time.Second {
+		t.Fatalf("注册失败后拖了 %s 才回退旧账号（总预算 %s）", elapsed, registerTotalBudget)
+	}
+}
+
+// 用户要求：注册失败重试总预算封顶 10 秒（不许拖到 40 秒）。
+func TestRegisterRetryTotalBudgetIsTenSeconds(t *testing.T) {
+	if registerTotalBudget != 10*time.Second {
+		t.Fatalf("注册重试总预算应为 10s，实际 %s", registerTotalBudget)
+	}
+}
+
+// 总预算到点立即收手：即使单次 client 超时远大于预算，总耗时也不得
+// 超过预算（+ 调度余量），并返回带「总预算」字样的错误让上层回退旧凭据。
+func TestRegisterRetryBudgetStopsWithinTotal(t *testing.T) {
+	const budget = 150 * time.Millisecond
+	start := time.Now()
+	calls := 0
+	_, err := registerWithRetryBudget(context.Background(), budget, 5*time.Second, nil,
+		func(ctx context.Context, c *http.Client) (int, error) {
+			calls++
+			// 模拟一次用光本次分到的超时的失败请求；每轮 client 超时必须
+			// 被剩余预算摊短，而不是直接拿 5s 去睡。
+			if c.Timeout > budget {
+				t.Errorf("单次 client 超时 %s 未被总预算约束", c.Timeout)
+			}
+			// 尝试级 ctx 也必须带 deadline（一次尝试里可能有多个 HTTP 请求，
+			// 必须靠 ctx 才能保证尝试整体不超分到的时间）。
+			dl, ok := ctx.Deadline()
+			if !ok {
+				t.Fatalf("尝试 ctx 没有 deadline")
+			}
+			if time.Until(dl) > budget {
+				t.Errorf("尝试 ctx 的 deadline 超出总预算：%s", time.Until(dl))
+			}
+			time.Sleep(c.Timeout)
+			return 0, errors.New("注册接口超时")
+		})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("预算用尽应返回错误")
+	}
+	if !strings.Contains(err.Error(), "总预算") {
+		t.Fatalf("错误里应说明总预算用尽，实际：%v", err)
+	}
+	if calls < 1 || calls > registerAttempts {
+		t.Fatalf("尝试次数应在 1..%d，实际 %d", registerAttempts, calls)
+	}
+	if elapsed > budget+350*time.Millisecond {
+		t.Fatalf("总预算 %s 已过，却拖了 %s 才返回", budget, elapsed)
 	}
 }

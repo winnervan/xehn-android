@@ -46,6 +46,14 @@ const (
 	registerAttempts = 3
 	// registerRetryGap 是两次注册尝试之间的间隔。
 	registerRetryGap = 800 * time.Millisecond
+	// registerTotalBudget 是「一次注册最多重试几次」的总预算（0.2.233）。
+	//
+	// 用户要求：注册失败重试总预算封顶 10 秒，超了直接用旧凭据继续，
+	// 不许把连接拖到 40 秒。单次客户端超时 registerTimeout=15s 只够管
+	// 一次尝试；三次重试各按单次超时会到 45 秒。这里在 registerWithRetry
+	// 内部统一加 10 秒 deadline，剩余时间均摊给还没试的次数，到点立即收手，
+	// 由 LoadOrRegisterAccount 回退到本地旧账号（不删文件、不清内存账号）。
+	registerTotalBudget = 10 * time.Second
 )
 
 type account struct {
@@ -333,16 +341,44 @@ func registerClient(timeout time.Duration) *http.Client {
 // 日志说明第几次失败 —— 用户看日志就能分辨「注册被墙」和「注册接口 500」。
 func registerWithRetry[T any](
 	ctx context.Context, timeout time.Duration, report func(string),
-	fn func(*http.Client) (T, error),
+	fn func(context.Context, *http.Client) (T, error),
+) (T, error) {
+	return registerWithRetryBudget(ctx, registerTotalBudget, timeout, report, fn)
+}
+
+// registerWithRetryBudget 是 registerWithRetry 的可注入总预算版本（测试用
+// 短预算跑真实重试逻辑，生产固定传 registerTotalBudget=10s）。
+//
+// 总预算从进入这里开始算，包含所有重试和它们之间的间隔；每次尝试的
+// client 超时取「剩余时间 ÷ 还没试的次数」，所以第一次不会把 10 秒吃光。
+func registerWithRetryBudget[T any](
+	ctx context.Context, total, timeout time.Duration, report func(string),
+	fn func(context.Context, *http.Client) (T, error),
 ) (T, error) {
 	var zero T
 	var lastErr error
 	if report == nil {
 		report = func(string) {}
 	}
+	// 只收紧、不延长：调用方 ctx 已经有更短 deadline 时沿用它。
+	budgetApplied := false
+	if total > 0 {
+		if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > total {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, total)
+			defer cancel()
+			budgetApplied = true
+		}
+	}
+	budgetHit := func() bool {
+		return budgetApplied && errors.Is(ctx.Err(), context.DeadlineExceeded)
+	}
 	for attempt := 1; attempt <= registerAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			if lastErr != nil {
+				if budgetHit() {
+					return zero, fmt.Errorf("注册重试总预算 %s 已用尽：%w", total, lastErr)
+				}
 				return zero, lastErr
 			}
 			return zero, err
@@ -355,18 +391,42 @@ func registerWithRetry[T any](
 				per = share
 			}
 		}
-		val, err := fn(registerClient(per))
+		if per <= 0 {
+			if lastErr != nil {
+				if budgetHit() {
+					return zero, fmt.Errorf("注册重试总预算 %s 已用尽：%w", total, lastErr)
+				}
+				return zero, lastErr
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return zero, cerr
+			}
+			return zero, fmt.Errorf("注册重试总预算 %s 已用尽", total)
+		}
+		// 每次尝试一个带硬 deadline 的 ctx：一次尝试里可能发多个 HTTP 请求
+		// （POST /reg + PATCH /reg），http.Client.Timeout 只约束单个请求，
+		// 必须用 ctx 才能保证整次尝试不超过分到的时间，从而总耗时封顶在
+		// registerTotalBudget 内（0.2.233）。
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, per)
+		val, err := fn(attemptCtx, registerClient(per))
+		attemptCancel()
 		if err == nil {
 			return val, nil
 		}
 		lastErr = err
 		if ctx.Err() != nil {
+			if budgetHit() {
+				return zero, fmt.Errorf("注册重试总预算 %s 已用尽：%w", total, lastErr)
+			}
 			return zero, lastErr
 		}
 		if attempt < registerAttempts {
 			report(fmt.Sprintf("注册请求失败（第 %d/%d 次）：%v；重试…", attempt, registerAttempts, err))
 			select {
 			case <-ctx.Done():
+				if budgetHit() {
+					return zero, fmt.Errorf("注册重试总预算 %s 已用尽：%w", total, lastErr)
+				}
 				return zero, lastErr
 			case <-time.After(registerRetryGap):
 			}

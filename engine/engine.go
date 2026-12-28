@@ -149,12 +149,13 @@ type Engine struct {
 	workDir string
 	sess    *session
 
-	mu          sync.Mutex
-	backend     tunnelBackend
-	cancel      context.CancelFunc
-	tunFD       int
-	statsStop   chan struct{}
-	tunProvider TunProvider
+	mu            sync.Mutex
+	backend       tunnelBackend
+	cancel        context.CancelFunc
+	connectTiming *connectTiming
+	tunFD         int
+	statsStop     chan struct{}
+	tunProvider   TunProvider
 	// 地区测速的逐条回调（可空）。见 RegionProbeSink。
 	regionSink RegionProbeSink
 	// 订阅出口出口信息查询的代数：断开/重连后，旧查询结果不能写回新会话。
@@ -567,8 +568,10 @@ func (e *Engine) SetTunProvider(p TunProvider) {
 		return
 	}
 	wb.SetOpenVPNTunProvider(func(t warp.OpenVPNTun) (int, error) {
+		start := time.Now()
 		fd := p.EstablishTun(t.Address, t.PrefixLen,
 			strings.Join(t.Routes, ","), strings.Join(t.DNS, ","), t.MTU)
+		e.activeConnectTiming().add(connectStageTun, time.Since(start))
 		if fd <= 0 {
 			return 0, fmt.Errorf("%w（address %s/%d）", errTunEstablish, t.Address, t.PrefixLen)
 		}
@@ -577,7 +580,9 @@ func (e *Engine) SetTunProvider(p TunProvider) {
 	// Psiphon 走同一条回调：它的 tun 也是"上游建好之后"才建（见 warp/psiphon.go）。
 	// 参数只是占位 —— Kotlin 的 Psiphon provider 用自己的固定地址/MTU。
 	warp.SetPsiphonTunProvider(func() (int, error) {
+		start := time.Now()
 		fd := p.EstablishTun("172.16.0.2", 32, "0.0.0.0/0", "", 1500)
+		e.activeConnectTiming().add(connectStageTun, time.Since(start))
 		if fd <= 0 {
 			return 0, fmt.Errorf("%w（Psiphon）", errTunEstablish)
 		}
@@ -2253,13 +2258,27 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 
 	// 一次连接一个可取消的 context：Disconnect 调它，正在飞的拨号/握手/探测
 	// 都会立刻收手，而不是等它自己跑完。
-	ctx, cancel := context.WithCancel(context.Background())
+	//
+	// 0.2.233：ctx 上挂连接阶段账本；关结束时由 logConnectTiming 打六项分项，
+	// 保证分项之和严格等于「连接结束」的总耗时。
+	baseCtx, timing := withConnectTiming(context.Background())
+	ctx, cancel := context.WithCancel(baseCtx)
 	e.mu.Lock()
 	e.cancel = cancel
+	e.connectTiming = timing
 	e.mu.Unlock()
 
 	go func() {
 		defer cancel()
+		// 这一轮的账本只属于这一轮：收尾时只在仍指向自己时清掉，避免连点
+		// 两次连接时旧 goroutine 把新一轮的账本清空。
+		defer func() {
+			e.mu.Lock()
+			if e.connectTiming == timing {
+				e.connectTiming = nil
+			}
+			e.mu.Unlock()
+		}()
 		// 这条 goroutine 里 panic = 整个进程 abort（Go 的 panic 无法被 Kotlin 捕获，
 		// 只能表现为闪退）。连接路径是最容易踩到「空指针 / 类型断言」的地方，
 		// 所以兜住它：失败就干净地转成 error 状态，用户还能重试、日志里也有栈。
@@ -2288,9 +2307,11 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 			resetBefore = resetReporter.AccountResetCount()
 		}
 		res, err := backend.Connect(ctx, req, func(msg string) { e.sess.logf("[tunnel] %s", msg) })
-		e.sess.logf("%s 耗时=%.1fs",
+		elapsed := time.Since(connectStarted)
+		e.sess.logf("%s 耗时=%.1fs（%dms）",
 			fdDiag(fmt.Sprintf("连接结束（成功=%v）", err == nil)),
-			time.Since(connectStarted).Seconds())
+			elapsed.Seconds(), elapsed.Milliseconds())
+		e.logConnectTiming(timing, elapsed)
 
 		if err != nil {
 			// A cancelled connect is an expected outcome, not a failure.

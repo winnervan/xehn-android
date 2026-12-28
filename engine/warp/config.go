@@ -213,8 +213,8 @@ func LoadOrRegisterAccount(ctx context.Context, accountPath, accountJSON string,
 	}
 
 	// 注册最多试 3 次、有已通代理就先走代理（0.2.230，见 registerWithRetry）。
-	a, err := registerWithRetry(ctx, registerTimeout, report, func(c *http.Client) (account, error) {
-		return registerWARP(ctx, c)
+	a, err := registerWithRetry(ctx, registerTimeout, report, func(rctx context.Context, c *http.Client) (account, error) {
+		return registerWARP(rctx, c)
 	})
 	if err != nil {
 		if stale != nil {

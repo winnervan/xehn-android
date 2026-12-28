@@ -856,6 +856,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	if spawned == 0 {
 		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
 	}
+	// 用户要求「日志打印实际并行数」：这句在预热开始时就说清楚本轮真的
+	// 起了几个 goroutine，不必等到首个候选通过才有得看（全灭轮也能看到）。
+	report(fmt.Sprintf("OpenVPN 出口：候选预热并行数 %d（渲染候选 %d 个，上限 %d）",
+		spawned, len(cands.NodeIDs), 1+nativeEgressAltCount))
 	var lastErr error
 	// authFail：本轮有多少候选明确 AUTH_FAILED（凭据被拒），用于最终错误摘要（0.2.225）。
 	authFail := 0
@@ -866,6 +870,14 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	var passed []warmResult
 	// warmStarted：整轮并行预热的开始时刻，首个通过的候选用它算「候选握手」耗时（0.2.230）。
 	warmStarted := time.Now()
+	// 0.2.233：候选握手也进连接分项账本。首个通过时停表；全灭/取消的轮次
+	// 在函数返回时把整段预热（含 mixed-port 复核）记完。
+	warmRecorded := false
+	defer func() {
+		if !warmRecorded {
+			connectTimingFrom(ctx).add(connectStageWarm, time.Since(warmStarted))
+		}
+	}()
 	handshakeLogged := false
 	// 0.2.226：本地会话失效（旧 socket 已关闭 / 网络不可达）时立刻放手，
 	// 不再让每个候选烧满 11s/20s 预热窗 —— 换端点、换中继都救不了一条
@@ -962,8 +974,11 @@ collect:
 			report(fmt.Sprintf("OpenVPN 出口：中继 %s 预热通过（第 %d 个候选先到）", r.node, r.idx+1))
 			if !handshakeLogged {
 				handshakeLogged = true
+				warmElapsed := time.Since(warmStarted)
+				warmRecorded = true
+				connectTimingFrom(ctx).add(connectStageWarm, warmElapsed)
 				report(fmt.Sprintf("[耗时] 候选握手 %dms（首个通过 %s，并行 %d 个候选）",
-					time.Since(warmStarted).Milliseconds(), r.node, spawned))
+					warmElapsed.Milliseconds(), r.node, spawned))
 			}
 			passed = append(passed, r)
 			// 0.2.230：**第一条预热通过的立刻用**，不等其余候选、不做测速排名。
@@ -977,10 +992,12 @@ collect:
 			if verr == nil {
 				verr, quickTimedOut = b.confirmEgressDataPlaneQuick(ctx, mixedPort, r.node)
 			}
+			verifyElapsed := time.Since(verifyStart)
+			connectTimingFrom(ctx).add(connectStageVerify, verifyElapsed)
 			// 三段耗时（WARP 试检 / 候选握手 / 出口校验）必须都留在日志里：
 			// 用户按这三行验收提速效果。
 			elapsed := fmt.Sprintf("[耗时] 出口校验 %dms（%s",
-				time.Since(verifyStart).Milliseconds(), r.node)
+				verifyElapsed.Milliseconds(), r.node)
 			if verr == nil && quickTimedOut {
 				elapsed += "，1s 内无结论先放行"
 			}

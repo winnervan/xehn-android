@@ -351,8 +351,8 @@ func ensureMasqueAccount(ctx context.Context, report func(string)) (*account, er
 	}
 	report("准备 MASQUE 账号（首次需要注册 + 登记 ECDSA 公钥）…")
 	// 最多试 3 次、有已通代理先走代理（0.2.230）；失败不删已保存的旧凭据。
-	a, err := registerWithRetry(ctx, 25*time.Second, report, func(c *http.Client) (*account, error) {
-		return registerMasque(ctx, c)
+	a, err := registerWithRetry(ctx, 25*time.Second, report, func(rctx context.Context, c *http.Client) (*account, error) {
+		return registerMasque(rctx, c)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("MASQUE 注册失败: %w", err)
