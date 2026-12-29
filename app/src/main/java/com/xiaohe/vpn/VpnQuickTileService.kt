@@ -54,6 +54,7 @@ class VpnQuickTileService : TileService() {
     }
 
     private fun handleClick() {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val s = EngineBridge.state.value
         val action = if (s.isConnected || s.isBusy) {
             WarpVpnService.ACTION_DISCONNECT
@@ -63,6 +64,7 @@ class VpnQuickTileService : TileService() {
         val intent = Intent(this, WarpVpnService::class.java).apply {
             this.action = action
             if (action == WarpVpnService.ACTION_CONNECT) {
+                putExtra(WarpVpnService.EXTRA_CLICK_STARTED, startedAt)
                 val settings = SettingsStore.load(this@VpnQuickTileService)
                 putExtra(WarpVpnService.EXTRA_PROTO, settings.proto)
                 putExtra(WarpVpnService.EXTRA_PSIPHON, settings.psiphon)
@@ -77,6 +79,10 @@ class VpnQuickTileService : TileService() {
             }
         } catch (t: Throwable) {
             EngineBridge.note("[tile] 启动服务失败：${t.message}")
+            if (action == WarpVpnService.ACTION_CONNECT) {
+                ConnectClickTiming(startedAt).finish(android.os.SystemClock.elapsedRealtime(), false, false)
+                    ?.let { EngineBridge.note(it) }
+            }
         }
         // 延迟 800ms 更新磁贴状态（连接/断开是异步的，立刻读还是旧状态）
         mainHandler.postDelayed({ updateTile() }, 800)

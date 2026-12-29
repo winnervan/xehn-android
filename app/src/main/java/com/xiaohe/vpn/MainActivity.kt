@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     /** prepare() 要求授权时，记住用户本来是想连接。 */
     private var pendingConnect = false
+    private var clickStartedAt = 0L
 
     /**
      * 系统 VPN 授权必须由 Activity 发起（VpnService.prepare 返回 Intent）。
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 startVpnService(WarpVpnService.ACTION_CONNECT, latestSettings())
             }
         } else {
+            if (pendingConnect) logRejectedClick()
             pendingConnect = false
             EngineBridge.note("[ui] 你拒绝了系统 VPN 授权 —— 没有它，手机上其它应用不会走隧道")
         }
@@ -326,8 +328,10 @@ class MainActivity : ComponentActivity() {
             startVpnService(WarpVpnService.ACTION_DISCONNECT, s)
             return
         }
+        clickStartedAt = android.os.SystemClock.elapsedRealtime()
         if (!LocalNetwork.online(this)) {
             EngineBridge.note("[ui] 当前没有网络连接")
+            logRejectedClick()
             return
         }
         // 「仅代理」不建 tun，也就不需要系统 VPN 授权：直接起服务开本地端口。
@@ -345,18 +349,31 @@ class MainActivity : ComponentActivity() {
         startVpnService(WarpVpnService.ACTION_CONNECT, s)
     }
 
+    private fun logRejectedClick() {
+        ConnectClickTiming(clickStartedAt).finish(android.os.SystemClock.elapsedRealtime(), false, false)
+            ?.let { EngineBridge.note(it) }
+    }
+
     private fun startVpnService(action: String, settings: AppSettings) {
         val intent = Intent(this, WarpVpnService::class.java).apply {
             this.action = action
         }
         if (action == WarpVpnService.ACTION_CONNECT || action == WarpVpnService.ACTION_SWITCH_PROTO) {
+            if (action == WarpVpnService.ACTION_CONNECT) {
+                intent.putExtra(WarpVpnService.EXTRA_CLICK_STARTED, clickStartedAt)
+            }
             // 把「按下去那一刻的设置」显式带过去。服务读本地设置也能拿到同样的
             // 值，但显式传参才让「这次连接用的是哪套参数」在 intent 里可查，
             // 也避免了「改完设置没保存就点连接」这类竞态。
             intent.putExtra(WarpVpnService.EXTRA_PROTO, settings.proto)
             intent.putExtra(WarpVpnService.EXTRA_PSIPHON, settings.psiphon)
             intent.putExtra(WarpVpnService.EXTRA_OPENVPN, settings.openvpn)
-            startForegroundService(intent)
+            try {
+                startForegroundService(intent)
+            } catch (e: RuntimeException) {
+                if (action == WarpVpnService.ACTION_CONNECT) logRejectedClick()
+                EngineBridge.note("[ui] 启动服务失败：${e.message}")
+            }
         } else {
             startService(intent)
         }

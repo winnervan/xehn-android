@@ -47,6 +47,7 @@ class WarpVpnService : VpnService() {
 
     companion object {
         const val ACTION_CONNECT = "com.xiaohe.vpn.action.CONNECT"
+        const val EXTRA_CLICK_STARTED = "clickStartedElapsedMs"
         const val ACTION_DISCONNECT = "com.xiaohe.vpn.action.DISCONNECT"
         /** 已连接时换协议：不退出前台服务，只把引擎会话换成新协议重连。 */
         const val ACTION_SWITCH_PROTO = "com.xiaohe.vpn.action.SWITCH_PROTO"
@@ -558,6 +559,10 @@ class WarpVpnService : VpnService() {
         }
     }
 
+    private fun ConnectClickTiming?.finishClick(success: Boolean = false, cancelled: Boolean = false) {
+        this?.finish(android.os.SystemClock.elapsedRealtime(), success, cancelled)?.let { EngineBridge.note(it) }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 只有「进程里还没有引擎」才可能是全新进程（例如系统重新拉起前台服务）：
         // 这种情况补一条启动标记，否则闪退后重开只剩断掉的日志，看不出边界。
@@ -568,6 +573,9 @@ class WarpVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_CONNECT -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val started = intent.getLongExtra(EXTRA_CLICK_STARTED, now).takeIf { it in 1L..now } ?: now
+                val click = ConnectClickTiming(started)
                 startForegroundSafely(getString(R.string.notif_connecting))
                 startWatchdog()
                 // **复位「正在收尾」标记**（0.2.100）。
@@ -598,10 +606,15 @@ class WarpVpnService : VpnService() {
                         EngineBridge.prepareAccounts(this@WarpVpnService, proto)
                     }
                     if (!ready) {
+                        click.finishClick()
                         teardownAfterFailure("账号预注册失败，本次连接结束，不换节点重复注册")
                         return@launch
                     }
-                    startConnect(intent)
+                    startConnect(intent, click)
+                }.also { preparation ->
+                    preparation.invokeOnCompletion { cause ->
+                        if (cause != null) click.finishClick(cancelled = cause is kotlinx.coroutines.CancellationException)
+                    }
                 }
                 return START_NOT_STICKY
             }
@@ -656,7 +669,8 @@ class WarpVpnService : VpnService() {
         }
     }
 
-    private fun startConnect(intent: Intent?) {
+    // 仅真实点击携带 click；热切换及看门狗重建不能冒充下一次点击。
+    private fun startConnect(intent: Intent?, click: ConnectClickTiming? = null) {
         val e = EngineBridge.engineOrCreate(this)
         val s = SettingsStore.load(this)
         // 本轮代数：所有异步收尾（取消、异常、订阅出口）都要带上它，
@@ -714,6 +728,7 @@ class WarpVpnService : VpnService() {
             //    与电脑版同一结构。
             val fd = establishTunForMihomo(s, proto)
             if (fd < 0) {
+                click.finishClick()
                 EngineBridge.note("[vpn] 系统 VPN 建立失败（未授权或被系统拒绝），已中止连接")
                 e.setVPNState(false)
                 EngineBridge.refresh(e)
@@ -746,6 +761,7 @@ class WarpVpnService : VpnService() {
             //    这样也免掉了「先握手、再要求系统建 tun」这一轮往返。
             val fd = establishTun(s, false, proto, forMihomo = true)
             if (fd < 0) {
+                click.finishClick()
                 EngineBridge.note("[vpn] 系统 VPN 建立失败（未授权或被系统拒绝），已中止连接")
                 e.setVPNState(false)
                 EngineBridge.refresh(e)
@@ -807,6 +823,7 @@ class WarpVpnService : VpnService() {
             //    subout/config.go），用 172.16.0.2 会被 gVisor 静默丢弃。
             val fd = establishTun(s, false, proto, forMihomo = true)
             if (fd < 0) {
+                click.finishClick()
                 EngineBridge.note("[vpn] 系统 VPN 建立失败（未授权或被系统拒绝），已中止连接")
                 e.setVPNState(false)
                 EngineBridge.refresh(e)
@@ -847,6 +864,7 @@ class WarpVpnService : VpnService() {
             // 2) 建系统 VPN。失败就明确报错，不进入连接流程。
             val fd = establishTun(s, psiphon, proto)
             if (fd < 0) {
+                click.finishClick()
                 EngineBridge.note("[vpn] 系统 VPN 建立失败（未授权或被系统拒绝），已中止连接")
                 e.setVPNState(false)
                 EngineBridge.refresh(e)
@@ -909,6 +927,7 @@ class WarpVpnService : VpnService() {
                 }
                 try {
                     // 立刻转「连接中」：拉订阅 + 启内核要十几秒，这段必须有状态反馈。
+                    click?.beginRound()
                     runCatching { e.markSubExitConnecting() }
                     EngineBridge.refresh(e)
                     val iface = activeInterfaceName()
@@ -1016,6 +1035,7 @@ class WarpVpnService : VpnService() {
                         return@launch
                     }
                     if (!r.startsWith("订阅模式已启动")) {
+                        click.finishClick()
                         runCatching { e.stopSubExit() }
                         runCatching { e.markSubExitStopped() }
                         allowTunEstablish = false
@@ -1031,6 +1051,7 @@ class WarpVpnService : VpnService() {
                     runCatching { e.markSubExitConnected("") }
                     e.setVPNState(true)
                     EngineBridge.refresh(e)
+                    if (EngineBridge.state.value.isConnected) click?.connected(android.os.SystemClock.elapsedRealtime())
                 } catch (t: Throwable) {
                     EngineBridge.note("[subout] 订阅模式异常：${t.javaClass.simpleName}: ${t.message}")
                     if (generation != connectGeneration) {
@@ -1054,6 +1075,7 @@ class WarpVpnService : VpnService() {
             }
             subExitJob = job
             connectJob = job
+            job.reportClick(click, generation)
             return
         }
 
@@ -1087,7 +1109,7 @@ class WarpVpnService : VpnService() {
             // `go.Universe$proxyerror: session: 状态 connecting 不能转到 connecting`，
             // 这是 RuntimeException，漏出去会带走整个进程（真机日志里有一整条）。
             try {
-                connectLoop(e, s, proto, endpointExtra, psiphon, openvpn, generation, localRecovery)
+                connectLoop(e, s, proto, endpointExtra, psiphon, openvpn, generation, localRecovery, click)
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1109,6 +1131,16 @@ class WarpVpnService : VpnService() {
                 stopSelf()
             }
             updateNotification()
+        }.also { it.reportClick(click, generation) }
+    }
+
+    private fun Job.reportClick(click: ConnectClickTiming?, generation: Long) {
+        if (click == null) return
+        invokeOnCompletion { cause ->
+            click.finishClick(
+                success = cause == null && generation == connectGeneration && EngineBridge.state.value.isConnected,
+                cancelled = cause is kotlinx.coroutines.CancellationException,
+            )
         }
     }
 
@@ -1171,6 +1203,7 @@ class WarpVpnService : VpnService() {
         openvpn: Boolean,
         generation: Long,
         localRecovery: Boolean,
+        click: ConnectClickTiming?,
     ) {
         if (!openvpn) {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
@@ -1184,7 +1217,7 @@ class WarpVpnService : VpnService() {
             // 就建好的（见 startConnect 的第 2 步），所以失败时也必须在这里收掉：
             // 引擎只会把状态打成 error，它碰不到 tun fd（fd 归 ParcelFileDescriptor），
             // 不收的表现就是「界面显示连接失败，系统 VPN 图标却一直亮着」。
-            val state = awaitConnectOutcome(e)
+            val state = awaitConnectOutcome(e, click)
             if (state == "connected") return
             if (state == "idle" || state == "stopping") {
                 cleanupCancelled(generation)
@@ -1357,10 +1390,11 @@ class WarpVpnService : VpnService() {
                 continue
             }
 
-            val state = awaitConnectOutcome(e)
+            val state = awaitConnectOutcome(e, click)
             if (state != "connected") {
                 // 自动恢复/热切换不经过预注册。注册已在 Go 内重试，换出口不会改善它。
                 if (state == "error" && EngineBridge.state.value.registrationFailed) {
+                    click.finishClick()
                     teardownAfterFailure("账号注册失败，本次连接结束，不换节点重复注册")
                     return
                 }
@@ -1873,13 +1907,15 @@ class WarpVpnService : VpnService() {
      * `connect()` + `statusJSON()`），而状态机本身是权威的 —— 轮询 200ms 对
      * 一次十几秒的连接无所谓，也不会因为漏掉一条日志而永远卡住。
      */
-    private suspend fun awaitConnectOutcome(e: com.xiaohe.engine.Engine_): String {
+    private suspend fun awaitConnectOutcome(e: com.xiaohe.engine.Engine_, click: ConnectClickTiming?): String {
+        click?.beginRound()
         val started = System.currentTimeMillis()
         val deadline = started + CONNECT_OUTCOME_TIMEOUT_MS
         var lastNoteAt = started
         while (System.currentTimeMillis() < deadline) {
             EngineBridge.refresh(e)
             val st = EngineBridge.state.value.state
+            if (st == "connected") click?.connected(android.os.SystemClock.elapsedRealtime())
             if (st != "connecting" && st != "stopping") return st
             // 每 10 秒报一次进度：赛风建上游可能要一分钟，全程静默会让人
             // 以为 App 死了，也分不清「还在等」和「真卡住」。
