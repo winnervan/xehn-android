@@ -3,6 +3,55 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.235
+
+### 修复（前置、账号与连接上限）
+- **普通前置超时、断网恢复超时不再清除 WARP 账号**：`accountRelatedFailure` 与
+  `finishAccountAttempt` 统一归因，`Timeout()`、`context.DeadlineExceeded`、含
+  「超时」「timeout」「timed out」「deadline exceeded」「前置交接后数据面不通」的失败
+  不计账号失败连击；本地会话失效恢复全程（`recoveryAttemptActive`）也不计；
+  `errTunEstablish` / `errWarpBaseNoDataPlane` 及本机故障证据同样排除。只有连续两次
+  明确的凭据拒绝才 `resetWARPAccount`，失败后旧 `accountJSON` 和磁盘缓存保留。
+- **注册失败本次操作收尾，不再靠换节点重复注册**：`registerWithRetry` 用
+  `warp.ErrRegistration` 包装注册失败；`Snapshot.RegistrationFailed` 随每次新连接清零；
+  App 的 `prepareAccounts` 改为返回 `Boolean`，预注册失败直接
+  `teardownAfterFailure`，不构建 tun、不换节点；自动恢复/热切换在 `state == "error"`
+  且 `registrationFailed` 时同样立即结束。日志中「注册重试总预算 10s 已用尽」不再因
+  节点轮换成串出现。
+- **2.5s 握手上限真正生效**：`endpointHandshakeBudget` 改为
+  `min(handshake, rest / wantTries)`，去掉 `session.go` 的 3s 下限夹取；剩余时间
+  不足时返回 0，调用方按 `context.DeadlineExceeded` 收尾，不再把显式 2.5s 抬到 3s。
+- **前置探测绑定整轮 context，15s 硬上限**：`nativeRoundContext` 在 `Connect` 入口
+  创建，覆盖账号准备、WARP 前置、候选握手与出口校验；整轮预算 15s、预留 500ms 收尾，
+  实际 deadline 14.5s。`waitWarpBaseReady`、`probeWarpBaseDataPlane`、数据面快判、
+  切换出口、候选预热等全部使用并遵守该 context，不再各自另开超时；失败轮在 15s 内
+  结束，超时错误注明「预算 15s 内没能连上」。
+- **前置交接共享探测，给候选和出口校验留时间**：`waitWarpBaseReady` 至多等 2s 并返回
+  已验证的 `/delay`，`probeWarpBaseDataPlane` 复用这条证据，不再重复打一次；新增
+  `nativeExitReserve = 7s` 与 `nativeKernelReserve = 1.75s` 截出前置拨号窗口；候选
+  总预算取 `min(8s, 剩余时间 - 1.1s)`，缓存命中轮 deadline 为 9.8s。独立/静默预热
+  不再各自等待 `warp-base`。
+- **单次点击到最终结果的累计耗时日志**：新增 `ConnectClickTiming`，统一使用
+  `elapsedRealtime` 单调时钟；主界面、快捷磁贴、服务入口把点击起点带进服务。每次点击
+  最终输出 `[耗时] 单次点击连接结束（成功/失败/取消，尝试 N 轮）累计 Xms`；若连上后
+  又因测速/择优换节点，另注 `（含末轮测速决策 Yms）`。预注册失败、建 tun 失败、离线
+  拒绝和协程取消都收尾一次，不重复记，也不把热切换/看门狗重建算成新点击。
+
+### 验证
+- `engine/account_failure_test.go`：前置超时、`DeadlineExceeded`、
+  `errWarpBaseNoDataPlane`、本地恢复态均不计账号失败，账号缓存保留；明确凭据拒绝
+  连续两次才重置。
+- `engine/app_reset_retry_test.go`：注册失败信号不污染下一轮；`prepareAccounts`
+  失败不换节点，且预注册收尾判断排在节点轮换之前。
+- `engine/warp/endpoint_budget_test.go`、`cache_hit_test.go`：短线剩余预算按 3 次
+  均摊、没有 3s 地板；缓存和后备端点实际握手预算均为 2.5s。
+- `engine/connection_budget_test.go`：整轮 deadline 14.5s 且子阶段不能刷新；
+  控制器/就绪/交接/心跳/候选/切换六个阶段被父 deadline 取消；16 候选、1s 快判、
+  只做一次前置探测的缓存命中轮 <10s；候选预算保留快判窗口。
+- `ConnectClickTimingTest`：两轮后成功、测速后换点、三轮失败、预注册失败、取消、
+  重复收尾各情形。
+- `go test -count=1 ./...`、`go vet ./...` 通过；`javac` 直跑 Java 计时测试通过。
+
 ## 0.2.234
 
 ### 优化（候选补满 + 候选握手 8 秒总预算）
