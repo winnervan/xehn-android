@@ -204,7 +204,7 @@ func TestKernelObserversDetachedBeforeRetry(t *testing.T) {
 		t.Fatalf("读 egress_native_warp_openvpn.go 失败: %v", rerr)
 	}
 	src := string(b)
-	stop := strings.Index(src, "\t\tsubout.Stop()\n")
+	stop := strings.Index(src, "\t\tsubout.StopBefore(")
 	if stop < 0 {
 		t.Fatal("没找到 subout.Stop()：换端点重来的收尾逻辑变了，这条断言要跟着改")
 	}

@@ -11,6 +11,7 @@ package subout
 // 不会走宿主栈，也就不会被 VpnService 的 dns-hijack 绕回去。
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -122,6 +123,10 @@ const TraceURLByIP = "https://1.1.1.1/cdn-cgi/trace"
 
 // FetchTraceViaIP 经 proxyPort 取一次 trace；proxyPort<=0 表示走宿主栈。
 func FetchTraceViaIP(proxyPort int, timeout time.Duration) (TraceInfo, error) {
+	return FetchTraceViaIPContext(context.Background(), proxyPort, timeout)
+}
+
+func FetchTraceViaIPContext(ctx context.Context, proxyPort int, timeout time.Duration) (TraceInfo, error) {
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
@@ -137,7 +142,11 @@ func FetchTraceViaIP(proxyPort int, timeout time.Duration) (TraceInfo, error) {
 		tr.Proxy = http.ProxyURL(proxyURL)
 	}
 	cli := &http.Client{Timeout: timeout, Transport: tr}
-	resp, err := cli.Get(TraceURLByIP)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, TraceURLByIP, nil)
+	if err != nil {
+		return TraceInfo{}, err
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return TraceInfo{}, err
 	}

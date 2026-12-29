@@ -3745,12 +3745,21 @@ func (b *warpBackend) StartSubMode(
 // 盲等固定时间不可靠：内核启动耗时随节点数变化（几十个节点要几百毫秒），
 // 太早发请求就是 connection refused —— 延迟测试会整批 0 响应。
 func waitController(apiPort int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if subout.ProbeController(apiPort) == nil {
+	return waitControllerContext(context.Background(), apiPort, timeout)
+}
+
+func waitControllerContext(parent context.Context, apiPort int, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	for ctx.Err() == nil {
+		if subout.ProbeControllerContext(ctx, apiPort) == nil {
 			return true
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	return false
 }
@@ -5184,6 +5193,20 @@ func (b *warpBackend) StopSubExit() {
 
 // Connect 建隧道。失败时**必须**把系统 VPN 一起收掉 —— 见下面 defer 里的说明。
 func (b *warpBackend) Connect(ctx context.Context, req Request, report func(string)) (result Result, err error) {
+	// 按引擎一次 Connect 计时，覆盖自动恢复路径中的账号准备；不重置外层取消信号。
+	b.mu.Lock()
+	native := !req.Psiphon && len(b.openvpnIDs) > 0 && b.tunFD > 0 && b.socksListen != ""
+	b.mu.Unlock()
+	if native {
+		var cancel context.CancelFunc
+		ctx, cancel = nativeRoundContext(ctx)
+		defer cancel()
+		defer func() {
+			if err != nil && ctx.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("连接超时（预算 %s 内没能连上）：%w", nativeWARPModeConnectBudget, err)
+			}
+		}()
+	}
 	// 新一轮连接：清掉上一轮的出口实例名与本地故障证据（0.2.226）。
 	b.beginConnectAttempt()
 	// 连接失败时收掉还挂在系统 VPN 上的 tun fd。

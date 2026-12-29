@@ -68,6 +68,21 @@ func TestStopClosesOldProxiesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestStopBeforeCapsBlockedClose(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	f := &fakeProxyCloser{block: block}
+	withProxyClosers(t, func() []io.Closer { return []io.Closer{f} }, 2*time.Second)
+	mu.Lock()
+	running = true
+	mu.Unlock()
+	start := time.Now()
+	StopBefore(start.Add(150 * time.Millisecond))
+	if elapsed := time.Since(start); elapsed > time.Second || f.calls.Load() != 1 || Running() {
+		t.Fatalf("退出没有按余量关闭旧出站: %v, calls=%d", elapsed, f.calls.Load())
+	}
+}
+
 func TestStopHoldsLockWhileClosingProxies(t *testing.T) {
 	block := make(chan struct{})
 	started := make(chan struct{}, 1)

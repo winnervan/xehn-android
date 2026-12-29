@@ -13,6 +13,7 @@ package engine
 // 问的是一个「刚起来几十毫秒的内核」，不是「这条链路好不好」。
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ import (
 func TestFrontProbeWaitsForReadyFirst(t *testing.T) {
 	var lines []string
 	waited := 0
-	err := probeWarpBaseDataPlane(1, nil, func() {
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() {
 		waited++
 		lines = append(lines, "READY-WAIT")
 	}, func(s string) { lines = append(lines, s) })
@@ -53,7 +54,7 @@ func TestFrontProbeWaitsForReadyFirst(t *testing.T) {
 // 订阅模式那条路径没有 waitWarpBaseReady 可用（内核是另一套起法），
 // 传 nil 不能 panic，也不能改变「探不到就报错」的结论。
 func TestFrontProbeReadyWaitIsOptional(t *testing.T) {
-	err := probeWarpBaseDataPlane(1, nil, nil, func(string) {})
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, nil, func(string) {})
 	if err == nil || !errors.Is(err, errWarpBaseNoDataPlane) {
 		t.Fatalf("nil waitReady 时仍要报 errWarpBaseNoDataPlane，实际: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestFrontProbeReadyWaitIsOptional(t *testing.T) {
 // 0.2.163 的早判、0.2.177 的三态，都靠这几句人话在真机日志里被认出来。
 // 这一版只动了探测前面的顺序，不许顺手把措辞或 errors.Is 的链路改了。
 func TestFrontProbeReadyWaitKeepsVerdictWording(t *testing.T) {
-	err := probeWarpBaseDataPlane(1, nil, func() {}, func(string) {})
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() {}, func(string) {})
 	if err == nil {
 		t.Fatal("探不到控制器时必须报错")
 	}
@@ -104,7 +105,7 @@ func TestFrontProbeRawFlapsBlocksReady(t *testing.T) {
 		t.Fatalf("测试夹具：rawFlaps 应为 %d，实际 %d", frontFlapsDead, got)
 	}
 
-	err = probeWarpBaseDataPlane(port, w, nil, func(s string) { lines = append(lines, s) })
+	err = probeWarpBaseDataPlane(context.Background(), port, w, nil, func(s string) { lines = append(lines, s) })
 	if err == nil {
 		t.Fatal("rawFlaps>=frontFlapsDead 时不得宣称数据面已通")
 	}
@@ -122,14 +123,14 @@ func TestFrontProbeRawFlapsBlocksReady(t *testing.T) {
 
 	// 对照：同一个假控制器、fw 为 nil（旧调用面）或 rawFlaps 未到阈值时，
 	// 探测成功仍应返回 nil 并打出「已通」。
-	if err := probeWarpBaseDataPlane(port, nil, nil, func(string) {}); err != nil {
+	if err := probeWarpBaseDataPlane(context.Background(), port, nil, nil, func(string) {}); err != nil {
 		t.Fatalf("fw==nil 时原行为应保持不变，实际: %v", err)
 	}
 	w2 := newFrontWatch(func(string) {})
 	w2.observe("[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
 	w2.observe("[mihomo] [WG](warp-base) peer(x) - Handshake did not complete after 5 seconds, retrying")
 	var okLines []string
-	if err := probeWarpBaseDataPlane(port, w2, nil, func(s string) { okLines = append(okLines, s) }); err != nil {
+	if err := probeWarpBaseDataPlane(context.Background(), port, w2, nil, func(s string) { okLines = append(okLines, s) }); err != nil {
 		t.Fatalf("rawFlaps 未到阈值时探测成功应返回 nil，实际: %v", err)
 	}
 	if !strings.Contains(strings.Join(okLines, "\n"), "数据面已通") {

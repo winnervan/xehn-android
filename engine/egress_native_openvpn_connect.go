@@ -231,11 +231,11 @@ func candidateWarmupBudgetError(parent context.Context, report func(string)) err
 
 // fetchEgressTrace 取出口 trace：正常走 subout.FetchTraceViaIP（经 mixed-port 打
 // 1.1.1.1 的字面 IP trace），测试可用 b.egressTraceFn 替换。
-func (b *warpBackend) fetchEgressTrace(mixedPort int, timeout time.Duration) (subout.TraceInfo, error) {
+func (b *warpBackend) fetchEgressTrace(ctx context.Context, mixedPort int, timeout time.Duration) (subout.TraceInfo, error) {
 	if b != nil && b.egressTraceFn != nil {
 		return b.egressTraceFn(mixedPort, timeout)
 	}
-	return subout.FetchTraceViaIP(mixedPort, timeout)
+	return subout.FetchTraceViaIPContext(ctx, mixedPort, timeout)
 }
 
 // egressProbeURLs 是「出口能不能过数据」的探测目标，**按顺序轮换**（0.2.150）。
@@ -644,7 +644,7 @@ func (b *warpBackend) waitWarpBaseReady(ctx context.Context, apiPort int, report
 		// 轮换目标：前置（warp-base）是这条链上最容易被「目标自己跳转」冤枉的一环
 		// —— 它的握手窗口只有 2s/次，跳转带来的第二跳直接把它耗光（0.2.150）。
 		// 3s 预算：目标已改成 HTTPS，一次 TLS 握手 + 一个 200 要留出余量。
-		_, delay, perr := subout.ProbeProxyDelay(apiPort, warpBaseProxyName, egressProbeURL(attempt), 3000)
+		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName, egressProbeURL(attempt), 3000)
 		attempt++
 		if perr == nil && delay > 0 {
 			if spent := int(time.Since(started).Seconds()); spent >= 1 {
@@ -703,7 +703,10 @@ func (b *warpBackend) warmupNativeViaAPI(
 		if budget < time.Second {
 			budget = time.Second
 		}
-		msg, delay, derr := subout.ProbeProxyDelay(apiPort, exitName, probeURL, int(budget/time.Millisecond))
+		msg, delay, derr := subout.ProbeProxyDelayContext(ctx, apiPort, exitName, probeURL, int(budget/time.Millisecond))
+		if ctx.Err() != nil {
+			return ctx.Err(), false
+		}
 		if derr != nil {
 			// 0.2.226：控制器/内核连接被关闭（本地会话失效）不是「接口不可用」，
 			// 不能回落 mixed-port 再白试一轮 —— 直接作为真实失败向上传。
@@ -800,7 +803,11 @@ func (b *warpBackend) warmupNativeViaMixedPort(
 		}
 		attempts++
 		target := egressProbeURL(attempts - 1)
-		resp, gerr := cli.Get(target)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		resp, gerr := cli.Do(req)
 		if gerr == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
@@ -1072,7 +1079,7 @@ collect:
 			// 8s 的预算，用户要的是「先连上」。现在这里只做「出口校验」：
 			// 切到这条出口 → 确认数据面真的在转发；通过就是它，没通过再等下一条。
 			verifyStart := time.Now()
-			verr := b.switchNativeEgressExit(apiPort, r.name)
+			verr := b.switchNativeEgressExit(ctx, apiPort, r.name)
 			quickTimedOut := false
 			if verr == nil {
 				verr, quickTimedOut = b.confirmEgressDataPlaneQuick(ctx, mixedPort, r.node)
@@ -1087,6 +1094,9 @@ collect:
 				elapsed += "，1s 内无结论先放行"
 			}
 			report(elapsed + "）")
+			if ctx.Err() != nil {
+				return ctx.Err() // 整轮耗尽，不是节点失败
+			}
 			if verr != nil {
 				lastErr = verr
 				if b.nodeFailureAllowed(verr.Error()) {
@@ -1199,7 +1209,7 @@ collect:
 			if warmWindow <= 0 {
 				return candidateWarmupBudgetError(ctx, report)
 			}
-			if err := b.switchNativeEgressExit(apiPort, confirmName); err == nil {
+			if err := b.switchNativeEgressExit(wctx, apiPort, confirmName); err == nil {
 				if b.warmupNativeViaMixedPort(wctx, mixedPort, confirmNode,
 					warmWindow, report) == nil {
 					if derr := b.confirmEgressDataPlane(wctx, mixedPort, confirmNode, report); derr == nil {
@@ -1372,7 +1382,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 		}
 		// 第一段：字面 IP 的 trace（不依赖 DNS，出口刚起来这一刻最可靠），
 		// 拿到就立刻显示，界面不必为运营商标注多等几秒。
-		if trace, err := b.fetchEgressTrace(mixed, 8*time.Second); err == nil && trace.IP != "" {
+		if trace, err := b.fetchEgressTrace(context.Background(), mixed, 8*time.Second); err == nil && trace.IP != "" {
 			leak := ""
 			if trace.Warp == "on" {
 				// 出口本该是中继，trace 却说流量从 WARP 出去 —— 中继没在转发，
@@ -1456,7 +1466,7 @@ func (b *warpBackend) confirmEgressDataPlane(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		trace, terr := subout.FetchTraceViaIP(mixedPort, nativeEgressConfirmTry)
+		trace, terr := subout.FetchTraceViaIPContext(ctx, mixedPort, nativeEgressConfirmTry)
 		if terr == nil && trace.IP != "" {
 			if trace.Warp == "on" {
 				// 数据确实在流动，但出去的是前置 WARP —— 这不是「通」，是回退。
@@ -1533,7 +1543,7 @@ func (b *warpBackend) confirmEgressDataPlaneQuick(
 	}
 	ch := make(chan quickResult, 1)
 	go func() {
-		tr, err := b.fetchEgressTrace(mixedPort, nativeEgressVerifyQuick)
+		tr, err := b.fetchEgressTrace(ctx, mixedPort, nativeEgressVerifyQuick)
 		ch <- quickResult{trace: tr, err: err}
 	}()
 	timer := time.NewTimer(nativeEgressVerifyQuick)
@@ -1608,11 +1618,11 @@ func (c *nativeEgressCandidates) AltName(i int) (string, bool) {
 // 每一个都是真的 OpenVPN 出口，只是连的中继不同。这与「切到前置节点」是
 // 两回事 —— 0.2.92 最早那一版就是拿 VPN Gate 的节点 ID 去切「订阅节点」组，
 // 而那个组的成员是订阅节点名，两者根本不是同一命名空间，切换必然 404。
-func (b *warpBackend) switchNativeEgressExit(apiPort int, exitName string) error {
+func (b *warpBackend) switchNativeEgressExit(ctx context.Context, apiPort int, exitName string) error {
 	if apiPort <= 0 {
 		return fmt.Errorf("内核 API 未就绪")
 	}
-	if err := subout.SwitchGroup(apiPort, "订阅出口", exitName); err != nil {
+	if err := subout.SwitchGroupContext(ctx, apiPort, "订阅出口", exitName); err != nil {
 		return err
 	}
 	// **这里是「当前在用哪条出口」的唯一收口点**（0.2.217）。

@@ -74,11 +74,19 @@ var speedURLs = []string{
 // ProbeController 探一次内核 REST API（/version）。测延迟全部失败时用它区分
 // 「API 根本没起来」和「节点全不通」—— 这两种表现都是 0 响应，但修法完全不同。
 func ProbeController(apiPort int) error {
+	return ProbeControllerContext(context.Background(), apiPort)
+}
+
+func ProbeControllerContext(ctx context.Context, apiPort int) error {
 	if apiPort <= 0 {
 		return fmt.Errorf("缺少 controller 端口")
 	}
 	cli := &http.Client{Timeout: 3 * time.Second}
-	resp, err := cli.Get(fmt.Sprintf("http://127.0.0.1:%d/version", apiPort))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/version", apiPort), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return err
 	}
@@ -388,6 +396,14 @@ func RankNodes(apiPort, mixedPort int, group string, names []string, timeout tim
 //	err != nil      **接口本身用不了**（控制器连不上 / 没有这个 proxy / 参数错），
 //	                调用方应该换一种探测方式，而不是把节点判死
 func ProbeProxyDelay(apiPort int, name, targetURL string, timeoutMs int) (string, int, error) {
+	return ProbeProxyDelayContext(context.Background(), apiPort, name, targetURL, timeoutMs)
+}
+
+// ProbeProxyDelayContext 同时约束内核的探测时长和本地 HTTP 请求（含读响应体）。
+func ProbeProxyDelayContext(ctx context.Context, apiPort int, name, targetURL string, timeoutMs int) (string, int, error) {
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
 	if apiPort <= 0 || name == "" {
 		return "", 0, fmt.Errorf("控制器未就绪")
 	}
@@ -397,6 +413,15 @@ func ProbeProxyDelay(apiPort int, name, targetURL string, timeoutMs int) (string
 	// API 的 timeout 是 int16（毫秒），超过 32767 会被拒。
 	if timeoutMs > 32000 {
 		timeoutMs = 32000
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline).Milliseconds()
+		if left <= 0 {
+			return "", 0, context.DeadlineExceeded
+		}
+		if left < int64(timeoutMs) {
+			timeoutMs = int(left)
+		}
 	}
 	q := url.Values{}
 	q.Set("timeout", strconv.Itoa(timeoutMs))
@@ -410,12 +435,19 @@ func ProbeProxyDelay(apiPort int, name, targetURL string, timeoutMs int) (string
 	// HTTP 超时要比内核的探测预算再宽一点：否则我们先把连接掐了，
 	// 拿回来的永远是「超时」，看不到内核的真实结论。
 	cli := &http.Client{Timeout: time.Duration(timeoutMs)*time.Millisecond + 5*time.Second}
-	resp, err := cli.Get(endpoint)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("控制器请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", 0, fmt.Errorf("控制器读响应失败: %w", err)
+	}
 
 	var payload struct {
 		Delay   int    `json:"delay"`
@@ -439,8 +471,12 @@ func ProbeProxyDelay(apiPort int, name, targetURL string, timeoutMs int) (string
 
 // SwitchGroup 把 select 组切到指定节点（PUT /proxies/{group}）。
 func SwitchGroup(apiPort int, group, name string) error {
+	return SwitchGroupContext(context.Background(), apiPort, group, name)
+}
+
+func SwitchGroupContext(ctx context.Context, apiPort int, group, name string) error {
 	body := strings.NewReader(fmt.Sprintf(`{"name":%q}`, name))
-	req, err := http.NewRequest(http.MethodPut,
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
 		fmt.Sprintf("http://127.0.0.1:%d/proxies/%s", apiPort, url.PathEscape(group)), body)
 	if err != nil {
 		return err

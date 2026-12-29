@@ -460,8 +460,11 @@ func (w *frontWatch) startHeartbeat(ctx context.Context, apiPort int) {
 				// 内核换了一颗：本 goroutine 服务的端口已经不存在。
 				return
 			}
-			msg, ms, err := subout.ProbeProxyDelay(
+			msg, ms, err := subout.ProbeProxyDelayContext(ctx,
 				port, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
+			if ctx.Err() != nil {
+				return
+			}
 			w.noteHeartbeat(msg, ms, err)
 		}
 	}()
@@ -645,12 +648,15 @@ func frontControllerDown(msg string, err error) bool {
 //
 // **返回三态**：控制器取不到时给 frontProbeUnknown，调用方据此继续等，
 // 而不是判死（0.2.177）。
-func (w *frontWatch) probeNow(apiPort int) frontProbeState {
+func (w *frontWatch) probeNow(ctx context.Context, apiPort int) frontProbeState {
 	if w == nil || apiPort <= 0 {
 		return frontProbeUnknown
 	}
-	msg, ms, err := subout.ProbeProxyDelay(
+	msg, ms, err := subout.ProbeProxyDelayContext(ctx,
 		apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
+	if ctx.Err() != nil {
+		return frontProbeUnknown
+	}
 	if frontControllerDown(msg, err) {
 		w.notePortDown(msg, err)
 		return frontProbeUnknown

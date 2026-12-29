@@ -284,7 +284,7 @@ func TestEgressFailureDisarmsEvidenceBeforeStop(t *testing.T) {
 	}
 	text := string(src)
 	disarm := strings.Index(text, "b.endLocalFailureWindow()")
-	stop := strings.Index(text, "subout.Stop()")
+	stop := strings.Index(text, "subout.StopBefore(")
 	if disarm < 0 || stop < 0 {
 		t.Fatal("egress_native_warp_openvpn.go 缺 endLocalFailureWindow 或 subout.Stop")
 	}

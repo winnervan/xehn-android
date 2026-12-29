@@ -314,6 +314,11 @@ func startCaller() string {
 
 // Stop 关掉内核。tun fd 的所有权在 Kotlin 侧（VpnService），这里只管内核。
 func Stop() {
+	StopBefore(time.Time{})
+}
+
+// StopBefore 仍持锁完成退出，网络连接失败时不能在剩余预算之外再等 2s。
+func StopBefore(deadline time.Time) {
 	mu.Lock()
 	defer mu.Unlock()
 	if !running {
@@ -324,7 +329,16 @@ func Stop() {
 	}
 	executor.Shutdown()
 	// 0.2.226：显式关闭旧出站，不再只等 GC finalizer。
-	if n := closeProxiesBounded(currentProxiesFn(), proxyCloseWait); n > 0 {
+	wait := proxyCloseWait
+	if !deadline.IsZero() {
+		if left := time.Until(deadline); left < wait {
+			wait = left
+			if wait <= 0 {
+				wait = time.Nanosecond // 非正值会触发默认 2s
+			}
+		}
+	}
+	if n := closeProxiesBounded(currentProxiesFn(), wait); n > 0 {
 		log.Infoln("[内核] 已显式关闭旧出站 %d 个", n)
 	}
 	// 0.2.225：停止后立刻记一次代际 + goroutine/fd，便于和下一次 Start 的代际
