@@ -153,7 +153,8 @@ func TestCachedEndpointMissFallsBackToFullScan(t *testing.T) {
 		t.Fatalf("protoRunFor: %v", err)
 	}
 	opts := cacheHitOptions(cached, logs)
-	opts.HandshakeTimeout, opts.Budget = 2500*time.Millisecond, 15*time.Second
+	opts.FastHandoff = true
+	opts.HandshakeTimeout, opts.Budget = 2500*time.Millisecond, 5750*time.Millisecond
 	s, err := dialWGTunnel(context.Background(), opts, run)
 	if err != nil {
 		t.Fatalf("缓存端点不通后应完整试检并成功：%v", err)

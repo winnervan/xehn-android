@@ -50,11 +50,13 @@ func TestSpeedFloorRelaxIsWiredIntoSelection(t *testing.T) {
 		t.Fatalf("read session.go: %v", err)
 	}
 	text := string(src)
-	if !strings.Contains(text, "if speedFloorRelaxed(time.Since(selectStart), o.Budget) {") {
+	relaxExpr := "speedFloorRelaxed(time.Since(selectStart), o.Budget) {"
+	if !strings.Contains(text, relaxExpr) {
 		t.Fatal("端点选择必须按已等待时间判断要不要放弃地板")
 	}
 	// 放宽分支必须先于「换下一个端点」的 continue，否则永远不会走到。
-	relaxAt := strings.Index(text, "if speedFloorRelaxed(time.Since(selectStart), o.Budget) {")
+	// 0.2.235：测不出来时也会走放宽分支，所以这里只检查调用仍在且排在后面。
+	relaxAt := strings.Index(text, relaxExpr)
 	nextAt := strings.Index(text, "（低于 %d KB/s 地板），换下一个端点…")
 	if relaxAt < 0 || nextAt < 0 || relaxAt > nextAt {
 		t.Fatal("放宽判定必须排在「换下一个端点」之前")

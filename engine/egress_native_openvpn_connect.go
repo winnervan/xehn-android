@@ -215,7 +215,7 @@ var errCandidateWarmupBudget = errors.New("候选握手总预算用尽")
 
 // candidateWarmupBudgetError 把预算到点转成对外错误：父 ctx 自己取消就
 // 原样返回取消原因，否则打印一行预算用尽日志并返回哨兵错误。
-func candidateWarmupBudgetError(parent context.Context, report func(string)) error {
+func candidateWarmupBudgetError(parent context.Context, budget time.Duration, report func(string)) error {
 	if parent != nil && parent.Err() != nil {
 		return parent.Err()
 	}
@@ -223,10 +223,22 @@ func candidateWarmupBudgetError(parent context.Context, report func(string)) err
 		report(fmt.Sprintf(
 			"OpenVPN 出口：候选握手总预算 %s 用尽（没有候选在窗口内通过），"+
 				"本轮直接失败、换下一轮（不再等满单个候选窗口）",
-			nativeWarmupTotalBudget))
+			budget))
 	}
 	return fmt.Errorf("候选握手总预算 %s 用尽（OpenVPN 中继未能在预算内通过握手）：%w",
-		nativeWarmupTotalBudget, errCandidateWarmupBudget)
+		budget, errCandidateWarmupBudget)
+}
+
+func nativeCandidateBudget(ctx context.Context) time.Duration {
+	budget := nativeWarmupTotalBudget
+	if deadline, ok := ctx.Deadline(); ok && ctx.Value(nativeRoundStartKey{}) != nil {
+		// /delay 通过后还要切换出口组、完成 1s 快判，不让候选吃完最后的时间。
+		left := time.Until(deadline) - nativeEgressVerifyQuick - 100*time.Millisecond
+		if left < budget {
+			budget = left
+		}
+	}
+	return budget
 }
 
 // fetchEgressTrace 取出口 trace：正常走 subout.FetchTraceViaIP（经 mixed-port 打
@@ -606,7 +618,7 @@ func (b *warpBackend) warmupNativeOpenVPNWindow(
 	// 第一次「出口在 32s 内没能开始转发（Timeout）」，用户重连第四次 **7.7s 就成功**。
 	// 差别不在节点，在时序：mihomo 刚起，warp-base 的 wireguard 还在握手/建链，
 	// 而 openvpn 出站一旦拨号失败就停在死态（后续探测再快也救不回来）。
-	// 所以先把前置等通，再让出口拨号 —— 这一步最多花 10s，但能省掉整轮 32s + 换节点。
+	// 独立预热才需要等前置；并行预热入口已经统一做过。
 	b.waitWarpBaseReady(ctx, apiPort, report)
 	if apiPort > 0 && exitName != "" {
 		err, unavailable := b.warmupNativeViaAPI(ctx, apiPort, exitName, label, window, report)
@@ -625,40 +637,36 @@ func (b *warpBackend) warmupNativeOpenVPNWindow(
 // warpBaseName 必须一致；那边未导出，这里单独写一份并加测试守住）。
 const warpBaseProxyName = "warp-base"
 
-// waitWarpBaseReady 阻塞到前置（warp-base）能过数据，最多 10 秒；失败也继续。
+// waitWarpBaseReady 至多等 2s，返回已验证的 /delay，0 交给有界的交接探测复核。
 //
 // 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
-// 就停在死态，后面的 /delay 探测再多次也拉不回来 —— 这就是真机上「32s 超时换节点，
-// 而同一个节点下一次连接 7 秒就通」的成因。等待的代价（≤10s）远小于换节点的代价。
-func (b *warpBackend) waitWarpBaseReady(ctx context.Context, apiPort int, report func(string)) {
+// 就停在死态，所以仍需在并行出口之前确认前置可用。
+func (b *warpBackend) waitWarpBaseReady(parent context.Context, apiPort int, report func(string)) int {
 	if apiPort <= 0 {
-		return
+		return 0
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
 	started := time.Now()
 	attempt := 0
-	for time.Now().Before(deadline) {
-		if err := ctx.Err(); err != nil {
-			return
-		}
+	for ctx.Err() == nil {
 		// 轮换目标：前置（warp-base）是这条链上最容易被「目标自己跳转」冤枉的一环
 		// —— 它的握手窗口只有 2s/次，跳转带来的第二跳直接把它耗光（0.2.150）。
-		// 3s 预算：目标已改成 HTTPS，一次 TLS 握手 + 一个 200 要留出余量。
-		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName, egressProbeURL(attempt), 3000)
+		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName, egressProbeURL(attempt), 2000)
 		attempt++
 		if perr == nil && delay > 0 {
 			if spent := int(time.Since(started).Seconds()); spent >= 1 {
 				report(fmt.Sprintf("前置就绪（warp-base 可过数据，%ds）", spent))
 			}
-			return
+			return delay
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
+			return 0
+		case <-time.After(150 * time.Millisecond):
 		}
 	}
-	report("前置 10s 内没能确认可过数据，仍然尝试拉起 OpenVPN 出口（可能超时）")
+	return 0
 }
 
 // warmupNativeViaAPI 用内核的 /proxies/{name}/delay 拉一次真实转发。
@@ -909,7 +917,15 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	results := make(chan warmResult, len(cands.NodeIDs))
 	// 0.2.234：候选握手总预算 8 秒。整个并行预热（含 mixed-port 复核）共用
 	// 这一个 deadline；到点立即取消其余候选、直接返回失败，不再等满 20s。
-	wctx, wcancel := context.WithTimeout(ctx, nativeWarmupTotalBudget)
+	budget := nativeCandidateBudget(ctx)
+	if budget <= 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("OpenVPN 中继：剩余时间不足以完成出口校验: %w", context.DeadlineExceeded)
+	}
+	budgetError := func() error { return candidateWarmupBudgetError(ctx, budget.Round(time.Millisecond), report) }
+	wctx, wcancel := context.WithTimeout(ctx, budget)
 	defer wcancel()
 	spawned := 0
 	for i, nodeID := range cands.NodeIDs {
@@ -930,8 +946,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			window = nativeOpenVPNWarmupWindowDead
 		}
 		// 单个候选窗口再长也不能越过整轮 8 秒总预算（0.2.234）。
-		if window > nativeWarmupTotalBudget {
-			window = nativeWarmupTotalBudget
+		if window > budget {
+			window = budget
 		}
 		go func(i int, exitName, nodeID string, window time.Duration) {
 			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
@@ -977,20 +993,23 @@ collect:
 		// 预算到点优先收手：结果通道里即使已经堆了一批「被取消」的失败，
 		// 也不再逐条处理/写失败记忆，直接失败交给上层换下一轮。
 		if wctx.Err() != nil {
-			return candidateWarmupBudgetError(ctx, report)
+			return budgetError()
 		}
 		if remaining <= 0 {
 			break collect
 		}
 		select {
 		case <-wctx.Done():
-			return candidateWarmupBudgetError(ctx, report)
+			return budgetError()
 		case <-localTicker.C:
 			if b.localSessionFailureSeen("") {
 				report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
 				return fmt.Errorf("%w：本地会话失效，提前放弃本轮预热", errWarpBaseNoDataPlane)
 			}
 		case r := <-results:
+			if wctx.Err() != nil {
+				return budgetError()
+			}
 			remaining--
 			if r.err != nil {
 				lastErr = r.err
@@ -1079,7 +1098,7 @@ collect:
 			// 8s 的预算，用户要的是「先连上」。现在这里只做「出口校验」：
 			// 切到这条出口 → 确认数据面真的在转发；通过就是它，没通过再等下一条。
 			verifyStart := time.Now()
-			verr := b.switchNativeEgressExit(ctx, apiPort, r.name)
+			verr := b.switchNativeEgressExit(wctx, apiPort, r.name)
 			quickTimedOut := false
 			if verr == nil {
 				verr, quickTimedOut = b.confirmEgressDataPlaneQuick(ctx, mixedPort, r.node)
@@ -1132,7 +1151,7 @@ collect:
 	// 并行预热阶段已经到点（预算用尽）→ 直接失败换下一轮，不进入
 	// mixed-port 串行复核（那会再烧一个 20s 窗口）。
 	if wctx.Err() != nil {
-		return candidateWarmupBudgetError(ctx, report)
+		return budgetError()
 	}
 
 	if lastErr == nil {
@@ -1207,7 +1226,7 @@ collect:
 				}
 			}
 			if warmWindow <= 0 {
-				return candidateWarmupBudgetError(ctx, report)
+				return budgetError()
 			}
 			if err := b.switchNativeEgressExit(wctx, apiPort, confirmName); err == nil {
 				if b.warmupNativeViaMixedPort(wctx, mixedPort, confirmNode,
@@ -1223,7 +1242,7 @@ collect:
 		}
 	}
 	if wctx.Err() != nil {
-		return candidateWarmupBudgetError(ctx, report)
+		return budgetError()
 	}
 	// 全灭：记住这一轮，下一次优先试 TCP 传输的中继（0.2.189）。
 	//
@@ -1432,7 +1451,10 @@ func nodeIPFromID(id string) string {
 func (b *warpBackend) warmupNativeOpenVPNQuiet(
 	ctx context.Context, apiPort int, exitName, nodeID string, window time.Duration,
 ) error {
-	return b.warmupNativeOpenVPNWindow(ctx, apiPort, 0, exitName, nodeID, window, func(string) {})
+	// 原生 WARP 已统一验过前置；订阅模式根本没有 warp-base。不要让 16 路
+	// 候选各自再测一遍前置，尤其不能在不存在的 warp-base 上等完全部窗口。
+	err, _ := b.warmupNativeViaAPI(ctx, apiPort, exitName, nodeID, window, func(string) {})
+	return err
 }
 
 // confirmEgressDataPlane 在预热通过后再要一次真实数据，确认这条出口真的在转发。

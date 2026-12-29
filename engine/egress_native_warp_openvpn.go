@@ -225,6 +225,10 @@ const (
 	nativeWARPModeConnectBudget = 15 * time.Second
 	// 超时后还需释放出站和 tun、写日志；不能等满 15s 才开始收尾。
 	nativeCleanupReserve = 500 * time.Millisecond
+	// 0.2.234 实测首个中继 5.4–5.8s。给它至少约 6s，再留完整的快判窗口。
+	nativeExitReserve   = 6*time.Second + nativeEgressVerifyQuick
+	nativeKernelReserve = 1750 * time.Millisecond
+	nativeCachedBudget  = 9800 * time.Millisecond // 给成功回调和计时留 200ms
 
 	// nativeWARPHandshakeTimeout 是 WARP 前置单端点握手预算（0.2.232）。
 	//
@@ -234,8 +238,21 @@ const (
 	nativeWARPHandshakeTimeout = 2500 * time.Millisecond
 )
 
+type nativeRoundStartKey struct{}
+
 func nativeRoundContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent.Value(nativeRoundStartKey{}) == nil {
+		parent = context.WithValue(parent, nativeRoundStartKey{}, time.Now())
+	}
 	return context.WithTimeout(parent, nativeWARPModeConnectBudget-nativeCleanupReserve)
+}
+
+// 缓存命中只认已握手并验通的端点；缓存失效转完整试检仍走普通预算。
+func nativeKernelContext(ctx context.Context, cached bool) (context.Context, context.CancelFunc) {
+	if start, ok := ctx.Value(nativeRoundStartKey{}).(time.Time); cached && ok {
+		return context.WithDeadline(ctx, start.Add(nativeCachedBudget))
+	}
+	return context.WithCancel(ctx)
 }
 
 // errWarpBaseNoDataPlane 表示「前置交接给内核之后不转发字节」。
@@ -316,7 +333,7 @@ func frontProbeVerdictOf(flaps int, state frontProbeState) frontProbeVerdict {
 //
 // 为什么不用本引擎的 socket 直接测：本进程在隧道内，直连测的是「这条链路」，而
 // 不是「内核里那条 wireguard 出站」。只有让内核去拨，才能证明对流量的那条路是通的。
-func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, waitReady func(), report func(string)) error {
+func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, waitReady func() int, report func(string)) error {
 	// **先等内核里那条 wireguard 出站真的能过字节**（0.2.178）。
 	//
 	// 真机 0.2.177 的四次尝试，每一次的原文都是同一个形状：
@@ -333,14 +350,20 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 	//
 	// `waitWarpBaseReady` 本来就是为这件事写的（0.2.150 起就用于出口预热），
 	// 只是它一直排在交接探测**之后**。这一版把它提到前面：先等就绪，再判数据面。
-	// 就绪等待最多 10 秒；就绪不了的那条链路，本来也该换端点。
+	// 就绪探测本身就是 warp-base 的真实 HTTPS /delay，成功时复用同一证据。
+	readyMS := 0
 	if waitReady != nil {
-		waitReady()
+		readyMS = waitReady()
 	}
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
-		msg, ms, err := subout.ProbeProxyDelayContext(ctx,
-			apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
+		var msg string
+		var err error
+		ms := readyMS
+		if ms <= 0 {
+			msg, ms, err = subout.ProbeProxyDelayContext(ctx,
+				apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -428,6 +451,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	ctx, cancel := nativeRoundContext(ctx)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	frontDeadline := deadline.Add(-nativeExitReserve)
+	dialDeadline := frontDeadline.Add(-nativeKernelReserve)
+	dialCtx, stopDial := context.WithDeadline(ctx, dialDeadline)
+	defer stopDial()
 	// 前置桥用自己的回环端口，不占用户的本地代理配置；用户的那个（可能绑
 	// 0.0.0.0）在 WARP 基隧道里另开，见下面 Dial 的传参。
 	bridgeListen := warpBridgeListen
@@ -503,8 +530,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		report("本轮只有 1 个候选且它刚失败过：不再换前置端点重来（换了也是同一条中继），直接换节点")
 	}
 	for try := 1; try <= handoffTries; try++ {
-		if err := ctx.Err(); err != nil {
-			return Result{}, err
+		if err := dialCtx.Err(); err != nil {
+			return Result{}, fmt.Errorf("前置拨号窗口已用尽（保留出口握手和校验时间）: %w", err)
 		}
 		// WARP 基础隧道：fd 交给我们（mihomo），所以基础协议走进程内 netstack。
 		// 这一步本身就会在 socksListen 起 SOCKS5（session.go:283 注释：fd 模式
@@ -516,10 +543,11 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// warp-bridge）→ 交接数据面探测。内核接管 tun 的那段时间记在「tun 建立」，
 		// 这里在调用内核前停表，保证两段不重叠（0.2.233）。
 		finishFront := connectTimingFrom(ctx).span(connectStageFront)
-		baseSess, berr := warp.Dial(ctx, warp.Options{
+		prefer := b.preferEndpoint(req.Proto)
+		baseSess, berr := warp.Dial(dialCtx, warp.Options{
 			Proto:      req.Proto,
 			Endpoint:   req.Endpoint,
-			Prefer:     b.preferEndpoint(req.Proto),
+			Prefer:     prefer,
 			PreferList: b.loadVerified(req.Proto, 24),
 			KnownBps:   b.loadVerifiedBps(req.Proto, 24),
 			OnVerified: func(endpoint string, bps int64) {
@@ -534,7 +562,8 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			// 上游速度地板：见 nativeFrontMinSpeedBps 的说明（0.2.206 从 400 KB/s 提到 800 KB/s）。
 			MinSpeedBps:   nativeFrontMinSpeedBps,
 			SpeedTries:    nativeFrontSpeedTries,
-			Budget:        time.Until(deadline),
+			FastHandoff:   true,
+			Budget:        time.Until(dialDeadline),
 			SocksListen:   bridgeListen,
 			SocksRequired: true,
 			SocksInternal: true,
@@ -596,8 +625,16 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 系统 tun 使用 mihomo 固定的 198.18.0.1/30，同步告知 HostStackProbeInTunnel，
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
 		warp.SetOpenVPNLocalAddr("198.18.0.1")
+		cached := prefer != "" && baseEndpoint == prefer
+		kernelCtx, stopKernelAttempt := nativeKernelContext(ctx, cached)
+		frontCtx, stopFront := context.WithDeadline(kernelCtx, frontDeadline)
 		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(
-			ctx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, ow, protectBase, report)
+			kernelCtx, frontCtx, spec, cands, tunFD, "", bridgeAddr, warpBase, 1280, fw, ow, protectBase, report)
+		stopFront()
+		if cached && errors.Is(kerr, context.DeadlineExceeded) && kernelCtx.Err() == context.DeadlineExceeded {
+			kerr = fmt.Errorf("缓存命中连接预算 %s 用尽: %w", nativeCachedBudget, kerr)
+		}
+		stopKernelAttempt()
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
@@ -795,7 +832,7 @@ func (b *warpBackend) connectNativeWARPOpenVPN(
 // 与订阅模式的区别：这里要额外渲染一个 socks5 类型的 warp-bridge 出站，
 // 让所有节点（含出口）都经 WARP netstack 出去 —— 这正是 WARP 模式的定义。
 func (b *warpBackend) startNativeWARPOpenVPNKernel(
-	ctx context.Context, spec *subout.EgressSpec, cands *nativeEgressCandidates,
+	ctx, frontCtx context.Context, spec *subout.EgressSpec, cands *nativeEgressCandidates,
 	tunFD int, iface, bridgeAddr string, warpBase *subout.WARPBase,
 	mtu int, fw *frontWatch, ow *openvpnWatch, protectBase warp.ProtectSnapshot,
 	report func(string),
@@ -837,7 +874,7 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	dupOwned := false
 	// 连接已经被取消（用户点断开 / 看门狗重连 / 系统撤销）时不要往下走：
 	// 这一刻 Kotlin 可能已经把 PFD 关了，我们手里的号随时会失效。
-	if cerr := ctx.Err(); cerr != nil {
+	if cerr := frontCtx.Err(); cerr != nil {
 		return 0, 0, cerr
 	}
 	// 避开上一轮内核刚用过的号（0.2.201，见 tunfd_unix.go 的证据表）。
@@ -932,9 +969,9 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	// 心跳与交接探测都按**当前**端口发请求（0.2.177）：每建一颗内核就更新一次，
 	// 否则上一个实例的端口会一直被敲（真机 0.2.176 的 59.7s 假失败就是这个）。
 	fw.setAPIPort(apiPort)
-	if !waitControllerContext(ctx, apiPort, 5*time.Second) {
-		if ctx.Err() != nil {
-			return apiPort, mixedPort, ctx.Err()
+	if !waitControllerContext(frontCtx, apiPort, 5*time.Second) {
+		if frontCtx.Err() != nil {
+			return apiPort, mixedPort, frontCtx.Err()
 		}
 		report("内核 REST API 5s 内未就绪（预热可能失败）")
 	}
@@ -979,8 +1016,8 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if warpBase != nil {
 		// 交接数据面探测属于「前置交接」（与 kernel 接管 tun 分开记账）。
 		probeStarted := time.Now()
-		perr := probeWarpBaseDataPlane(ctx, apiPort, fw, func() {
-			b.waitWarpBaseReady(ctx, apiPort, report)
+		perr := probeWarpBaseDataPlane(frontCtx, apiPort, fw, func() int {
+			return b.waitWarpBaseReady(frontCtx, apiPort, report)
 		}, report)
 		connectTimingFrom(ctx).add(connectStageFront, time.Since(probeStarted))
 		if perr != nil {

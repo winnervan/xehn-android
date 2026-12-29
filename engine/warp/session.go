@@ -110,6 +110,8 @@ type Options struct {
 	MinSpeedBps int64
 	// SpeedTries 是最多测几个端点的速度（默认 2）。
 	SpeedTries int
+	// FastHandoff：后面还有内核交接和出口握手。短窗口不为可选测速耗尽拨号预算。
+	FastHandoff bool
 	// KnownBps 是持久缓存里的「端点（ip:port）→ 实测吞吐」。
 	//
 	// fd 模式（系统 VPN）没有进程内 netstack，本隧道量不出速度，只能靠
@@ -513,7 +515,12 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			// 29 个候选只试了 3 个：单端点吃满用户设置的 20s，60s 预算正好装下 3 个。
 			// 而同一份日志里**成功的**端点都是秒级握手（`8.6.112.54:2408 握手成功` 之后
 			// 立刻 `前置就绪（1s）`）。摊短之后同样 60 秒能试 6 个，抽到好端点的概率翻倍。
-			tryBudget := endpointHandshakeBudget(o.HandshakeTimeout, time.Until(deadline), 3)
+			wantTries := 3
+			if o.FastHandoff {
+				// 本身已有很短的单端点上限，按实际余量截断，不再把 5s 窗口摊成碎片。
+				wantTries = 1
+			}
+			tryBudget := endpointHandshakeBudget(o.HandshakeTimeout, time.Until(deadline), wantTries)
 			if tryBudget <= 0 {
 				return nil, context.DeadlineExceeded
 			}
@@ -555,9 +562,20 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			var verifiedBps int64
 			bps := int64(0)
 			haveBps := false
-			if !cachedHit && o.MinSpeedBps > 0 && speedTried < speedTries {
+			// 一次完整采样需 500ms 预热 + 1200ms 采样，另留拨号/收尾余量。
+			canMeasure := func() bool { return !o.FastHandoff || time.Until(deadline) >= 2500*time.Millisecond }
+			measure := func() int64 {
+				mctx := ctx
+				if o.FastHandoff {
+					var cancel context.CancelFunc
+					mctx, cancel = context.WithDeadline(ctx, deadline.Add(-300*time.Millisecond))
+					defer cancel()
+				}
+				return measureUnderlayBps(mctx, tn, 4, 6*time.Second)
+			}
+			if !cachedHit && o.MinSpeedBps > 0 && speedTried < speedTries && canMeasure() {
 				if tn.stack() != nil {
-					bps, haveBps = measureUnderlayBps(ctx, tn, 4, 6*time.Second), true
+					bps, haveBps = measure(), true
 				} else if kb, ok := o.KnownBps[endpoint]; ok {
 					bps, haveBps = kb, true
 				}
@@ -576,8 +594,8 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 				// 复测取两次里**大的**：我们要判断的是「它能不能跑起来」，
 				// 而不是「它的平均表现」。一次跑到地板以上就说明链路支持这个速度。
 				// fd 模式复测不了（预扫描已经比过一批），只有进程内 stack 才复测。
-				if bps > 0 && bps < o.MinSpeedBps && tn.stack() != nil {
-					if bps2 := measureUnderlayBps(ctx, tn, 4, 6*time.Second); bps2 > bps {
+				if bps > 0 && bps < o.MinSpeedBps && tn.stack() != nil && canMeasure() {
+					if bps2 := measure(); bps2 > bps {
 						o.report(fmt.Sprintf("%s 复测 ≈%d KB/s（首次 ≈%d KB/s）",
 							endpoint, bps2/1024, bps/1024))
 						bps = bps2
@@ -603,7 +621,7 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 					// 60 秒预算已经烧掉大半，仍在为「更快的端点」继续抽奖，
 					// 用户看到的是「连接中…已等待 111s」。地板的目的只是让连上
 					// 之后不慢；链路一直不拉起来，慢和不慢都没意义。
-					if speedFloorRelaxed(time.Since(selectStart), o.Budget) {
+					if !canMeasure() || speedFloorRelaxed(time.Since(selectStart), o.Budget) {
 						relaxed = true
 						o.report(fmt.Sprintf(
 							"%s 上游实测 ≈%d KB/s（低于 %d KB/s 地板），但已经等了 %s：先拉起链路，不再为更快的端点继续抽奖",

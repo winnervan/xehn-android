@@ -30,9 +30,10 @@ import (
 func TestFrontProbeWaitsForReadyFirst(t *testing.T) {
 	var lines []string
 	waited := 0
-	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() {
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() int {
 		waited++
 		lines = append(lines, "READY-WAIT")
+		return 0
 	}, func(s string) { lines = append(lines, s) })
 
 	if waited != 1 {
@@ -65,7 +66,7 @@ func TestFrontProbeReadyWaitIsOptional(t *testing.T) {
 // 0.2.163 的早判、0.2.177 的三态，都靠这几句人话在真机日志里被认出来。
 // 这一版只动了探测前面的顺序，不许顺手把措辞或 errors.Is 的链路改了。
 func TestFrontProbeReadyWaitKeepsVerdictWording(t *testing.T) {
-	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() {}, func(string) {})
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() int { return 0 }, func(string) {})
 	if err == nil {
 		t.Fatal("探不到控制器时必须报错")
 	}
