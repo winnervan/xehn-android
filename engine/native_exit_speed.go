@@ -40,6 +40,21 @@ func (e *Engine) MeasureNativeOpenVPNExitSpeed(nodeID string) string {
 	return nativeExitSpeedJSON(true, true, bps, "")
 }
 
+// NativeOpenVPNExitNodeIDs 返回当前原生 OpenVPN 预热组里的节点 ID 列表（按出口名顺序）。
+// App 用它把后台自动换点的候选限制在同一个预热池里，避免对组外节点另起握手。
+func (e *Engine) NativeOpenVPNExitNodeIDs() string {
+	wb := e.warpBackendOf()
+	var ids []string
+	if wb != nil {
+		ids = wb.nativeExitNodeIDsSnapshot()
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	b, _ := json.Marshal(map[string]any{"ids": ids})
+	return string(b)
+}
+
 func nativeExitSpeedJSON(ok, managed bool, bps int64, errMsg string) string {
 	payload := map[string]any{
 		"ok":      ok,

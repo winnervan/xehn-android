@@ -769,6 +769,28 @@ object EngineBridge {
         val error: String = "",
     )
 
+    /** 当前原生 OpenVPN 预热组里的节点 ID（按 openvpn-exit / ~N 顺序）。 */
+    fun nativeOpenVPNExitNodeIds(context: Context): List<String> {
+        val raw = try {
+            engineOrCreate(context).nativeOpenVPNExitNodeIDs()
+        } catch (t: Throwable) {
+            note("[ui] 原生出口列表调用失败：${t.message}")
+            return emptyList()
+        }
+        return try {
+            val arr = JSONObject(raw).optJSONArray("ids") ?: return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i)
+                if (id.isNotEmpty()) out.add(id)
+            }
+            out
+        } catch (t: Throwable) {
+            note("[ui] 原生出口列表解析失败：${t.message}")
+            emptyList()
+        }
+    }
+
     /**
      * 测当前原生 OpenVPN 预热组里某个出口的吞吐。managed=false 表示该节点
      * 不在当前预热组，调用方回退到普通握手测速；managed=true 时不再回退，

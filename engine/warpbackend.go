@@ -687,6 +687,14 @@ func (b *warpBackend) clearNativeExitNodeIDs() {
 	b.mu.Unlock()
 }
 
+// nativeExitNodeIDsSnapshot 返回当前原生 OpenVPN 预热组节点 ID 的副本。
+func (b *warpBackend) nativeExitNodeIDsSnapshot() []string {
+	b.mu.Lock()
+	ids := append([]string(nil), b.nativeExitNodeIDs...)
+	b.mu.Unlock()
+	return ids
+}
+
 // nativeExitProxyName 返回节点在当前原生 OpenVPN 预热组里对应的 mihomo 出口名。
 // 不在组里返回 false，调用方应回退到普通节点测速。
 func (b *warpBackend) nativeExitProxyName(nodeID string) (string, bool) {

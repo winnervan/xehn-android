@@ -56,10 +56,11 @@ func TestAutoSpeedWatchWiring(t *testing.T) {
 	for _, want := range []string{
 		"delay(AutoSpeedSwitchPolicy.CHECK_INTERVAL_MS)",
 		"ensureAutoSpeedWatch(generation)",
+		"EngineBridge.nativeOpenVPNExitNodeIds(this)",
 		"EngineBridge.measureNativeOpenVPNExitSpeed(this, candidate.id)",
-		"EngineBridge.testOpenVpnNodes(this, listOf(candidate.id))",
 		"val currentBps = measureExitBps()",
 		"if (!current.cc.equals(selected, ignoreCase = true))",
+		"n.id in nativeGroup",
 		"n.cc.equals(selected, ignoreCase = true)",
 		"classRankOf(n) <= classRankOf(current)",
 		"intent?.getStringExtra(EXTRA_PREFER_NODE)",
@@ -84,8 +85,11 @@ func TestAutoSpeedWatchWiring(t *testing.T) {
 		t.Fatal("自动换点必须调用现有 startConnect 重建流程")
 	}
 	// 预热组里的候选走引擎直测，不能因为二次握手把在用的备选中继踢掉。
-	if !strings.Contains(svc, "if (native.managed) {") {
+	if !strings.Contains(svc, "if (!native.managed || !native.ok || native.bps <= 0) {") {
 		t.Fatal("已预热候选必须走原生出口直测分支")
+	}
+	if strings.Contains(svc, "EngineBridge.testOpenVpnNodes(this, listOf(candidate.id))") {
+		t.Fatal("后台自动换点不应对当前预热组做二次握手探针")
 	}
 
 	policy, err := readAppFile("AutoSpeedSwitchPolicy.java")

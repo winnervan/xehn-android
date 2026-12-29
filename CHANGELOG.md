@@ -13,11 +13,11 @@
   **2 倍且连续 2 次测速（两个 5 分钟周期）都成立**才切换；当前节点低于 **200 KB/s**
   时，只要同国候选实测更快就立即切换，不等倍数/确认次数。跨国家、候选换人、当前
   节点换人或任一次测速无效都会打断“连续两次”的确认。
-- **测速方式**：当前节点走 `measureExitBps()`（真实出口、4 流并发）；候选若已在
-  内核预热的原生 OpenVPN 出口组内，调用新增的
+- **测速方式**：当前节点走 `measureExitBps()`（真实出口、4 流并发）；候选只从
+  当前原生 OpenVPN 预热组（同国、同档或更好的节点）内选取，调用新增的
   `Engine.MeasureNativeOpenVPNExitSpeed(nodeId)`，经 mihomo 的
   `openvpn-exit` / `openvpn-exit~N` 代理直接拨测速目标，**不二次握手、不踢掉在用
-  的备选中继**；候选不在预热组时回退到现有 `testOpenVpnNodes` 普通握手测速。
+  的备选中继**。预热组外的节点本轮不参与，避免再起握手或长时间占用引擎测速任务。
 - **切换复用现有重建流程**：通过 `EXTRA_PREFER_NODE` 一次性把目标节点带进
   `startConnect`；先断开引擎、关闭 tun、等 600ms，再按正常连接流程重建。自动换点
   不伪造点击计时，并带上 `EXTRA_AUTO_SPEED_SWITCH` 跳过启动期的 1.5 倍自动择优，
@@ -37,8 +37,9 @@
   0 速度打断确认；同节点不切。CI 的 apk 任务新增该测试的 `javac`/`java` 执行步骤。
 - `TestNativeExitProxyMapping`：预热组第 0/第 N 个节点映射到
   `openvpn-exit` / `openvpn-exit~N`，组外节点返回 managed=false，清理后不再映射。
-- `TestAutoSpeedWatchWiring`：5 分钟 delay、当前/候选测速调用、同国过滤、
-  固定节点/未选国家禁用、`EXTRA_PREFER_NODE` 重建、看门狗避让等源码接线。
+- `TestAutoSpeedWatchWiring`：5 分钟 delay、当前/候选测速调用、只从当前原生
+  预热组取同国候选、固定节点/未选国家禁用、`EXTRA_PREFER_NODE` 重建、看门狗避让
+  等源码接线。
 - `TestMeasureViaDialerDialError`：按指定出口拨号失败时快速返回并带回原因。
 - `go test -count=1 ./...`、`go vet ./...` 通过；本地 race 仍受 proot TSAN VMA 限制，
   由 CI 的 x86_64 runner 执行。

@@ -1860,9 +1860,8 @@ class WarpVpnService : VpnService() {
     /**
      * 0.2.236 已连接后每 5 分钟后台测速：
      *  - 当前节点：走真实出口测速（measureExitBps）；
-     *  - 同国候选池最快节点：按已有测速记忆选一个同国候选；若它已在内核
-     *    预热的原生 OpenVPN 出口组里，就直接经该出口代理测速（不二次握手），
-     *    否则才做一次普通 OpenVPN 握手测速（testOpenVpnNodes）；
+     *  - 同国候选池最快节点：只在当前原生 OpenVPN 预热组里、同属所选国家的
+     *    候选中按已有测速记忆选最快一个，直接经该出口代理测速（不二次握手）；
      *  - 只把同一国家内的结果交给 AutoSpeedSwitchPolicy 判定。
      */
     private suspend fun collectAutoSpeedSample(
@@ -1891,8 +1890,10 @@ class WarpVpnService : VpnService() {
             )
         }
         val ranked = OpenVpnNodePicker.pick(this, s, nodes)
+        val nativeGroup = EngineBridge.nativeOpenVPNExitNodeIds(this).toSet()
         val candidates = ranked.filter { n ->
             n.id != current.id &&
+                n.id in nativeGroup &&
                 n.cc.equals(selected, ignoreCase = true) &&
                 classRankOf(n) <= classRankOf(current)
         }
@@ -1900,7 +1901,7 @@ class WarpVpnService : VpnService() {
             policy.reset()
             return AutoSpeedSample(
                 AutoSpeedSwitchPolicy.Action.HOLD,
-                "后台测速：所选国家 $selected 没有当前预热组之外的同国候选，保持当前连接",
+                "后台测速：所选国家 $selected 的当前预热组里没有其它同国候选，保持当前连接",
             )
         }
         val candidate = candidates.filter { knownSpeedBps(it) > 0 }
@@ -1917,43 +1918,18 @@ class WarpVpnService : VpnService() {
                 "后台测速：当前 $currentLabel 测不到速度，本轮不切换",
             )
         }
-        // 已预热的候选直接经内核里的出口代理测速（不二次握手）；不在当前
-        // 预热组的候选才走一次普通握手探针。
+        // 候选都在当前原生预热组里，直接经内核出口代理测速（不二次握手）。
         val native = EngineBridge.measureNativeOpenVPNExitSpeed(this, candidate.id)
-        val candidateBps: Long
-        if (native.managed) {
-            if (!native.ok || native.bps <= 0) {
-                policy.reset()
-                return AutoSpeedSample(
-                    AutoSpeedSwitchPolicy.Action.HOLD,
-                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
-                        "同国候选 $candidateLabel 经已预热出口测不出速度" +
-                        "（${native.error.ifEmpty { "测速无数据" }}），本轮不切换",
-                )
-            }
-            candidateBps = native.bps
-        } else {
-            val probes = EngineBridge.testOpenVpnNodes(this, listOf(candidate.id))
-            val result = probes?.firstOrNull { it.id == candidate.id }
-            if (result == null) {
-                policy.reset()
-                return AutoSpeedSample(
-                    AutoSpeedSwitchPolicy.Action.HOLD,
-                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
-                        "同国候选 $candidateLabel 被引擎跳过（可能在当前出口组/测速任务占用），本轮不切换",
-                )
-            }
-            if (!result.ok || result.bps <= 0) {
-                policy.reset()
-                return AutoSpeedSample(
-                    AutoSpeedSwitchPolicy.Action.HOLD,
-                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
-                        "同国候选 $candidateLabel 测不出速度" +
-                        "（${result.error.ifEmpty { "握手/测速失败" }}），本轮不切换",
-                )
-            }
-            candidateBps = result.bps
+        if (!native.managed || !native.ok || native.bps <= 0) {
+            policy.reset()
+            return AutoSpeedSample(
+                AutoSpeedSwitchPolicy.Action.HOLD,
+                "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
+                    "同国候选 $candidateLabel 经已预热出口测不出速度" +
+                    "（${native.error.ifEmpty { "测速无数据" }}），本轮不切换",
+            )
         }
+        val candidateBps = native.bps
         val decision = policy.sample(
             selected, current.id, current.cc, currentBps,
             candidate.id, candidate.cc, candidateBps,
@@ -2794,7 +2770,7 @@ class WarpVpnService : VpnService() {
                 delay(tickMs)
                 val snapshot = EngineBridge.state.value
                 // 后台自动测速正在量当前出口/探测候选时，先让这一轮测速收尾。
-                // 否则看门狗可能在 testOpenVpnNodes 占用长任务时断开重连，两边
+                // 否则看门狗可能在后台出口测速进行时断开重连，两边
                 // 抢同一套引擎长任务/全局 tunFD；最多等一轮测速（十几秒）再恢复。
                 if (autoSpeedProbeActive) {
                     stableTicks = 0
