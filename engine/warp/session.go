@@ -272,7 +272,7 @@ func stackDialedAlive(tn tunnel) bool {
 //	wantTries —— 期望在剩余时间里至少试几次（3）
 //	handshake —— 用户设置的连接超时（单端点上限）
 //
-// 结果取 min(handshake, rest/wantTries)，并夹在 [3s, rest] 之间。
+// 只取 min(handshake, rest/wantTries)，不能把显式指定的 2.5s 再抬高。
 func endpointHandshakeBudget(handshake, rest time.Duration, wantTries int) time.Duration {
 	if handshake <= 0 {
 		handshake = 20 * time.Second
@@ -281,19 +281,9 @@ func endpointHandshakeBudget(handshake, rest time.Duration, wantTries int) time.
 		wantTries = 1
 	}
 	if rest <= 0 {
-		return handshake
+		return 0
 	}
-	b := rest / time.Duration(wantTries)
-	if b > handshake {
-		b = handshake
-	}
-	if b < 3*time.Second {
-		b = 3 * time.Second
-	}
-	if b > rest {
-		b = rest
-	}
-	return b
+	return minDuration(handshake, rest/time.Duration(wantTries))
 }
 
 // speedFloorRelaxed 判断「是不是该放弃速度地板、先用眼前这个已验证的端点把链路拉起来」（0.2.191）。
@@ -524,6 +514,9 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			// 而同一份日志里**成功的**端点都是秒级握手（`8.6.112.54:2408 握手成功` 之后
 			// 立刻 `前置就绪（1s）`）。摊短之后同样 60 秒能试 6 个，抽到好端点的概率翻倍。
 			tryBudget := endpointHandshakeBudget(o.HandshakeTimeout, time.Until(deadline), 3)
+			if tryBudget <= 0 {
+				return nil, context.DeadlineExceeded
+			}
 			if tryBudget < o.HandshakeTimeout && !tryBudgetReported {
 				tryBudgetReported = true
 				o.report(fmt.Sprintf(

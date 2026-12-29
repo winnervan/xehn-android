@@ -14,6 +14,7 @@ import (
 type fakeTunnel struct {
 	mu       sync.Mutex
 	tried    []string
+	budgets  []time.Duration
 	handOK   func(endpoint string) bool
 	closed   bool
 	handCall int
@@ -22,6 +23,7 @@ type fakeTunnel struct {
 func (f *fakeTunnel) handshake(ctx context.Context, endpoint string, timeout time.Duration) bool {
 	f.mu.Lock()
 	f.tried = append(f.tried, endpoint)
+	f.budgets = append(f.budgets, timeout)
 	f.handCall++
 	ok := f.handOK != nil && f.handOK(endpoint)
 	f.mu.Unlock()
@@ -150,11 +152,16 @@ func TestCachedEndpointMissFallsBackToFullScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("protoRunFor: %v", err)
 	}
-	s, err := dialWGTunnel(context.Background(), cacheHitOptions(cached, logs), run)
+	opts := cacheHitOptions(cached, logs)
+	opts.HandshakeTimeout, opts.Budget = 2500*time.Millisecond, 15*time.Second
+	s, err := dialWGTunnel(context.Background(), opts, run)
 	if err != nil {
 		t.Fatalf("缓存端点不通后应完整试检并成功：%v", err)
 	}
 	defer s.Close()
+	if len(ft.budgets) < 2 || ft.budgets[0] != opts.HandshakeTimeout || ft.budgets[1] != opts.HandshakeTimeout {
+		t.Fatalf("缓存和后备端点应各传入 2.5s，实际 %v", ft.budgets)
+	}
 
 	tried := ft.triedEndpoints()
 	if len(tried) < 2 || tried[0] != cached {

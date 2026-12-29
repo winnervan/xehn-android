@@ -25,13 +25,10 @@ func TestEndpointHandshakeBudget(t *testing.T) {
 	if got := endpointHandshakeBudget(hs, 30*time.Second, 3); got != 10*time.Second {
 		t.Errorf("30s/3 应为 10s，实际 %v", got)
 	}
-	// 剩余 6s：摊成 2s 太短，夹到 3s 地板。
-	if got := endpointHandshakeBudget(hs, 6*time.Second, 3); got != 3*time.Second {
-		t.Errorf("6s/3=2s 应夹到 3s 地板，实际 %v", got)
-	}
-	// 剩余 2s：连地板都放不下，只能给 2s（不能超过剩余时间）。
-	if got := endpointHandshakeBudget(hs, 2*time.Second, 3); got != 2*time.Second {
-		t.Errorf("剩余 2s 时应给 2s，实际 %v", got)
+	for _, rest := range []time.Duration{6 * time.Second, 2 * time.Second, 0} {
+		if got := endpointHandshakeBudget(hs, rest, 3); got != rest/3 {
+			t.Errorf("剩余 %v 应按 3 次摊分，实际 %v", rest, got)
+		}
 	}
 	// 用户把连接超时设得很小（5s）：不许被放大。
 	if got := endpointHandshakeBudget(5*time.Second, 60*time.Second, 3); got != 5*time.Second {
