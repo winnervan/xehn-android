@@ -532,13 +532,13 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			}
 			if !tn.handshake(ctx, endpoint, tryBudget) {
 				if cachedHit {
-					o.report(fmt.Sprintf("缓存命中端点 %s 握手没完成（预算 %s），改为完整试检", endpoint, tryBudget))
+					o.report(fmt.Sprintf("缓存命中端点 %s 握手没完成（实际预算 %s，上限 %s），改为完整试检", endpoint, tryBudget, o.HandshakeTimeout))
 				} else {
-					o.report(fmt.Sprintf("%s 握手没完成（预算 %s），换下一个端点", endpoint, tryBudget))
+					o.report(fmt.Sprintf("%s 握手没完成（实际预算 %s，上限 %s），换下一个端点", endpoint, tryBudget, o.HandshakeTimeout))
 				}
 				continue
 			}
-			o.report(fmt.Sprintf("%s 握手成功，验证出口…", endpoint))
+			o.report(fmt.Sprintf("%s 握手成功（实际预算 %s），验证出口…", endpoint, tryBudget))
 			start := time.Now()
 			body, why, passed := verifyCandidateEgress(ctx, tn, endpoint, o, proven)
 			if !passed {

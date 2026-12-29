@@ -21,6 +21,8 @@
 - **2.5s 握手上限真正生效**：`endpointHandshakeBudget` 改为
   `min(handshake, rest / wantTries)`，去掉 `session.go` 的 3s 下限夹取；剩余时间
   不足时返回 0，调用方按 `context.DeadlineExceeded` 收尾，不再把显式 2.5s 抬到 3s。
+  握手日志统一打印实际传入值和上限：`握手成功（实际预算 2.5s）`、
+  `握手没完成（实际预算 2.5s，上限 2.5s）`，缓存命中与后备端点一致，便于真机直接核对。
 - **前置探测绑定整轮 context，15s 硬上限**：`nativeRoundContext` 在 `Connect` 入口
   创建，覆盖账号准备、WARP 前置、候选握手与出口校验；整轮预算 15s、预留 500ms 收尾，
   实际 deadline 14.5s。`waitWarpBaseReady`、`probeWarpBaseDataPlane`、数据面快判、
@@ -44,7 +46,8 @@
 - `engine/app_reset_retry_test.go`：注册失败信号不污染下一轮；`prepareAccounts`
   失败不换节点，且预注册收尾判断排在节点轮换之前。
 - `engine/warp/endpoint_budget_test.go`、`cache_hit_test.go`：短线剩余预算按 3 次
-  均摊、没有 3s 地板；缓存和后备端点实际握手预算均为 2.5s。
+  均摊、没有 3s 地板；缓存和后备端点实际握手预算均为 2.5s，成功/失败日志均断言
+  「实际预算 2.5s」且不再出现「预算 3s」。
 - `engine/connection_budget_test.go`：整轮 deadline 14.5s 且子阶段不能刷新；
   控制器/就绪/交接/心跳/候选/切换六个阶段被父 deadline 取消；16 候选、1s 快判、
   只做一次前置探测的缓存命中轮 <10s；候选预算保留快判窗口。

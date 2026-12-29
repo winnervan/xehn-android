@@ -115,7 +115,11 @@ func TestCachedEndpointIsTriedFirstAndUsedDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("protoRunFor: %v", err)
 	}
-	s, err := dialWGTunnel(context.Background(), cacheHitOptions(cached, logs), run)
+	opts := cacheHitOptions(cached, logs)
+	opts.HandshakeTimeout = 2500 * time.Millisecond
+	opts.FastHandoff = true
+	opts.Budget = 15 * time.Second
+	s, err := dialWGTunnel(context.Background(), opts, run)
 	if err != nil {
 		t.Fatalf("缓存命中应直接连上，却失败：%v", err)
 	}
@@ -130,6 +134,9 @@ func TestCachedEndpointIsTriedFirstAndUsedDirectly(t *testing.T) {
 	}
 	if reportContains(*logs, "低于") {
 		t.Fatalf("缓存命中不应再量速/被速度地板拦下，日志：%v", *logs)
+	}
+	if !reportContains(*logs, "握手成功（实际预算 2.5s）") {
+		t.Fatalf("成功日志也必须打印实际预算 2.5s：%v", *logs)
 	}
 	line := reportLine(*logs, "[耗时] WARP 试检")
 	if line == "" || !strings.Contains(line, "缓存命中") {
@@ -173,6 +180,13 @@ func TestCachedEndpointMissFallsBackToFullScan(t *testing.T) {
 	}
 	if !reportContains(*logs, "缓存命中端点") {
 		t.Fatalf("缓存端点失败要有一条说明日志，实际：%v", *logs)
+	}
+	wantLog := "握手没完成（实际预算 2.5s，上限 2.5s）"
+	if !reportContains(*logs, wantLog) {
+		t.Fatalf("握手日志必须打印实际预算 2.5s，实际：%v", *logs)
+	}
+	if reportContains(*logs, "预算 3s") || reportContains(*logs, "上限 3s") {
+		t.Fatalf("握手日志不应再出现 3s 预算：%v", *logs)
 	}
 	line := reportLine(*logs, "[耗时] WARP 试检")
 	if !strings.Contains(line, "完整试检") || strings.Contains(line, "缓存命中") {
