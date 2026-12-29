@@ -141,6 +141,10 @@ type warpBackend struct {
 	openvpnIDs     []string
 	openvpnLabel   string
 	openvpnCountry string
+	// nativeExitNodeIDs 是最近一次原生 OpenVPN 内核实际渲染并预热的候选节点，
+	// 顺序与 openvpn-exit / openvpn-exit~N 的代理名一一对应。锁定它后，
+	// 后台测速可以经已预热的备选出口量吞吐，不需要二次握手把会话踢掉。
+	nativeExitNodeIDs []string
 	// openvpnWanted = 用户要求 OpenVPN 出口（与实际有没有可用配置无关）。
 	// 分开的原因见 SetOpenVPNExit / Connect 里的注释：不能让「有列表没配置」
 	// 变成静默降级。
@@ -667,6 +671,41 @@ func (b *warpBackend) isCurrentEgress(id string) bool {
 		}
 	}
 	return false
+}
+
+// setNativeExitNodeIDs 记录原生 OpenVPN 预热组（成功启动内核后调用）。
+func (b *warpBackend) setNativeExitNodeIDs(ids []string) {
+	b.mu.Lock()
+	b.nativeExitNodeIDs = append([]string(nil), ids...)
+	b.mu.Unlock()
+}
+
+// clearNativeExitNodeIDs 清除预热组映射（新一轮连接/断开/关内核时调用）。
+func (b *warpBackend) clearNativeExitNodeIDs() {
+	b.mu.Lock()
+	b.nativeExitNodeIDs = nil
+	b.mu.Unlock()
+}
+
+// nativeExitProxyName 返回节点在当前原生 OpenVPN 预热组里对应的 mihomo 出口名。
+// 不在组里返回 false，调用方应回退到普通节点测速。
+func (b *warpBackend) nativeExitProxyName(nodeID string) (string, bool) {
+	if nodeID == "" {
+		return "", false
+	}
+	b.mu.Lock()
+	ids := append([]string(nil), b.nativeExitNodeIDs...)
+	b.mu.Unlock()
+	for i, id := range ids {
+		if id != nodeID {
+			continue
+		}
+		if i == 0 {
+			return subout.OpenVPNEgressName, true
+		}
+		return subout.NativeEgressAltName(i), true
+	}
+	return "", false
 }
 
 // probeSkipLiveIDs 把「当前正在用的出口」从本轮测速名单里摘掉（0.2.191）。
@@ -5152,6 +5191,7 @@ func (b *warpBackend) preselectFrontBeforeEgress(
 
 // StopSubExit 关掉订阅出口（内核 + 上游 + 定时重测）。
 func (b *warpBackend) StopSubExit() {
+	b.clearNativeExitNodeIDs()
 	b.mu.Lock()
 	var subSess *warp.Session
 	if b.subPorts != nil && b.session != nil {
@@ -5209,6 +5249,7 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	}
 	// 新一轮连接：清掉上一轮的出口实例名与本地故障证据（0.2.226）。
 	b.beginConnectAttempt()
+	b.clearNativeExitNodeIDs()
 	// 连接失败时收掉还挂在系统 VPN 上的 tun fd。
 	//
 	// VpnService 的接口是「只要还有 fd 打开就一直挂着」。建立成功时 fd 会交给
@@ -5444,6 +5485,7 @@ func (b *warpBackend) tcpMatchedSince(hosts []string, since time.Time) bool {
 func (b *warpBackend) Close() error {
 	warp.SetOpenVPNLocalAddr("")
 	b.endLocalFailureWindow()
+	b.clearNativeExitNodeIDs()
 	b.mu.Lock()
 	sess := b.session
 	b.session = nil

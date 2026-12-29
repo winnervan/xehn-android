@@ -1,0 +1,54 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"time"
+
+	"github.com/xhwarp/android-engine/subout"
+	"github.com/xhwarp/android-engine/warp"
+)
+
+// MeasureNativeOpenVPNExitSpeed 测当前原生 OpenVPN 预热组里指定节点的实际吞吐（B/s）。
+//
+// 该节点必须已经由内核预热：直接经 mihomo 的 openvpn-exit / openvpn-exit~N
+// 代理拨测速目标，不重新握手、不动当前在用的出口。节点不在当前预热组时
+// 返回 managed=false，App 可回退到普通 testOpenVPNNodes 探针。
+func (e *Engine) MeasureNativeOpenVPNExitSpeed(nodeID string) string {
+	wb := e.warpBackendOf()
+	if wb == nil {
+		return nativeExitSpeedJSON(false, false, 0, "引擎未安装")
+	}
+	proxyName, ok := wb.nativeExitProxyName(nodeID)
+	if !ok {
+		return nativeExitSpeedJSON(false, false, 0, "节点不在当前原生 OpenVPN 预热组")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	warmup, window := warp.SelfcheckProbeWindows()
+	open := func(ctx context.Context) (net.Conn, error) {
+		return subout.DialProxy(ctx, proxyName, "speed.cloudflare.com", 443)
+	}
+	bps, why := warp.MeasureViaDialer(ctx, open, 4, warmup, window, 14*time.Second)
+	if bps <= 0 {
+		if why == "" {
+			why = "测速没收到数据"
+		}
+		return nativeExitSpeedJSON(false, true, 0, why)
+	}
+	return nativeExitSpeedJSON(true, true, bps, "")
+}
+
+func nativeExitSpeedJSON(ok, managed bool, bps int64, errMsg string) string {
+	payload := map[string]any{
+		"ok":      ok,
+		"managed": managed,
+		"bps":     bps,
+	}
+	if errMsg != "" {
+		payload["error"] = errMsg
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}

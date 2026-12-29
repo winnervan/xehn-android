@@ -14,9 +14,11 @@
 package subout
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -26,11 +28,34 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/component/dialer"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 )
+
+// DialProxy 经当前 mihomo 内核里的指定代理（如 openvpn-exit~3）拨一个 TCP
+// 目标。用于已预热备选出口的吞吐测速：不重新握手，不影响当前在用的出口。
+func DialProxy(ctx context.Context, proxyName, host string, port uint16) (net.Conn, error) {
+	if proxyName == "" || host == "" || port == 0 {
+		return nil, fmt.Errorf("代理测速参数不完整")
+	}
+	p, ok := tunnel.Proxies()[proxyName]
+	if !ok {
+		return nil, fmt.Errorf("内核里找不到出口 %s", proxyName)
+	}
+	c, err := p.DialContext(ctx, &C.Metadata{
+		NetWork: C.TCP,
+		Type:    C.HTTP,
+		Host:    host,
+		DstPort: port,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
 
 // SetSocketHook 注册（或传入 nil 清空）mihomo 内核底层创建非回环出站 socket 的保护钩子
 // （在 Android 上接入 VpnService.protect），使内置 wireguard 等出站在进程不被排除出 VPN 时

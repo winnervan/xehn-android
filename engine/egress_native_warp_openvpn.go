@@ -438,6 +438,12 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	ctx context.Context, req Request, report func(string),
 	tunFD int, userSocksListen string,
 ) (res Result, err error) {
+	b.clearNativeExitNodeIDs()
+	defer func() {
+		if err != nil {
+			b.clearNativeExitNodeIDs()
+		}
+	}()
 	// protect 纯观测基线：本轮（一次 connectNativeOpenVPNWARPMode 调用）开始时的
 	// 进程级累计值。日志与失败提示都按「本轮增量」说话，累计数只作为括注，
 	// 不再把累计 95 次误读成每轮新增 95 次。
@@ -638,6 +644,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
+			b.setNativeExitNodeIDs(cands.NodeIDs)
 			// 出口死了就切走（0.2.165）。内核起来之后才有 apiPort，所以装在
 			// 这里而不是创建 ow 的地方；切换只做一次，见 openvpnWatch.switched。
 			ow.setSwitch(kapi, func(deadName string) {

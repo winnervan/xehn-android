@@ -50,6 +50,40 @@ func SelfcheckProbeWindows() (warmup, window time.Duration) {
 	return speedProbeWarmup, speedProbeWindow
 }
 
+// MeasureViaDialer 用调用方提供的拨号器做一次与 selfcheck 同口径的多流测速。
+//
+// 给「已经预热的原生 OpenVPN 备选出口」用：内核已经为每条候选建好了隧道，
+// 只需按代理名拨到测速目标，不能重新握手（会踢掉在用会话）。
+func MeasureViaDialer(
+	ctx context.Context,
+	open func(context.Context) (net.Conn, error),
+	streams int,
+	warmup, window, budget time.Duration,
+) (int64, string) {
+	if open == nil {
+		return 0, "没有拨号函数"
+	}
+	if streams <= 0 {
+		streams = speedProbeStreams
+	}
+	if warmup <= 0 {
+		warmup = speedProbeWarmup
+	}
+	if window <= 0 {
+		window = speedProbeWindow
+	}
+	if budget <= 0 {
+		budget = 12 * time.Second
+	}
+	dctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return speedProbePathViaTO(
+		dctx, open, probeSpeedHost,
+		fmt.Sprintf("/__down?bytes=%d", speedProbeBytes),
+		streams, warmup, window, speedProbeConnectTO,
+	)
+}
+
 // SpeedProbeConnectTimeout 是单条测速流「建连 + TLS 握手」的上限（0.2.224）。
 //
 // 调用方的总预算（例如排名测速的 nativeRelayRankBudget）必须覆盖它加预热与

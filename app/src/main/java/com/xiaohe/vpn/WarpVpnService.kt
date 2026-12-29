@@ -57,6 +57,10 @@ class WarpVpnService : VpnService() {
         const val EXTRA_OPENVPN = "openvpn"
         /** 0.2.228：本地会话失效复位后的首次恢复尝试（失败不占 3 节点名额）。 */
         const val EXTRA_LOCAL_RECOVERY = "localRecovery"
+        /** 0.2.236：自动换节点重建时一次性指定首选节点。 */
+        const val EXTRA_PREFER_NODE = "preferOpenVpnNodeId"
+        /** 0.2.236：这次重建由后台自动换点触发，跳过启动期的 1.5 倍自动择优。 */
+        const val EXTRA_AUTO_SPEED_SWITCH = "autoSpeedSwitch"
 
         private const val NOTIF_ID = 1001
         private const val CHANNEL_ID = "vpn-state"
@@ -398,6 +402,20 @@ class WarpVpnService : VpnService() {
     private var leakWatchJob: Job? = null
 
     /**
+     * 0.2.236 已连接后的周期性自动换点。
+     *
+     * 与连接协程分开：连接成功后 connectLoop 已经返回，不能把连接 Job 一直挂着，
+     * 否则看门狗会认为「连接还在跑」而无法处理出口健康告警。这个任务只负责测速
+     * 与决策，真正切换仍调用 startConnect/现有重建流程。
+     */
+    private var autoSpeedJob: Job? = null
+    private var autoSpeedSwitchJob: Job? = null
+    private var autoSpeedGeneration = -1L
+    /** 正在测速/探测候选时，看门狗先不抢着重连（最多等本轮测速结束）。 */
+    @Volatile
+    private var autoSpeedProbeActive = false
+
+    /**
      * 本次会话是否已经因「出口回退」熔断过（0.2.164）。
      *
      * 0.2.163 真机日志里同一条回退把收尾跑了两遍：
@@ -553,6 +571,11 @@ class WarpVpnService : VpnService() {
         allowTunEstablish = false
         prepareJob?.cancel()
         prepareJob = null
+        autoSpeedJob?.cancel()
+        autoSpeedJob = null
+        autoSpeedGeneration = -1L
+        autoSpeedSwitchJob?.cancel()
+        autoSpeedSwitchJob = null
         if (cancelJob) {
             connectJob?.cancel()
             connectJob = null
@@ -677,6 +700,11 @@ class WarpVpnService : VpnService() {
         // 只有「还是当前这一轮」才有权关 tun / 停服务。
         val generation = ++connectGeneration
         allowTunEstablish = true
+        autoSpeedJob?.cancel()
+        autoSpeedJob = null
+        autoSpeedGeneration = -1L
+        val preferNodeId = intent?.getStringExtra(EXTRA_PREFER_NODE)?.trim().orEmpty()
+        val autoSpeedSwitch = intent?.getBooleanExtra(EXTRA_AUTO_SPEED_SWITCH, false) == true
         // 正在跑节点测速 / 刷新节点时先停掉：它们会临时把引擎的全局 tunFD 清 0
         // 再恢复，与本轮建链并发就会互相覆盖（表现：握手成功但数据面不通）。
         runCatching { e.cancelLongTask() }
@@ -1010,7 +1038,7 @@ class WarpVpnService : VpnService() {
                                 val ordered = ovIds.take(OPENVPN_CANDIDATE_CAP)
                                 val head = ordered.first()
                                 val headLabel = OpenVpnNodePicker.slotLabel(ovNodes, head)
-                                e.setOpenVPNExit(
+                                                        e.setOpenVPNExit(
                                     ordered.joinToString(",") { it.id },
                                     headLabel,
                                     head.cc,
@@ -1021,7 +1049,7 @@ class WarpVpnService : VpnService() {
                                 )
                             } else {
                                 // 非 OpenVPN 出口必须显式清空，否则上一轮选的节点会留着。
-                                e.setOpenVPNExit("", "", "")
+                                                        e.setOpenVPNExit("", "", "")
                             }
                             e.startSubMode(subTun, iface, pickNode, subEgress)
                         }
@@ -1109,7 +1137,10 @@ class WarpVpnService : VpnService() {
             // `go.Universe$proxyerror: session: 状态 connecting 不能转到 connecting`，
             // 这是 RuntimeException，漏出去会带走整个进程（真机日志里有一整条）。
             try {
-                connectLoop(e, s, proto, endpointExtra, psiphon, openvpn, generation, localRecovery, click)
+                connectLoop(
+                    e, s, proto, endpointExtra, psiphon, openvpn, generation, localRecovery,
+                    click, preferNodeId, autoSpeedSwitch,
+                )
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1204,11 +1235,13 @@ class WarpVpnService : VpnService() {
         generation: Long,
         localRecovery: Boolean,
         click: ConnectClickTiming?,
+        preferNodeId: String = "",
+        autoSpeedSwitch: Boolean = false,
     ) {
         if (!openvpn) {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
             // 「关着 OpenVPN」的连接仍然走节点（最难查的那种残留）。
-            e.setOpenVPNExit("", "", "")
+                e.setOpenVPNExit("", "", "")
             if (!connectSafely(e, proto, endpointExtra, psiphon, s)) {
                 teardownAfterFailure("引擎拒绝这次连接（状态未就绪）")
                 return
@@ -1235,7 +1268,7 @@ class WarpVpnService : VpnService() {
         val tried = LinkedHashSet<String>()
         var attempts = 0
         /** 因速度被指定换过去的节点（见下面 faster 的判定）。 */
-        var preferId: String? = null
+        var preferId: String? = preferNodeId.takeIf { it.isNotEmpty() }
         // --- 自动择优（0.2.124）的记账 ---
         // 只有「选了国家、且没钉死节点」才允许赌未测节点；钉死是用户明确的决定。
         val autoPick = pinnedId.isEmpty() && s.openvpnCountry.isNotEmpty()
@@ -1243,7 +1276,7 @@ class WarpVpnService : VpnService() {
         var bestNodeId = ""
         var revertedOnce = false
         /** 「已够用但仍换了更快节点」只允许一次，避免来回换。 */
-        var fastSwitchDone = false
+        var fastSwitchDone = autoSpeedSwitch
         /** 节点列表为空时自动抓取，一次连接内只补一次。 */
         var autoRefreshedNodes = false
         /** tun 收尾竞态只重试一次，避免真的反复失败时无限循环。 */
@@ -1298,7 +1331,7 @@ class WarpVpnService : VpnService() {
             }
             val ranked = OpenVpnNodePicker.pick(this, s, nodes)
             if (ranked.isEmpty()) {
-                e.setOpenVPNExit("", "", "")
+                        e.setOpenVPNExit("", "", "")
                 // 报「为什么空」，而不是把四种原因揉成一句话（0.2.127）。
                 // 真机日志里那句「节点列表为空、地区无节点或选中节点已失效」，
                 // 用户看不出到底该刷新、换国家、还是重选节点。
@@ -1539,6 +1572,7 @@ class WarpVpnService : VpnService() {
 
             // 启动泄漏监控：连上之后持续盯着快照里的 egressLeak（0.2.138）。
             startLeakWatch()
+            ensureAutoSpeedWatch(generation)
 
             // **出口校验失败 → 断熔**（0.2.135，同步那一次仍然保留）。
             //
@@ -1806,6 +1840,242 @@ class WarpVpnService : VpnService() {
             // 旧 tun 马上关掉：fd 只归本类所有，晚关一步就可能和新 fd 撞号。
             closeTun(sync = true)
             awaitIdle(e)
+        }
+    }
+
+    private data class AutoSpeedSample(
+        val action: AutoSpeedSwitchPolicy.Action,
+        val note: String,
+        val reason: String = "",
+        val candidateId: String = "",
+        val candidateLabel: String = "",
+    )
+
+    private fun knownSpeedBps(n: VpnGateNode): Long =
+        if (n.probeBps > 0) n.probeBps else n.measuredBps
+
+    private fun autoSpeedNodeLabel(nodes: List<VpnGateNode>, n: VpnGateNode): String =
+        OpenVpnNodePicker.slotLabel(nodes, n) + " · ${n.ip}:${n.port}"
+
+    /**
+     * 0.2.236 已连接后每 5 分钟后台测速：
+     *  - 当前节点：走真实出口测速（measureExitBps）；
+     *  - 同国候选池最快节点：按已有测速记忆选一个同国候选；若它已在内核
+     *    预热的原生 OpenVPN 出口组里，就直接经该出口代理测速（不二次握手），
+     *    否则才做一次普通 OpenVPN 握手测速（testOpenVpnNodes）；
+     *  - 只把同一国家内的结果交给 AutoSpeedSwitchPolicy 判定。
+     */
+    private suspend fun collectAutoSpeedSample(
+        s: AppSettings,
+        policy: AutoSpeedSwitchPolicy,
+    ): AutoSpeedSample {
+        val st = EngineBridge.state.value
+        val nodes = EngineBridge.vpnGateNodes(this)
+        val current = nodes.firstOrNull { it.id == st.exitRelayNodeId }
+            ?: st.exitIp.takeIf { it.isNotEmpty() }?.let { ip ->
+                nodes.firstOrNull { it.ip == ip }
+            }
+        if (current == null) {
+            policy.reset()
+            return AutoSpeedSample(
+                AutoSpeedSwitchPolicy.Action.HOLD,
+                "后台测速跳过：认不出当前出口节点（exit=${st.exitRelayNodeId}/${st.exitIp}）",
+            )
+        }
+        val selected = s.openvpnCountry
+        if (!current.cc.equals(selected, ignoreCase = true)) {
+            policy.reset()
+            return AutoSpeedSample(
+                AutoSpeedSwitchPolicy.Action.HOLD,
+                "后台测速跳过：当前节点 ${current.cc} 不在所选国家 $selected（不跨区）",
+            )
+        }
+        val ranked = OpenVpnNodePicker.pick(this, s, nodes)
+        val candidates = ranked.filter { n ->
+            n.id != current.id &&
+                n.cc.equals(selected, ignoreCase = true) &&
+                classRankOf(n) <= classRankOf(current)
+        }
+        if (candidates.isEmpty()) {
+            policy.reset()
+            return AutoSpeedSample(
+                AutoSpeedSwitchPolicy.Action.HOLD,
+                "后台测速：所选国家 $selected 没有当前预热组之外的同国候选，保持当前连接",
+            )
+        }
+        val candidate = candidates.filter { knownSpeedBps(it) > 0 }
+            .maxByOrNull { knownSpeedBps(it) }
+            ?: candidates.first()
+        val currentLabel = autoSpeedNodeLabel(nodes, current)
+        val candidateLabel = autoSpeedNodeLabel(nodes, candidate)
+
+        val currentBps = measureExitBps()
+        if (currentBps <= 0) {
+            policy.reset()
+            return AutoSpeedSample(
+                AutoSpeedSwitchPolicy.Action.HOLD,
+                "后台测速：当前 $currentLabel 测不到速度，本轮不切换",
+            )
+        }
+        // 已预热的候选直接经内核里的出口代理测速（不二次握手）；不在当前
+        // 预热组的候选才走一次普通握手探针。
+        val native = EngineBridge.measureNativeOpenVPNExitSpeed(this, candidate.id)
+        val candidateBps: Long
+        if (native.managed) {
+            if (!native.ok || native.bps <= 0) {
+                policy.reset()
+                return AutoSpeedSample(
+                    AutoSpeedSwitchPolicy.Action.HOLD,
+                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
+                        "同国候选 $candidateLabel 经已预热出口测不出速度" +
+                        "（${native.error.ifEmpty { "测速无数据" }}），本轮不切换",
+                )
+            }
+            candidateBps = native.bps
+        } else {
+            val probes = EngineBridge.testOpenVpnNodes(this, listOf(candidate.id))
+            val result = probes?.firstOrNull { it.id == candidate.id }
+            if (result == null) {
+                policy.reset()
+                return AutoSpeedSample(
+                    AutoSpeedSwitchPolicy.Action.HOLD,
+                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
+                        "同国候选 $candidateLabel 被引擎跳过（可能在当前出口组/测速任务占用），本轮不切换",
+                )
+            }
+            if (!result.ok || result.bps <= 0) {
+                policy.reset()
+                return AutoSpeedSample(
+                    AutoSpeedSwitchPolicy.Action.HOLD,
+                    "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
+                        "同国候选 $candidateLabel 测不出速度" +
+                        "（${result.error.ifEmpty { "握手/测速失败" }}），本轮不切换",
+                )
+            }
+            candidateBps = result.bps
+        }
+        val decision = policy.sample(
+            selected, current.id, current.cc, currentBps,
+            candidate.id, candidate.cc, candidateBps,
+        )
+        val ratio = String.format(java.util.Locale.US, "%.1f", decision.ratio)
+        val note = "后台测速：当前 $currentLabel ${NodeSpeedStore.text(currentBps)}，" +
+            "同国候选 $candidateLabel ${NodeSpeedStore.text(candidateBps)}" +
+            "（候选/当前 ${ratio} 倍）；${decision.reason}"
+        val reason = when (decision.action) {
+            AutoSpeedSwitchPolicy.Action.SWITCH_SLOW ->
+                "当前低于 200 KB/s，同国候选更快，不等倍数直接换"
+            AutoSpeedSwitchPolicy.Action.SWITCH_FASTER ->
+                "同国候选连续 2 次测速 ≥ 当前 2 倍"
+            else -> ""
+        }
+        return AutoSpeedSample(decision.action, note, reason, candidate.id, candidateLabel)
+    }
+
+    /** 启动（或复用）这一轮连接的 5 分钟后台测速任务。 */
+    private fun ensureAutoSpeedWatch(generation: Long) {
+        if (autoSpeedJob?.isActive == true && autoSpeedGeneration == generation) return
+        autoSpeedJob?.cancel()
+        autoSpeedJob = null
+        autoSpeedGeneration = generation
+        val initial = SettingsStore.load(this)
+        // 固定节点是用户点名；没选国家就没有「同国」范围。两种情况都不自动换。
+        if (initial.openvpnNodeId.isNotEmpty() || initial.openvpnCountry.isEmpty()) return
+        autoSpeedJob = scope.launch {
+            val policy = AutoSpeedSwitchPolicy()
+            while (isActive) {
+                delay(AutoSpeedSwitchPolicy.CHECK_INTERVAL_MS)
+                if (generation != connectGeneration) {
+                    policy.reset()
+                    continue
+                }
+                val s = SettingsStore.load(this@WarpVpnService)
+                if (s.openvpnNodeId.isNotEmpty() || s.openvpnCountry.isEmpty()) {
+                    policy.reset()
+                    continue
+                }
+                if (!EngineBridge.state.value.isConnected ||
+                    connectJob?.isActive == true ||
+                    autoSpeedSwitchJob?.isActive == true ||
+                    autoSpeedProbeActive
+                ) {
+                    policy.reset()
+                    continue
+                }
+                if (EngineBridge.longTaskRunning(this@WarpVpnService)) {
+                    EngineBridge.note("[vpn] 自动测速：已有刷新/测速任务在进行，本轮跳过")
+                    policy.reset()
+                    continue
+                }
+                autoSpeedProbeActive = true
+                try {
+                    val sample = withContext(Dispatchers.IO) {
+                        collectAutoSpeedSample(s, policy)
+                    }
+                    if (sample.note.isNotEmpty()) EngineBridge.note("[vpn] ${sample.note}")
+                    if (sample.action != AutoSpeedSwitchPolicy.Action.HOLD &&
+                        sample.candidateId.isNotEmpty()
+                    ) {
+                        autoSpeedProbeActive = false
+                        scheduleAutoSpeedSwitch(
+                            generation, sample.candidateId, sample.candidateLabel, sample.reason,
+                        )
+                        return@launch
+                    }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    policy.reset()
+                    EngineBridge.note(
+                        "[vpn] 自动测速异常：${t.javaClass.simpleName}: ${t.message}",
+                    )
+                } finally {
+                    autoSpeedProbeActive = false
+                }
+            }
+        }
+    }
+
+    /**
+     * 自动换点仍走「断开 → 关 tun → 等 600ms → startConnect 重建」，
+     * 与看门狗/本地恢复同一条流程；首选节点通过 EXTRA_PREFER_NODE 一次性传入，
+     * 不伪造用户点击计时。
+     */
+    private fun scheduleAutoSpeedSwitch(
+        generation: Long,
+        nodeId: String,
+        nodeLabel: String,
+        reason: String,
+    ) {
+        if (autoSpeedSwitchJob?.isActive == true) return
+        val e = EngineBridge.peek() ?: return
+        autoSpeedJob?.cancel()
+        autoSpeedJob = null
+        autoSpeedSwitchJob = scope.launch {
+            if (generation != connectGeneration || !EngineBridge.state.value.isConnected) {
+                return@launch
+            }
+            EngineBridge.note("[vpn] 自动换节点：$reason；使用现有重建流程切到 $nodeLabel")
+            runCatching {
+                e.disconnect()
+                e.setVPNState(false)
+                EngineBridge.refresh(e)
+            }
+            closeTun()
+            delay(600)
+            if (generation != connectGeneration) return@launch
+            val s = SettingsStore.load(this@WarpVpnService)
+            val intent = Intent(this@WarpVpnService, WarpVpnService::class.java).apply {
+                action = ACTION_CONNECT
+                putExtra(EXTRA_PROTO, s.proto)
+                putExtra(EXTRA_PSIPHON, s.psiphon)
+                putExtra(EXTRA_OPENVPN, s.openvpn)
+                putExtra(EXTRA_PREFER_NODE, nodeId)
+                putExtra(EXTRA_AUTO_SPEED_SWITCH, true)
+            }
+            runCatching { startConnect(intent) }.onFailure { t ->
+                EngineBridge.note("[vpn] 自动换节点重建失败：${t.javaClass.simpleName}: ${t.message}")
+            }
         }
     }
 
@@ -2523,6 +2793,13 @@ class WarpVpnService : VpnService() {
                 val tickMs = if (!urgent && stableTicks >= 6) 15_000L else WATCHDOG_TICK_MS
                 delay(tickMs)
                 val snapshot = EngineBridge.state.value
+                // 后台自动测速正在量当前出口/探测候选时，先让这一轮测速收尾。
+                // 否则看门狗可能在 testOpenVpnNodes 占用长任务时断开重连，两边
+                // 抢同一套引擎长任务/全局 tunFD；最多等一轮测速（十几秒）再恢复。
+                if (autoSpeedProbeActive) {
+                    stableTicks = 0
+                    continue
+                }
                 // 兜底：会话已经结束（idle/error）但系统 VPN 还挂着 —— 任何遗漏的
                 // 失败/取消路径都不能留下「连接失败、状态栏钥匙还亮着」。
                 //
@@ -2541,7 +2818,8 @@ class WarpVpnService : VpnService() {
                 // 用户看到的是「点了没反应 / 一直连不上」。判据改成「没有任何正在
                 // 进行的连接协程」才算残留（connectJob 是连接流水线，subExitJob 是
                 // 订阅出口那一轮；订阅模式下两者指向同一个 Job）。
-                val busy = connectJob?.isActive == true || subExitJob?.isActive == true
+                val busy = connectJob?.isActive == true || subExitJob?.isActive == true ||
+                    autoSpeedSwitchJob?.isActive == true
                 val hasTun = synchronized(tunLock) { tunPfd != null }
                 if (hasTun && busy) {
                     // 说明这张 tun 是本轮刚建的、连接还没走完 —— 不清理，但记一笔，

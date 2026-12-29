@@ -761,6 +761,40 @@ object EngineBridge {
         val kind: String = "",
     )
 
+    /** 已预热原生 OpenVPN 出口的直接测速结果（不经二次握手）。 */
+    data class NativeExitSpeedResult(
+        val ok: Boolean,
+        val managed: Boolean,
+        val bps: Long,
+        val error: String = "",
+    )
+
+    /**
+     * 测当前原生 OpenVPN 预热组里某个出口的吞吐。managed=false 表示该节点
+     * 不在当前预热组，调用方回退到普通握手测速；managed=true 时不再回退，
+     * 避免对正在用的备选中继做二次握手。
+     */
+    fun measureNativeOpenVPNExitSpeed(context: Context, nodeId: String): NativeExitSpeedResult {
+        val raw = try {
+            engineOrCreate(context).measureNativeOpenVPNExitSpeed(nodeId)
+        } catch (t: Throwable) {
+            note("[ui] 原生出口测速调用失败：${t.message}")
+            return NativeExitSpeedResult(ok = false, managed = false, bps = 0, error = t.message ?: "调用失败")
+        }
+        return try {
+            val o = JSONObject(raw)
+            NativeExitSpeedResult(
+                ok = o.optBoolean("ok", false),
+                managed = o.optBoolean("managed", false),
+                bps = o.optLong("bps", 0),
+                error = o.optString("error"),
+            )
+        } catch (t: Throwable) {
+            note("[ui] 原生出口测速结果解析失败：${t.message}")
+            NativeExitSpeedResult(ok = false, managed = false, bps = 0, error = "结果解析失败")
+        }
+    }
+
     /**
      * 对给定节点做**真实 OpenVPN 握手**测试并把结果落盘（阻塞，几秒到两三分钟）。
      *
