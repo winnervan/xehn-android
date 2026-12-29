@@ -972,20 +972,15 @@ object EngineBridge {
      * 必须在 `VpnService.establish()` **之前**调用：VPN 一建立，系统 DNS 查询就被
      * 路由进还没通的隧道，`api.cloudflareclient.com` 会 `no such host`。
      */
-    fun prepareAccounts(context: Context, proto: String) {
-        val raw = try {
-            engineOrCreate(context).prepareAccounts(proto)
+    fun prepareAccounts(context: Context, proto: String): Boolean {
+        return try {
+            val o = JSONObject(engineOrCreate(context).prepareAccounts(proto))
+            val ok = o.optBoolean("ok", false)
+            if (!ok) note("[ui] 账号预注册失败：${o.optString("error", "未知原因")}")
+            ok
         } catch (t: Throwable) {
             note("[ui] 预注册调用失败：${t.message}")
-            return
-        }
-        try {
-            val o = JSONObject(raw)
-            if (!o.optBoolean("ok", false)) {
-                note("[ui] 账号预注册失败：${o.optString("error", "未知原因")}")
-            }
-        } catch (_: Exception) {
-            // 解析失败就当作没预注册，连接流程自己会再报错。
+            false
         }
     }
 
@@ -1052,6 +1047,7 @@ private fun VpnState.merge(raw: String): VpnState {
         // 0.2.226：账号重置 / 本地会话失效只描述「这次失败」，由引擎在每次新连接
         // 开始时清掉；这里原样读回，不在连接成功后强行清空（失败瞬间 App 要读它）。
         accountReset = o.optBoolean("accountReset", false),
+        registrationFailed = o.optBoolean("registrationFailed", false),
         accountResetCount = o.optInt("accountResetCount", accountResetCount),
         localSessionFailure = o.optBoolean("localSessionFailure", false),
     )
@@ -1301,6 +1297,7 @@ data class VpnState(
     val exitFallback: String = "",
     /** 这次连接失败触发了本地 WARP 账号重置（0.2.226）。 */
     val accountReset: Boolean = false,
+    val registrationFailed: Boolean = false,
     /** 本进程内本地 WARP 账号重置累计次数（0.2.226）。 */
     val accountResetCount: Int = 0,
     /** 这次连接失败属于本地会话/socket 故障，需要复位重建（0.2.226）。 */

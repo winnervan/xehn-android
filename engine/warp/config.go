@@ -226,7 +226,7 @@ func LoadOrRegisterAccount(ctx context.Context, accountPath, accountJSON string,
 			raw, _ := json.Marshal(*stale)
 			return string(raw), nil
 		}
-		return "", fmt.Errorf("注册 WARP 账号失败（%v）；可在电脑上跑 warpscout register 生成 account.json 后导入", err)
+		return "", fmt.Errorf("注册 WARP 账号失败（%w）；可在电脑上跑 warpscout register 生成 account.json 后导入", err)
 	}
 	if accountPath != "" {
 		_ = os.MkdirAll(filepath.Dir(accountPath), 0o755)

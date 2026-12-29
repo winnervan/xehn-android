@@ -2250,6 +2250,7 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 		s.ExitFallback = ""
 		// 0.2.226：账号重置/本地会话失效信号只对「这次的失败」有效，新连接开始就清掉。
 		s.AccountReset = false
+		s.RegistrationFailed = false
 		s.LocalSessionFailure = false
 		s.ExitOrg, s.ExitType, s.ExitColo, s.ExitInfoState = "", "", "", ""
 	}); err != nil {
@@ -2344,6 +2345,7 @@ func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (e
 			_ = e.sess.transition(StateError, func(s *Snapshot) {
 				s.Message = err.Error()
 				s.AccountReset = resetAfter > resetBefore
+				s.RegistrationFailed = errors.Is(err, warp.ErrRegistration)
 				s.AccountResetCount = resetAfter
 				s.LocalSessionFailure = localFailure
 			})

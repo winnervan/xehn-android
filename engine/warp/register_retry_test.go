@@ -22,8 +22,8 @@ func TestRegisterRetryAttemptsThreeTimes(t *testing.T) {
 		calls++
 		return 0, errors.New("注册接口超时")
 	})
-	if err == nil {
-		t.Fatalf("三次都失败应返回错误")
+	if !errors.Is(err, ErrRegistration) {
+		t.Fatalf("三次失败后应返回终止换节点的注册错误: %v", err)
 	}
 	if calls != 3 {
 		t.Fatalf("应重试 3 次，实际调用 %d 次", calls)

@@ -61,6 +61,8 @@ type Snapshot struct {
 	// AccountReset 表示「这次连接失败触发了本地 WARP 账号重置」（0.2.226）。
 	// App 据此给一次 reset retry（不占 3 节点名额），只给一次。
 	AccountReset bool `json:"accountReset,omitempty"`
+	// 注册失败是所有候选共享的前置条件失败，不能靠换出口恢复。
+	RegistrationFailed bool `json:"registrationFailed,omitempty"`
 	// AccountResetCount 是本进程内账号重置的累计次数（0.2.226）。
 	AccountResetCount int `json:"accountResetCount,omitempty"`
 

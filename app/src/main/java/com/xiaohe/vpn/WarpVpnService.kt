@@ -588,13 +588,18 @@ class WarpVpnService : VpnService() {
                 // 连点两次会进来两条 ACTION_CONNECT：先让上一轮失效，否则两个
                 // prepareAccounts/connect 协程会同时跑，抢同一个 tun / 状态机。
                 invalidateConnect()
-                val proto = intent.getStringExtra(EXTRA_PROTO) ?: SettingsStore.load(this).proto
+                val settings = SettingsStore.load(this)
+                val proto = intent.getStringExtra(EXTRA_PROTO) ?: settings.proto
                 // 账号必须在建 tun **之前**注册好：系统 VPN 一建立，DNS 查询就被
                 // 路由进还没通的隧道，注册域名会解析失败（真机日志里 MASQUE 就卡
                 // 在这一步：lookup api.cloudflareclient.com: no such host）。
                 prepareJob = scope.launch {
-                    withContext(Dispatchers.IO) {
+                    val ready = settings.isSubscription || withContext(Dispatchers.IO) {
                         EngineBridge.prepareAccounts(this@WarpVpnService, proto)
+                    }
+                    if (!ready) {
+                        teardownAfterFailure("账号预注册失败，本次连接结束，不换节点重复注册")
+                        return@launch
                     }
                     startConnect(intent)
                 }
@@ -1354,6 +1359,11 @@ class WarpVpnService : VpnService() {
 
             val state = awaitConnectOutcome(e)
             if (state != "connected") {
+                // 自动恢复/热切换不经过预注册。注册已在 Go 内重试，换出口不会改善它。
+                if (state == "error" && EngineBridge.state.value.registrationFailed) {
+                    teardownAfterFailure("账号注册失败，本次连接结束，不换节点重复注册")
+                    return
+                }
                 // 「系统 tun 已失效（bad file descriptor）」是**我们自己的收尾竞态**，
                 // 不是节点的结论（0.132 真机：换第 2、3 个节点时都 3 秒就报这个，
                 // 于是白白烧掉两个候选）。这种情况不消耗候选，等 400ms 让上一轮

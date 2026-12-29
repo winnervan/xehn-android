@@ -1,9 +1,39 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xhwarp/android-engine/warp"
 )
+
+func TestRegistrationFailureStopsNodeRotation(t *testing.T) {
+	e := NewEngine(t.TempDir())
+	for _, registration := range []bool{true, false} {
+		failure := fmt.Errorf("中继失败")
+		if registration {
+			failure = fmt.Errorf("前置: %w", warp.ErrRegistration)
+		}
+		e.setBackend(&resetFakeBackend{err: failure})
+		if err := e.Connect("awg", "", false, false, 1280); err != nil {
+			t.Fatal(err)
+		}
+		if s := waitState(t, e, StateError, 2*time.Second); s.RegistrationFailed != registration {
+			t.Fatalf("注册信号错误或污染了下一轮: %+v", s)
+		}
+	}
+	svc, err := readAppFile("WarpVpnService.kt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := strings.Index(svc, "EngineBridge.state.value.registrationFailed")
+	rotate := strings.Index(svc, "if (snap.accountReset && !resetRetryUsed)")
+	if guard < 0 || guard >= rotate || !strings.Contains(svc[guard:rotate], "teardownAfterFailure(\"账号注册失败") {
+		t.Fatal("注册失败必须在任何节点重试之前终止连接")
+	}
+}
 
 // TestAppAccountResetRetryAndLocalRetryWiring 守住 0.2.226 的 App 侧接线：
 //   - 收到账号重置信号后只给一次 resetRetry，不消耗节点名额、清空已试集合；

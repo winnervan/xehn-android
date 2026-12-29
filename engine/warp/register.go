@@ -335,6 +335,9 @@ func registerClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
+// ErrRegistration 表示注册自己的重试已经结束，不应由外层的节点轮换再次发起。
+var ErrRegistration = errors.New("账号注册失败")
+
 // registerWithRetry 最多尝试 registerAttempts 次注册；ctx 取消/到点立即停。
 //
 // 每次尝试都用新的 client（不共享上一条失败连接），并在两次尝试之间打一行
@@ -343,7 +346,11 @@ func registerWithRetry[T any](
 	ctx context.Context, timeout time.Duration, report func(string),
 	fn func(context.Context, *http.Client) (T, error),
 ) (T, error) {
-	return registerWithRetryBudget(ctx, registerTotalBudget, timeout, report, fn)
+	result, err := registerWithRetryBudget(ctx, registerTotalBudget, timeout, report, fn)
+	if err != nil {
+		return result, fmt.Errorf("%w: %w", ErrRegistration, err)
+	}
+	return result, nil
 }
 
 // registerWithRetryBudget 是 registerWithRetry 的可注入总预算版本（测试用
