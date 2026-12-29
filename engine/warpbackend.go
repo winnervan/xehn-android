@@ -5194,21 +5194,15 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	// 关 fd，表现就是**界面显示未连接、系统 VPN 却一直开着**，手机所有流量都流进
 	// 一个没人读的 tun；用户实测只有退出 App 才恢复（进程消失，fd 被系统回收）。
 	defer func() {
-		// 0.2.228：首次恢复尝试结束，恢复过渡期随之收口（30s 固定窗口仍照旧）。
-		b.mu.Lock()
-		b.recoveryAttemptActive = false
-		b.mu.Unlock()
 		if err == nil {
-			b.mu.Lock()
-			b.accountFailStreak = 0
-			b.mu.Unlock()
+			b.finishAccountAttempt(nil)
 			return
 		}
 		if fd, released := b.releaseLeftoverTunFD(); released {
 			report(fmt.Sprintf("已关闭系统 tun（fd %d）：没人接管的 fd 会让系统 VPN 一直挂着", fd))
 		}
 		// 账号失效的兜底：Cloudflare 注销设备后，用旧凭据握手会一直失败，
-		// 表象和「网络不通」完全一样。连续两次整体失败就把本地账号缓存删掉，
+		// 表象和「网络不通」完全一样。仅连续两次账号相关失败才重置账号，
 		// 下次连接自动重新注册一台设备 —— 用户不需要知道有「账号」这回事。
 		//
 		// 「Android 侧建 tun 失败」不计入：隧道已经通了，账号是好的，删了只会
@@ -5228,20 +5222,8 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		//	[tunnel] [front] 前置小结：心跳 4/4 通（最长连续失败 0 次）
 		//	[engine] 连接失败: 试了 3 个 OpenVPN 中继都没能开始转发…
 		//	[tunnel] 连续 2 次连接失败，已重置本地 WARP 账号；下次连接会自动重新注册
-		accountRelated := err != nil &&
-			!errors.Is(err, errTunEstablish) &&
-			!b.localFailureBlocksAccount(err.Error()) &&
-			accountRelatedFailure(err.Error(), errors.Is(err, context.Canceled))
-		b.mu.Lock()
-		if accountRelated {
-			b.accountFailStreak++
-		}
-		streak := b.accountFailStreak
-		b.mu.Unlock()
-		if streak >= 2 {
-			if b.resetWARPAccount() {
-				report("WARP 账号已重置（清除旧设备凭据），下次连接将重新注册")
-			}
+		if b.finishAccountAttempt(err) {
+			report("WARP 账号已重置（清除旧设备凭据），下次连接将重新注册")
 		}
 	}()
 

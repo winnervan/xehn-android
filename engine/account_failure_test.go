@@ -1,6 +1,40 @@
 package engine
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestAccountAttemptTimeoutAndRecoveryPreserveCredentials(t *testing.T) {
+	b := &warpBackend{workDir: t.TempDir(), accountJSON: "fixture", accountFailStreak: 1}
+	if err := os.WriteFile(b.accountPath(), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.ArmRecoveryAttempt()
+	b.lastLocalFailureReset = time.Now().Add(-time.Minute)
+	for _, err := range []error{
+		errors.New("首次恢复尚未连通"),
+		fmt.Errorf("连接超时（预算 15s 内没能连上）：WARP 前置隧道建立失败: %w", context.DeadlineExceeded),
+		errors.New("WARP 前置隧道建立失败: context deadline exceeded"),
+		errors.New("前置探测：Timeout"), errWarpBaseNoDataPlane,
+	} {
+		b.beginConnectAttempt()
+		if b.finishAccountAttempt(err) || b.accountFailStreak != 0 || b.recoveryAttemptActive {
+			t.Fatalf("误计账号失败或未退出恢复态：%v", err)
+		}
+	}
+	if raw, err := os.ReadFile(b.accountPath()); err != nil || string(raw) != "fixture" || b.accountJSON != "fixture" || b.AccountResetCount() != 0 {
+		t.Fatal("超时后未保留旧账号")
+	}
+	rejected := errors.New("设备凭据被注销")
+	if b.finishAccountAttempt(rejected) || !b.finishAccountAttempt(rejected) || b.AccountResetCount() != 1 {
+		t.Fatal("明确的凭据拒绝仍应连续两次后重置")
+	}
+}
 
 // 0.2.194：真机 0.2.193 一次会话连着删了三次 WARP 账号，而前置心跳每轮都是通的。
 //

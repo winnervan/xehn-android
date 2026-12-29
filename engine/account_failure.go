@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"strings"
 )
 
@@ -63,10 +65,38 @@ func accountRelatedFailure(msg string, canceled bool) bool {
 	if msg == "" {
 		return true
 	}
+	// 控制器和旧后端可能只返回文本，已经丢失原始的超时错误。
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") ||
+		strings.Contains(lower, "deadline exceeded") || strings.Contains(msg, "超时") ||
+		strings.Contains(msg, "前置交接后数据面不通") {
+		return false
+	}
 	for _, s := range accountFailureExcludeMarkers {
 		if strings.Contains(msg, s) {
 			return false
 		}
 	}
 	return true
+}
+
+// 清除首次恢复标记前先归因。超时不是凭据失效的证据，连续发生在 30s
+// 恢复窗口之外也不能清账号；只有连续两次账号故障才重置。
+func (b *warpBackend) finishAccountAttempt(err error) bool {
+	var timeout interface{ Timeout() bool }
+	count := err != nil && !b.inLocalRecoveryGrace() &&
+		!errors.Is(err, errTunEstablish) && !errors.Is(err, errWarpBaseNoDataPlane) &&
+		!errors.Is(err, context.DeadlineExceeded) && !(errors.As(err, &timeout) && timeout.Timeout()) &&
+		!b.localFailureBlocksAccount(err.Error()) &&
+		accountRelatedFailure(err.Error(), errors.Is(err, context.Canceled))
+	b.mu.Lock()
+	b.recoveryAttemptActive = false
+	if count {
+		b.accountFailStreak++
+	} else {
+		b.accountFailStreak = 0
+	}
+	reset := b.accountFailStreak >= 2
+	b.mu.Unlock()
+	return reset && b.resetWARPAccount()
 }
