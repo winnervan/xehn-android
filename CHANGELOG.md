@@ -3,6 +3,34 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.237
+
+### 变更（日志降级）
+- **日志文件只留四类关键行**：自动换节点、连接失败、账号重置、连接结束分项。
+  正常后台测速、mihomo DNS/规则/连接明细、逐候选握手等流水不再写入 `vpn.log`；
+  它们仍镜像到 logcat（`adb logcat -s XEHN:I`）并保留在界面内存环形缓冲里。
+- **白名单分类**：新增纯 JVM 的 `FileLogPolicy`，按行分为
+  `AUTO_SWITCH` / `CONNECT_FAILURE` / `ACCOUNT_RESET` / `CONNECT_END` / `NONE`；
+  `VpnLog.appendInternal` 落盘前先过白名单，非白名单行只镜像 logcat，
+  不再写主文件、也不再进外部镜像队列。
+- **自动换节点行保证落盘**：四类关键行同时免洪泛限流与 mihomo 明细过滤，
+  单行的「自动换节点：…」不会被 200 行/秒闸门顺带丢掉；该行经
+  `EngineBridge.note` → `VpnLog.append` 写入，导出 `logsText()` 从 `vpn.log`
+  读全量，导出文件里一定包含它。
+- **生命周期证据不受影响**：崩溃记录、启动标记、上次未正常退出/退出原因
+  继续走 `appendUrgent` 直接落盘（否则下次启动的崩溃判断会失效）。
+- **不丢界面现场**：界面 `logRing` 与 logcat 仍收全部行；变化只在文件落盘层。
+
+### 验证
+- `FileLogPolicyTest`（CI apk 任务新增 `javac`/`java` 步骤）：自动换节点（切换与
+  重建失败）、连接失败（引擎/App 两侧文案）、账号重置、连接结束分项四类保留；
+  正常测速（含跳过/无候选）、mihomo DNS/规则明细、限流与省略汇总行丢弃；
+  「清理旧连接失败」不误判为连接失败。
+- `TestLogDegradeWiring`：`VpnLog` 的 `persist`/`keep` 白名单接线、汇总行不落盘、
+  启动/崩溃标记走 `appendUrgent`、自动换节点经 `EngineBridge.note`、
+  导出走 `VpnLog.readAll`、CI 包含 `FileLogPolicyTest` 步骤。
+- `go test -count=1 ./...`、`go vet ./...` 通过；`-race` 由 CI 执行。
+
 ## 0.2.236
 
 ### 新增（已连接后自动换更快节点）
