@@ -1,0 +1,83 @@
+name: release
+
+# 0.2.237：只有显式推送 v* tag 才建 Release（不再手打 gh，也不需要本机
+# 发布凭据）。APK 直接取同提交已经跑绿的 ci run 的 xehn-apk artifact ——
+# 不重复构建，tag 与代码、CI 结论三者可一一对应。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 核对 tag 版本并取同提交 CI 产物
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$VER" != "$TAG_VER" ]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 versionName $VER 不一致"
+            exit 1
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+
+          RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --commit "$GITHUB_SHA" --status success --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$RUN" ]; then
+            echo "::error::提交 $GITHUB_SHA 没有成功的 ci run，拒绝发布"
+            exit 1
+          fi
+          echo "RUN=$RUN" >> "$GITHUB_ENV"
+
+          rm -rf dist && mkdir -p dist
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n xehn-apk -D dist
+          APK=$(find dist -type f -name "xehn-$VER.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "::error::run $RUN 的 xehn-apk artifact 里没有 xehn-$VER.apk"
+            ls -lR dist || true
+            exit 1
+          fi
+          echo "APK=$APK" >> "$GITHUB_ENV"
+          ls -lh "$APK"
+
+      - name: 生成校验和并创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="docs/release-$VER.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::error::缺少发布说明 $NOTES"
+            exit 1
+          fi
+          SUM=$(sha256sum "$APK" | awk '{print $1}')
+          echo "$SUM  xehn-$VER.apk" > "xehn-$VER.apk.sha256"
+          cat "xehn-$VER.apk.sha256"
+          if gh release view "v$VER" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VER" "$APK" "xehn-$VER.apk.sha256" \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "v$VER" "$APK" "xehn-$VER.apk.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Xehn $VER" \
+              --notes-file "$NOTES"
+          fi
