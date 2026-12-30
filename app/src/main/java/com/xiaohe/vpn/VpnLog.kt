@@ -209,18 +209,28 @@ object VpnLog {
 
     private fun appendInternal(ctx: Context, line: String, urgent: Boolean) {
         // 诊断行与崩溃标记同级：免限流、免明细过滤（见 mustKeep）。
-        val keep = urgent || mustKeep(line)
+        // 0.2.237：四类要落盘的关键行也必须免限流 —— 尤其「自动换节点」
+        // 只有一行，被洪泛闸门顺带丢掉就等于没有记录。
+        val persist = urgent || FileLogPolicy.keepInFile(line)
+        val keep = persist || mustKeep(line)
         if (!keep && !mihomoVerbose && isMihomoDetail(line)) {
             synchronized(lock) {
                 droppedMihomo++
                 if (droppedMihomo >= MIHOMO_SUMMARY_EVERY) {
                     val n = droppedMihomo
                     droppedMihomo = 0
-                    writeLineLocked(ctx, "[log] 已省略 $n 行 mihomo 明细（DNS/规则/超时连接）")
+                    writeLineLocked(
+                        ctx,
+                        "[log] 已省略 $n 行 mihomo 明细（DNS/规则/超时连接）",
+                        persist = false,
+                    )
                 }
             }
             return
         }
+        // 0.2.237 日志降级：文件只留四类（自动换节点 / 连接失败 / 账号重置 /
+        // 连接结束分项），其余行仍进 logcat 和界面环形缓冲，但不再写文件。
+        // persist 已在上面算好；urgent（崩溃、退出/启动证据）同样直接落盘。
         synchronized(lock) {
             var summary: String? = null
             if (!keep) {
@@ -245,18 +255,24 @@ object VpnLog {
                 dupCount[key] = seen
                 winKept++
             }
-            summary?.let { writeLineLocked(ctx, it) }
-            writeLineLocked(ctx, line)
+            summary?.let { writeLineLocked(ctx, it, persist = false) }
+            writeLineLocked(ctx, line, persist)
         }
     }
 
-    /** 一次「镜像 logcat + 写文件 + flush」，必须在 [lock] 里调用。 */
-    private fun writeLineLocked(ctx: Context, line: String) {
+    /**
+     * 一次「镜像 logcat +（按需）写文件 + flush」，必须在 [lock] 里调用。
+     *
+     * [persist] 为 false 时只镜像 logcat：正常测速/DNS 明细等不落文件，
+     * 需要现场时仍可用 `adb logcat -s XEHN:I` 抓取（0.2.237 日志降级）。
+     */
+    private fun writeLineLocked(ctx: Context, line: String, persist: Boolean) {
         // 先镜像到 logcat：这台机器上 adb 读不到应用私有目录
         // （设备无 root、release 包不是 debuggable，`run-as` 直接拒绝），
         // logcat 是**唯一**能让调试者直接抓取日志的通道。
         // 放在写文件之前：即使后面文件 IO 失败，logcat 里也已经有了。
         mirrorToLogcat(line)
+        if (!persist) return
         try {
             if (++writesSinceCheck >= TRIM_CHECK_EVERY) {
                 writesSinceCheck = 0
@@ -549,7 +565,9 @@ object CrashGuard {
     fun markStart(ctx: Context, tag: String) {
         val tail = VpnLog.readLast(ctx, SHUTDOWN_TAIL_LINES)
         val last = tail.lastOrNull()
-        VpnLog.append(ctx, "[app] $tag 启动 ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
+        // 启动标记是下次判断「上次是否正常退出」的锚点，走 urgent 保证落盘
+        // （0.2.237 日志降级只保留四类普通行，生命周期证据不能丢）。
+        VpnLog.appendUrgent(ctx, "[app] $tag 启动 ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         // 外部镜像的路径写进日志本身：排查时先确认「这个文件到底有没有在长」，
         // 否则会误以为日志丢了（机型禁止写外部目录时就是这种情况）。
         VpnLog.externalFile(ctx)?.let {
@@ -568,7 +586,7 @@ object CrashGuard {
                 LastExitKind.USER_STOP -> "被用户/系统停止（不是崩溃）"
                 else -> "退出原因未明"
             }
-            VpnLog.append(ctx, "[app] 上次进程没有正常结束（$what），最后一行是：$last")
+            VpnLog.appendUrgent(ctx, "[app] 上次进程没有正常结束（$what），最后一行是：$last")
         }
     }
 
@@ -622,7 +640,7 @@ object CrashGuard {
                 android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户/系统强制停止"
                 else -> "其它（reason=${last.reason}）"
             }
-            VpnLog.append(
+            VpnLog.appendUrgent(
                 ctx,
                 "[app] 上次退出原因：$reason（${java.util.Date(last.timestamp)}，" +
                     "importance=${last.importance}，desc=${last.description}）",

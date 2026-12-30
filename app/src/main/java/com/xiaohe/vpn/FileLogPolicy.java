@@ -1,0 +1,69 @@
+package com.xiaohe.vpn;
+
+/**
+ * 日志文件落盘白名单（0.2.237，纯 JVM，便于行为测试）。
+ *
+ * 背景：vpn.log 过去几乎记录全部引擎/界面日志，正常后台测速、mihomo DNS
+ * 明细、逐候选握手等把真正需要长期留存的现场挤到看不清。降级后：
+ *
+ *  - **只写四类**关键行到文件：自动换节点、连接失败、账号重置、连接结束分项；
+ *  - 正常测速、DNS 明细和其它流水仍进 logcat 与界面内存环形缓冲，只是不落盘；
+ *  - 崩溃堆栈、正常退出/启动等证据走 urgent 通道，不受本白名单限制。
+ *
+ * 「自动换节点」必须落盘：用户点名的排查入口就是导出日志里能直接看到这一行。
+ */
+final class FileLogPolicy {
+
+    /** 落盘日志的四类，NONE 表示不写文件。 */
+    public enum Category {
+        AUTO_SWITCH,
+        CONNECT_FAILURE,
+        ACCOUNT_RESET,
+        CONNECT_END,
+        NONE,
+    }
+
+    private FileLogPolicy() {
+    }
+
+    public static Category classify(String line) {
+        if (line == null || line.isEmpty()) {
+            return Category.NONE;
+        }
+        // 自动换节点：切换行与重建失败行都算（都用于核对换点是否发生、是否成功）。
+        if (line.contains("自动换节点")) {
+            return Category.AUTO_SWITCH;
+        }
+        // 账号重置：引擎的「WARP 账号已重置…」与 App 的「允许一次新的连接尝试」。
+        if (line.contains("账号已重置") || line.contains("账号重置")) {
+            return Category.ACCOUNT_RESET;
+        }
+        // 连接结束分项：六项 [耗时] 分项/分项合计、[diag] 连接结束、单次点击累计耗时。
+        if (line.contains("[耗时] 分项") || line.contains("连接结束")) {
+            return Category.CONNECT_END;
+        }
+        if (isConnectFailure(line)) {
+            return Category.CONNECT_FAILURE;
+        }
+        return Category.NONE;
+    }
+
+    /** 这一行是否应该写进日志文件（vpn.log 与外部镜像）。 */
+    public static boolean keepInFile(String line) {
+        return classify(line) != Category.NONE;
+    }
+
+    private static boolean isConnectFailure(String line) {
+        // 「清理旧连接失败」是收尾清理的旁支提示，不是连接失败，不能混进档案。
+        if (line.contains("清理旧连接失败")) {
+            return false;
+        }
+        if (line.contains("连接失败") || line.contains("连接流程异常")
+                || line.contains("没有可用的 OpenVPN 节点")) {
+            return true;
+        }
+        // App 侧失败收尾的语句（系统 VPN 建立失败、节点试尽、出口校验失败等）
+        // 不一定带「连接失败」四个字，但同属连接失败现场。
+        return line.startsWith("[vpn]") && line.contains("失败");
+    }
+}
