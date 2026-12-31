@@ -162,6 +162,10 @@ type Engine struct {
 	subExitGen atomic.Int64
 	// 当前「刷新节点 / 真握手测速」长任务的 cancel，供 UI 的「停止」按钮调用。
 	longTaskCancel context.CancelFunc
+	// 当前「原生 OpenVPN 出口测速」的 cancel（0.2.238）。断开/停止时一并取消，
+	// 否则已连接后的 20 秒后台拨测在断开后还会继续跑完（Socket 还在、日志还在写）。
+	speedCancel    context.CancelFunc
+	speedCancelGen uint64
 	// 正在跑的「订阅出口启动」的 cancel。StopSubExit / 新一轮启动先取消它：
 	// gomobile 的阻塞调用靠 cancel 协程停不下来，两轮各起一个 mihomo 会抢同一个
 	// tun（真机日志：fd 217 与 fd 211 两个 Tun adapter 并存，DoH 全超时）。
@@ -306,9 +310,13 @@ func (e *Engine) registerLongTask(cancel context.CancelFunc) func() {
 func (e *Engine) CancelLongTask() {
 	e.mu.Lock()
 	c := e.longTaskCancel
+	sc := e.speedCancel
 	e.mu.Unlock()
 	if c != nil {
 		c()
+	}
+	if sc != nil {
+		sc()
 	}
 }
 
@@ -796,7 +804,16 @@ func (e *Engine) TestOpenVPNNodes(idsCSV string, subMode bool) string {
 	if errors.Is(err, errProbeSkippedCurrentExit) {
 		// 预检全跳过（当前出口在用）：不是失败，如实返回 skipped 标记，
 		// 界面显示「当前出口在用，已跳过」，不显示「引擎忙或调用失败」。
-		return `{"ok":true,"skipped":true,"results":[],"stopped":false}`
+		// 0.2.238：带上**实际在用**的出口节点（不是 openvpnIDs 里点选的首选），
+		// 提示里显示真实胜出的那个；空则界面只显示「当前出口在用」。
+		b, _ := json.Marshal(map[string]any{
+			"ok":      true,
+			"skipped": true,
+			"exit":    wb.exitRelayNodeID(),
+			"results": []OpenVPNProbe{},
+			"stopped": false,
+		})
+		return string(b)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -2220,6 +2237,15 @@ func (e *Engine) guardPanicErr(where string, err *error) {
 func (e *Engine) Connect(proto, endpoint string, psiphon, ipv6 bool, mtu int) (err error) {
 	defer e.guardPanicErr("Connect", &err)
 	req := Request{Proto: proto, Endpoint: endpoint, Psiphon: psiphon, IPv6: ipv6, MTU: mtu}
+
+	// 0.2.238：上一轮还在连接中又收到一次 Connect —— 直接忽略并如实说明。
+	// 以前这里会走到 transition 里，变成
+	// `session: 状态 connecting 不能转到 connecting`（看起来像状态机缺陷，
+	// 其实是重复发起）。正在进行的这一轮不受影响，调用方继续等它的结果。
+	if e.sess.snapshot().State == StateConnecting {
+		e.sess.logf("[engine] 连接正在进行，忽略重复的 Connect（%s %s）", req.Proto, req.Endpoint)
+		return nil
+	}
 
 	// 这是「看门狗判定死亡后自动重连」的那一轮：把刚死掉的端点从「下次优先」缓存
 	// 里删掉，否则新一轮还会先试同一个端点 —— 表现就是「不会换断点」。

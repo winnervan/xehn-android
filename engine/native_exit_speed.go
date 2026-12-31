@@ -26,6 +26,21 @@ func (e *Engine) MeasureNativeOpenVPNExitSpeed(nodeID string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	// 0.2.238：登记 cancel，Disconnect / CancelLongTask 可以立刻掐断这 20 秒拨测。
+	// 以前用 context.Background 的派生 ctx，断开后测速仍在跑，并且在「断开 → 关 tun」
+	// 的收尾里继续对着已经关闭的内核出口写日志。
+	e.mu.Lock()
+	e.speedCancelGen++
+	gen := e.speedCancelGen
+	e.speedCancel = cancel
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		if e.speedCancelGen == gen {
+			e.speedCancel = nil
+		}
+		e.mu.Unlock()
+	}()
 	warmup, window := warp.SelfcheckProbeWindows()
 	open := func(ctx context.Context) (net.Conn, error) {
 		return subout.DialProxy(ctx, proxyName, "speed.cloudflare.com", 443)

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -76,9 +77,12 @@ func TestAutoSpeedWatchWiring(t *testing.T) {
 			t.Fatalf("WarpVpnService.kt 缺少 0.2.236 自动换点接线：%s", want)
 		}
 	}
-	// 固定节点/未选国家：后台任务起点就必须拒绝启动，不能静默跨区。
-	if !strings.Contains(svc, "if (initial.openvpnNodeId.isNotEmpty() || initial.openvpnCountry.isEmpty()) return") {
-		t.Fatal("自动换点在固定节点或未选国家时必须禁用")
+	// 固定节点/未选国家/非 OpenVPN/订阅/代理：后台任务起点就必须拒绝启动，不能静默跨区。
+	if !strings.Contains(svc, "private fun autoSpeedAllowed(s: AppSettings): Boolean") ||
+		!strings.Contains(svc, "s.openvpn && !s.isSubscription && !s.isProxyMode") ||
+		!strings.Contains(svc, "s.openvpnNodeId.isEmpty() && s.openvpnCountry.isNotEmpty()") ||
+		!strings.Contains(svc, "if (!autoSpeedAllowed(initial)) return@launch") {
+		t.Fatal("自动换点必须在固定节点、未选国家、非 OpenVPN/订阅/代理模式下禁用")
 	}
 	// 必须经过现有重建流程，而不是只改设置或直接切内核组。
 	if !strings.Contains(svc, "runCatching { startConnect(intent) }") {
@@ -107,5 +111,33 @@ func TestAutoSpeedWatchWiring(t *testing.T) {
 		if !strings.Contains(policy, want) {
 			t.Fatalf("AutoSpeedSwitchPolicy.java 缺少 0.2.236 策略片段：%s", want)
 		}
+	}
+}
+
+// 0.2.238：原生出口测速的 ctx 必须能被 CancelLongTask（Disconnect 会调它）取消。
+func TestCancelLongTaskCancelsNativeExitSpeed(t *testing.T) {
+	e := NewEngine(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.mu.Lock()
+	e.speedCancel = cancel
+	e.mu.Unlock()
+	e.CancelLongTask()
+	if ctx.Err() == nil {
+		t.Fatal("CancelLongTask 必须取消原生出口测速")
+	}
+}
+
+// 0.2.238：connecting 状态下重复 Connect 不应再产生「状态 connecting 不能转到 connecting」。
+func TestConnectWhileConnectingIgnored(t *testing.T) {
+	e := NewEngine(t.TempDir())
+	if err := e.sess.transition(StateConnecting, nil); err != nil {
+		t.Fatalf("准备 connecting 状态失败：%v", err)
+	}
+	if err := e.Connect("wg", "", false, false, 1280); err != nil {
+		t.Fatalf("重复 Connect 不应返回错误：%v", err)
+	}
+	if got := e.sess.snapshot().State; got != StateConnecting {
+		t.Fatalf("重复 Connect 后状态应保持 connecting，实际 %s", got)
 	}
 }
