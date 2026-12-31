@@ -25,8 +25,8 @@ android {
         // 缓存图标，版本号不变时覆盖安装会继续显示旧图标。
         // 规矩（见 docs/pitfalls.md 第 5 节）：每轮改动都要 +1，并在版本说明里写清这一版
         // 相对上一版变/没变什么。启动器按「包名 + versionCode」缓存图标，不递增会显示旧图标。
-        versionCode = 240
-        versionName = "0.2.237"
+        versionCode = 241
+        versionName = "0.2.238"
 
         // 只出 arm64 + arm。x86_64 仅在模拟器上有意义，需要额外跑一次
         // gomobile bind -target=android/amd64 并放入 libs/。
@@ -72,9 +72,17 @@ android {
     signingConfigs {
         create("ci") {
             storeFile = rootProject.file("keystore/xehn-ci.jks")
-            storePassword = "xehnci123"
+            // 0.2.238：口令从环境变量 / Gradle 属性读，源码不再直接写文学量。
+            // 仓库里这份是公开的 debug 级固定证书（只为跨机器覆盖安装），
+            // 兜底值让「没配置」的本地/CI 也能出包；正式签名仍必须外部注入。
+            //   CI：仓库 secret XEHN_CI_STORE_PASSWORD
+            //   本地：~/.gradle/gradle.properties 里 xehn.ci.storePassword=...
+            val ciPass = System.getenv("XEHN_CI_STORE_PASSWORD")
+                ?: (rootProject.findProperty("xehn.ci.storePassword") as? String)
+                ?: "xehnci123"
+            storePassword = ciPass
             keyAlias = "xehn"
-            keyPassword = "xehnci123"
+            keyPassword = ciPass
             // **v1 + v2 + v3 全开**（0.2.140）。
             //
             // AGP 默认按 minSdk 决定：minSdk=24 时只签 v2，产物里没有 V1 签名块。

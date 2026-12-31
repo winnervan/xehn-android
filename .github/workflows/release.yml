@@ -19,7 +19,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +30,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          # 0.2.238：版本号解析改用 POSIX sed（不依赖 GNU grep -oP 的写法），
+          # 并拒绝空值：以前空版本号也能拿去过 tag 比对。
+          VER=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+            app/build.gradle.kts | head -1)
+          if [ -z "$VER" ]; then
+            echo "::error::解析不到 app/build.gradle.kts 的 versionName"
+            exit 1
+          fi
           TAG_VER="${GITHUB_REF_NAME#v}"
           if [ "$VER" != "$TAG_VER" ]; then
             echo "::error::tag $GITHUB_REF_NAME 与 versionName $VER 不一致"
@@ -38,13 +45,35 @@ jobs:
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
 
-          RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
-            --commit "$GITHUB_SHA" --status success --limit 1 \
-            --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$RUN" ]; then
-            echo "::error::提交 $GITHUB_SHA 没有成功的 ci run，拒绝发布"
-            exit 1
-          fi
+          # 0.2.238：等同一提交的 ci run —— tag 可能比 ci 先推送完，
+          # 以前直接查「成功的 run」查不到就失败退出。
+          #   - 出现 success：取它的 artifact；
+          #   - 还在 queued/in_progress：20 秒后再查；
+          #   - 该提交的 run 全部失败/取消：立即报错；
+          #   - 等满 15 分钟仍没有成功 run：报错。
+          RUN=""
+          deadline=$(( $(date +%s) + 900 ))
+          while :; do
+            JSON=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --commit "$GITHUB_SHA" --limit 10 --json status,conclusion,databaseId)
+            RUN=$(jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty' <<<"$JSON")
+            if [ -n "$RUN" ]; then
+              break
+            fi
+            if jq -e 'any(.[]; .status == "queued" or .status == "in_progress" or .status == "waiting")' <<<"$JSON" >/dev/null; then
+              echo "提交 $GITHUB_SHA 的 ci 还在跑，20 秒后重试…"
+            elif [ -z "$(jq -r '.[].databaseId' <<<"$JSON")" ]; then
+              echo "提交 $GITHUB_SHA 还没有 ci run，20 秒后重试…"
+            else
+              echo "::error::提交 $GITHUB_SHA 的 ci run 已全部失败/取消，没有可用产物"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::等待提交 $GITHUB_SHA 的 ci run 成功超时（15 分钟）"
+              exit 1
+            fi
+            sleep 20
+          done
           echo "RUN=$RUN" >> "$GITHUB_ENV"
 
           rm -rf dist && mkdir -p dist

@@ -3,6 +3,44 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.238
+
+### 修复（按 2026-12-31 源码审计建议）
+- **P0 自动换节点不再卡主线程**：`scheduleAutoSpeedSwitch()` 改为在 IO 上执行
+  `e.disconnect()` / `e.setVPNState(false)` / `EngineBridge.refresh(e)` / `closeTun()`；
+  5 分钟后台任务的 `SettingsStore.load()` 也从 Main.immediate 挪到 IO。
+- **P1 自动换点模式漏判**：新增 `autoSpeedAllowed(s)` —— 只有
+  `openvpn && !isSubscription && !isProxyMode`、没有固定节点、已选国家时才允许
+  后台测速与换点（启动时判断一次，之后每轮再判断）。
+- **P1 原生出口拨测可取消**：`MeasureNativeOpenVPNExitSpeed` 的 ctx 登记到引擎，
+  `CancelLongTask()`（`Disconnect` 入口会调）会立刻取消这 20 秒测速，不再在断开后
+  继续跑完。
+- **连接状态机竞态**：`Connect` 在会话已处于 `connecting` 时不再去撞
+  `connecting → connecting` 的状态机报错，改为忽略并记一行；
+  `TestOpenVPNNodes` 全跳过的返回里带上**实际在用**的出口节点，界面测速跳过提示
+  显示它而不是点选的首选。
+- **P2 发布流程**：`release.yml` 改为等待同一提交的 ci run（最长 15 分钟；
+  该提交的 run 全部失败/取消才立即报错）；版本号解析改用 POSIX `sed` 并拒绝空值，
+  不再依赖 `grep -oP`。
+- **日志导出竞态**：`VpnLog.readAll()` / `readLast()` 与裁剪/清空走同一把锁，
+  避免「读长度 → 裁剪改名 → 再读」造成的截断/半截。
+- **引擎单例与状态覆盖**：`engineOrCreate` 加锁 + 双检，防止界面与服务线程并发首启
+  各建一个 `Engine_`；`_state` 所有读改写改为 `MutableStateFlow.update`，
+  `lastStatusJSON` 加 `@Volatile`。
+- **主线程 IO / JNI**：首页轮询 `EngineBridge.refresh()`（JNI + JSON）、日志分享
+  与复制的全量文件读、出口信息重试都挪到 IO；主线程 `note()` 改为入队到单独线程
+  按顺序落盘（崩溃/退出标记仍同步 urgent 写）。
+- **别人看得到的面**：`proguard-rules.pro` 去掉整个 `com.xiaohe.vpn.**` 的 keep，
+  只保留 gomobile 类与四个 JNI 回调方法；`allowBackup=false` 并新增
+  `data_extraction_rules.xml` 排除云备份与设备迁移；签名口令支持
+  `XEHN_CI_STORE_PASSWORD` 环境变量 / `xehn.ci.storePassword` Gradle 属性覆盖。
+
+### 验证
+- 本地 `go test -count=1 ./...`、`go vet ./...` 通过；新增
+  `TestCancelLongTaskCancelsNativeExitSpeed`、`TestConnectWhileConnectingIgnored`，
+  并更新 `TestAutoSpeedWatchWiring` 的守卫断言。
+- Kotlin / APK 编译与真机复测由 CI 与后续真机跑验证（本版未打 tag / 未发 Release）。
+
 ## 0.2.237
 
 ### 变更（日志降级）
