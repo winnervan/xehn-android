@@ -91,6 +91,17 @@ object VpnLog {
     private val extExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "xehn-log-mirror").apply { isDaemon = true }
     }
+
+    /**
+     * 主线程写日志的异步队列（0.2.238）。
+     *
+     * [append] 会抢 [lock] 并逐行 flush 到磁盘；界面点击回调在主线程调 note()，
+     * 一遇到别的线程正持有锁（引擎日志洪水期）就跟着卡。这里入队到单独一条
+     * 线程按顺序写：行序不变，主线程只做一次入队。
+     */
+    private val asyncExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "xehn-log-write").apply { isDaemon = true }
+    }
     private var cachedFile: File? = null
     private var cachedDir: File? = null
     private var writesSinceCheck = 0
@@ -139,6 +150,20 @@ object VpnLog {
 
     /** 追加一行并立刻 flush。线程安全（Go 的多个 goroutine 会同时写）。 */
     fun append(ctx: Context, line: String) = appendInternal(ctx, line, urgent = false)
+
+    /** 异步追加（主线程调用时用）：入队到单线程写，行序与调用顺序一致。 */
+    fun appendAsync(ctx: Context, line: String) {
+        try {
+            asyncExec.execute {
+                try {
+                    append(ctx, line)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+            append(ctx, line)
+        }
+    }
 
     /**
      * 不走闸门、一定落盘（崩溃/退出标记用）。
@@ -400,19 +425,21 @@ object VpnLog {
 
     /** 读末尾若干行（进程启动时把历史灌回界面）。 */
     fun readLast(ctx: Context, maxLines: Int): List<String> {
-        val f = file(ctx)
-        if (!f.isFile || maxLines <= 0) return emptyList()
-        val ring = ArrayDeque<String>(maxLines)
-        return try {
-            f.bufferedReader(Charsets.UTF_8).useLines { seq ->
-                for (line in seq) {
-                    if (ring.size >= maxLines) ring.removeFirst()
-                    ring.addLast(line)
+        synchronized(lock) {
+            val f = file(ctx)
+            if (!f.isFile || maxLines <= 0) return emptyList()
+            val ring = ArrayDeque<String>(maxLines)
+            return try {
+                f.bufferedReader(Charsets.UTF_8).useLines { seq ->
+                    for (line in seq) {
+                        if (ring.size >= maxLines) ring.removeFirst()
+                        ring.addLast(line)
+                    }
                 }
+                ring.toList()
+            } catch (_: Throwable) {
+                emptyList()
             }
-            ring.toList()
-        } catch (_: Throwable) {
-            emptyList()
         }
     }
 
@@ -426,28 +453,33 @@ object VpnLog {
      * 才是关键 —— 文件是逐行 flush 的全量，导出就该读它。
      * 读失败（没有文件/被清空）返回空串，由调用方兜底，不抛。
      */
-    fun readAll(ctx: Context): String = try {
-        val f = file(ctx)
-        if (!f.isFile) {
-            ""
-        } else {
-            val len = f.length()
-            if (len <= MAX_LOG_BYTES) {
-                f.readText()
+    fun readAll(ctx: Context): String = synchronized(lock) {
+        // 0.2.238：导出与裁剪（trimIfTooLargeLocked 会 rename 换文件）必须同一把锁，
+        // 否则「读长度 → 关句柄/改名 → 再读」中间撞上裁剪，会读到半截或用旧长度
+        // 读新文件（BufferUnderflow / 截断）。导出把读到的内容交给界面后再做别的。
+        try {
+            val f = file(ctx)
+            if (!f.isFile) {
+                ""
             } else {
-                RandomAccessFile(f, "r").use { raf ->
-                    val start = (len - MAX_LOG_BYTES).coerceAtLeast(0L)
-                    raf.seek(start)
-                    if (start > 0L) raf.readLine()
-                    val rem = (len - raf.filePointer).coerceAtLeast(0L).toInt()
-                    val buf = ByteArray(rem)
-                    raf.readFully(buf)
-                    String(buf, Charsets.UTF_8)
+                val len = f.length()
+                if (len <= MAX_LOG_BYTES) {
+                    f.readText()
+                } else {
+                    RandomAccessFile(f, "r").use { raf ->
+                        val start = (len - MAX_LOG_BYTES).coerceAtLeast(0L)
+                        raf.seek(start)
+                        if (start > 0L) raf.readLine()
+                        val rem = (len - raf.filePointer).coerceAtLeast(0L).toInt()
+                        val buf = ByteArray(rem)
+                        raf.readFully(buf)
+                        String(buf, Charsets.UTF_8)
+                    }
                 }
             }
+        } catch (_: Throwable) {
+            ""
         }
-    } catch (_: Throwable) {
-        ""
     }
 
     /** 只在用户手动清空时调用：关句柄 + 删文件 + 删崩溃记录。 */

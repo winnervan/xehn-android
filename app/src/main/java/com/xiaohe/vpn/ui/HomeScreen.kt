@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,7 @@ import com.xiaohe.vpn.protoLabel
 import com.xiaohe.vpn.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -130,7 +132,8 @@ fun HomeScreen(
     LaunchedEffect(state.isConnected, state.isBusy) {
         if (state.isConnected || state.isBusy) {
             while (true) {
-                EngineBridge.refresh()
+                // 0.2.238：refresh() 走 JNI statusJSON + JSON 解析，不能在主线程跑。
+                withContext(Dispatchers.IO) { EngineBridge.refresh() }
                 // 自适应轮询间隔（Phase 5 电池优化）：
                 //  - 连接中：1s（状态变化快，需要快刷）
                 //  - 已连接 + 有流量：2s（正常数据面采样节奏）
@@ -144,7 +147,7 @@ fun HomeScreen(
                 delay(interval)
             }
         } else {
-            EngineBridge.refresh()
+            withContext(Dispatchers.IO) { EngineBridge.refresh() }
         }
     }
 
@@ -1204,15 +1207,28 @@ private fun LogBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val shareLogs = {
-        val text = EngineBridge.logsText()
-        if (text.isBlank()) {
-            EngineBridge.note("[ui] 没有可分享的日志")
-        } else {
+    val uiScope = rememberCoroutineScope()
+    // 0.2.238：读全量日志文件（最多 512KB）和写分享缓存都是磁盘 IO，
+    // 点击分享时不能压在主线程 —— 全部放 IO，回主线程再启动分享面板。
+    val shareLogs: () -> Unit = {
+        uiScope.launch {
+            val text = withContext(Dispatchers.IO) { EngineBridge.logsText() }
+            if (text.isBlank()) {
+                EngineBridge.note("[ui] 没有可分享的日志")
+                return@launch
+            }
+            val uri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(ctx.cacheDir, "logs").apply { mkdirs() }
+                    val f = File(dir, "xhwarp-log-${logStamp()}.txt").apply { writeText(text) }
+                    FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                }.getOrNull()
+            }
+            if (uri == null) {
+                EngineBridge.note("[ui] 日志分享失败：无法写入分享文件")
+                return@launch
+            }
             try {
-                val dir = File(ctx.cacheDir, "logs").apply { mkdirs() }
-                val f = File(dir, "xhwarp-log-${logStamp()}.txt").apply { writeText(text) }
-                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -1233,11 +1249,13 @@ private fun LogBottomSheet(
         actions = {
             TextButton(
                 onClick = {
-                    val text = EngineBridge.logsText()
-                    if (text.isBlank()) return@TextButton
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("xhwarp log", text))
-                    EngineBridge.note("[ui] 日志已复制（${text.lineSequence().count()} 行）")
+                    uiScope.launch {
+                        val text = withContext(Dispatchers.IO) { EngineBridge.logsText() }
+                        if (text.isBlank()) return@launch
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("xhwarp log", text))
+                        EngineBridge.note("[ui] 日志已复制（${text.lineSequence().count()} 行）")
+                    }
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp),
             ) {

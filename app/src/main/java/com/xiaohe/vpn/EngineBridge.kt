@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,7 +61,9 @@ object EngineBridge {
     private const val LOG_FLUSH_MS = 120L
     private const val LOG_REFRESH_THROTTLE_MS = 1000L
 
+    @Volatile
     private var engine: Engine_? = null
+    private val engineLock = Any()
     @Volatile
     private var lastLogRefreshAt = 0L
 
@@ -83,7 +86,19 @@ object EngineBridge {
     val state: StateFlow<VpnState> = _state.asStateFlow()
 
     fun engineOrCreate(context: Context): Engine_ {
+        // 0.2.238：双检 + 串行化。原来只有一次无锁判断，界面与服务线程同时
+        // 首启会各建一个 Engine_（同一个 dialogues 目录、两份 JNI 回调），
+        // 后赋值的覆盖前者，先建的那个再也收不到 cancel —— 表现为停不下来的
+        // 握手和重复日志。初始化只跑一次，锁住的代价可以忽略。
         engine?.let { return it }
+        synchronized(engineLock) {
+            engine?.let { return it }
+            return createEngineLocked(context)
+        }
+    }
+
+    /** 只在持 [engineLock] 时调用。 */
+    private fun createEngineLocked(context: Context): Engine_ {
         val appCtx = context.applicationContext
         this.appCtx = appCtx
         // 落盘日志 + 崩溃兜底必须在引擎产出第一行日志之前装好：引擎一构造就会
@@ -138,15 +153,17 @@ object EngineBridge {
         // 订阅模式「已测节点缓存」的定时自动更新：App 进程内每 30 分钟检查一次，
         // 缓存过期且空闲时后台重新拉订阅 + 真实测速并写回缓存。
         ensureSubCacheUpdater(appCtx)
-        _state.value = _state.value.copy(
-            version = e.versionString(),
-            mtu = e.mtu().toInt(),
-            accountBuiltIn = builtIn,
-            // 历史日志已在 seedLogs 里灌进环形缓冲：崩溃/被杀之后重开，能看的就是
-            // 这份。只有用户点「清空日志」才会删文件（见 clearLogs），代码里没有
-            // 任何自动清理路径 —— 这是明确要求。
-            logs = synchronized(logRingLock) { logRing.toList() },
-        )
+        _state.update {
+            it.copy(
+                version = e.versionString(),
+                mtu = e.mtu().toInt(),
+                accountBuiltIn = builtIn,
+                // 历史日志已在 seedLogs 里灌进环形缓冲：崩溃/被杀之后重开，能看的就是
+                // 这份。只有用户点「清空日志」才会删文件（见 clearLogs），代码里没有
+                // 任何自动清理路径 —— 这是明确要求。
+                logs = synchronized(logRingLock) { logRing.toList() },
+            )
+        }
         return e
     }
 
@@ -542,10 +559,14 @@ object EngineBridge {
      * 引擎侧是异步任务，这里不阻塞 UI。
      */
     fun refreshSubExitInfo(context: Context) {
-        try {
-            engineOrCreate(context).refreshSubExitInfo()
-        } catch (t: Throwable) {
-            note("[ui] 出口信息重试失败：${t.message}")
+        // 0.2.238：这条路径是同步阻塞的（经内核混合端口查出口，最多重试 3 次 ≈ 6s）。
+        // 原来是按钮点击直接在主线程调，改成后台协程，界面点一下立刻返回。
+        cacheScope.launch(Dispatchers.IO) {
+            try {
+                engineOrCreate(context).refreshSubExitInfo()
+            } catch (t: Throwable) {
+                note("[ui] 出口信息重试失败：${t.message}")
+            }
         }
     }
 
@@ -848,7 +869,14 @@ object EngineBridge {
             // 引擎预检把名单全摘了（当前出口在用）：不是失败，界面要能区分，
             // 不能再渲染成「引擎忙或调用失败」（2026-12-27 真机发现）。
             if (o.optBoolean("skipped", false)) {
-                note("[ui] 当前出口在用，本轮测速已跳过（先断开或换一个出口再测）")
+                // 0.2.238：提示里显示**实际在用**的出口（引擎回传的成功胜出节点），
+                // 不再让用户以为是用的是点选的首选。
+                val exit = o.optString("exit").trim()
+                if (exit.isNotEmpty()) {
+                    note("[ui] 当前出口在用（$exit），本轮测速已跳过（先断开或换一个出口再测）")
+                } else {
+                    note("[ui] 当前出口在用，本轮测速已跳过（先断开或换一个出口再测）")
+                }
                 return null
             }
             stopped = o.optBoolean("stopped", false)
@@ -912,6 +940,9 @@ object EngineBridge {
             // 「正常退出」是下次启动判断崩溃的唯一依据，被限流丢掉就永远误判。
             if (line.contains(CrashGuard.SHUTDOWN_MARK)) {
                 VpnLog.appendUrgent(it, line)
+            } else if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                // 0.2.238：主线程不碰磁盘 —— 入队由后台单线程按顺序写。
+                VpnLog.appendAsync(it, line)
             } else {
                 VpnLog.append(it, line)
             }
@@ -930,7 +961,7 @@ object EngineBridge {
             if (logRing.isEmpty()) logRing.addAll(recent)
             logRing.toList()
         }
-        _state.value = _state.value.copy(logs = snapshot)
+        _state.update { it.copy(logs = snapshot) }
     }
 
     /**
@@ -967,7 +998,7 @@ object EngineBridge {
                 logFlushScheduled = false
                 logRing.toList()
             }
-            _state.value = _state.value.copy(logs = snapshot)
+            _state.update { it.copy(logs = snapshot) }
             val now = System.currentTimeMillis()
             if (now - lastLogRefreshAt >= LOG_REFRESH_THROTTLE_MS) {
                 lastLogRefreshAt = now
@@ -987,7 +1018,7 @@ object EngineBridge {
         // 环形缓冲也要清：不然清空之后 120ms 内那几行又会「复活」，
         // 用户看到的就是「点了清空还留着一截」。
         synchronized(logRingLock) { logRing.clear() }
-        _state.value = _state.value.copy(logs = emptyList())
+        _state.update { it.copy(logs = emptyList()) }
         appCtx?.let { VpnLog.append(it, "[ui] 日志已手动清空") }
     }
 
@@ -1007,7 +1038,8 @@ object EngineBridge {
         return synchronized(logRingLock) { logRing.toList() }.joinToString("\n")
     }
 
-    /** 上次 statusJSON 的原文：一模一样就不必再 merge（省一次重组）。 */
+    /** 上次 statusJSON 的原文：一模一样就不必再 merge（省一次重组）。可能从任意线程刷新。 */
+    @Volatile
     private var lastStatusJSON = ""
 
     /** 把 Go 侧的快照读进 Compose 状态。连接过程中按秒轮询即可。 */
@@ -1019,7 +1051,7 @@ object EngineBridge {
         // 内容没变就直接返回（审计 §3.3「2 秒轮询的连锁反应」）。
         if (raw == lastStatusJSON) return
         lastStatusJSON = raw
-        _state.value = _state.value.merge(raw)
+        _state.update { it.merge(raw) }
     }
 
     /**
@@ -1051,10 +1083,12 @@ object EngineBridge {
      */
     fun refreshLocalIp(context: Context) {
         val lan = LocalNetwork.ipv4(context)
-        _state.value = _state.value.copy(
-            localIp = lan,
-            localCountry = "",
-        )
+        _state.update {
+            it.copy(
+                localIp = lan,
+                localCountry = "",
+            )
+        }
     }
 }
 
