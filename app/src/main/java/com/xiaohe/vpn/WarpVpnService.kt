@@ -1948,25 +1948,35 @@ class WarpVpnService : VpnService() {
         return AutoSpeedSample(decision.action, note, reason, candidate.id, candidateLabel)
     }
 
+    /**
+     * 自动换点只在「OpenVPN 出口 + 非订阅 + 非代理」模式下才有意义（0.2.238）。
+     * 少了模式判断，订阅/代理连接上也会起 5 分钟测速任务去换一条并不存在的
+     * OpenVPN 出口；固定节点是用户点名、未选国家没有「同国」范围，同样不换。
+     */
+    private fun autoSpeedAllowed(s: AppSettings): Boolean =
+        s.openvpn && !s.isSubscription && !s.isProxyMode &&
+            s.openvpnNodeId.isEmpty() && s.openvpnCountry.isNotEmpty()
+
     /** 启动（或复用）这一轮连接的 5 分钟后台测速任务。 */
     private fun ensureAutoSpeedWatch(generation: Long) {
         if (autoSpeedJob?.isActive == true && autoSpeedGeneration == generation) return
         autoSpeedJob?.cancel()
         autoSpeedJob = null
         autoSpeedGeneration = generation
-        val initial = SettingsStore.load(this)
-        // 固定节点是用户点名；没选国家就没有「同国」范围。两种情况都不自动换。
-        if (initial.openvpnNodeId.isNotEmpty() || initial.openvpnCountry.isEmpty()) return
         autoSpeedJob = scope.launch {
             val policy = AutoSpeedSwitchPolicy()
+            // 读设置是磁盘 IO，不能压在 Main.immediate 上（0.2.238）。
+            val initial = withContext(Dispatchers.IO) { SettingsStore.load(this@WarpVpnService) }
+            // 固定节点/未选国家/非 OpenVPN 模式：后台任务起点就拒绝启动。
+            if (!autoSpeedAllowed(initial)) return@launch
             while (isActive) {
                 delay(AutoSpeedSwitchPolicy.CHECK_INTERVAL_MS)
                 if (generation != connectGeneration) {
                     policy.reset()
                     continue
                 }
-                val s = SettingsStore.load(this@WarpVpnService)
-                if (s.openvpnNodeId.isNotEmpty() || s.openvpnCountry.isEmpty()) {
+                val s = withContext(Dispatchers.IO) { SettingsStore.load(this@WarpVpnService) }
+                if (!autoSpeedAllowed(s)) {
                     policy.reset()
                     continue
                 }
@@ -2032,15 +2042,20 @@ class WarpVpnService : VpnService() {
                 return@launch
             }
             EngineBridge.note("[vpn] 自动换节点：$reason；使用现有重建流程切到 $nodeLabel")
-            runCatching {
-                e.disconnect()
-                e.setVPNState(false)
-                EngineBridge.refresh(e)
+            // 0.2.238：e.disconnect() / setVPNState() / refresh() 与 closeTun()
+            // 都是同步阻塞调用（JNI、内核停收尾、可能等 fd 关闭）。scope 是
+            // Main.immediate，放在这里会卡住主线程，重则 ANR —— 整段挪到 IO。
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    e.disconnect()
+                    e.setVPNState(false)
+                    EngineBridge.refresh(e)
+                }
+                closeTun()
             }
-            closeTun()
             delay(600)
             if (generation != connectGeneration) return@launch
-            val s = SettingsStore.load(this@WarpVpnService)
+            val s = withContext(Dispatchers.IO) { SettingsStore.load(this@WarpVpnService) }
             val intent = Intent(this@WarpVpnService, WarpVpnService::class.java).apply {
                 action = ACTION_CONNECT
                 putExtra(EXTRA_PROTO, s.proto)
