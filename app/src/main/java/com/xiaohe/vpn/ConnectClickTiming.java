@@ -6,6 +6,7 @@ final class ConnectClickTiming {
     private long connectedAt = -1;
     private long preparedAt = -1;
     private long dialAt = -1;
+    private long pickedAt = -1;
     private int rounds;
     private boolean finished;
 
@@ -32,6 +33,11 @@ final class ConnectClickTiming {
         if (dialAt < 0) dialAt = now;
     }
 
+    /** 节点选好、马上要发引擎 connect 的时刻（0.2.242：拆节点准备 / 引擎连接）。 */
+    synchronized void picked(long now) {
+        pickedAt = now;
+    }
+
     // 测速后可能还会换节点，不能在第一次 connected 就报最终成功。
     // 若最终保留此节点，结束点按它真正连上的时刻算，另列含测速的决策耗时。
     synchronized String finish(long now, boolean success, boolean cancelled) {
@@ -53,8 +59,11 @@ final class ConnectClickTiming {
         if (preparedAt >= 0 && dialAt >= 0) {
             sb.append("，建tun等 ").append(dialAt - preparedAt).append("ms");
         }
-        if (dialAt >= 0 && connectedAt >= 0) {
-            sb.append("，拨号到连上 ").append(connectedAt - dialAt).append("ms");
+        if (dialAt >= 0 && pickedAt >= 0) {
+            sb.append("，节点准备 ").append(pickedAt - dialAt).append("ms");
+        }
+        if (pickedAt >= 0 && connectedAt >= 0) {
+            sb.append("，引擎连接 ").append(connectedAt - pickedAt).append("ms");
         }
         return sb.toString();
     }

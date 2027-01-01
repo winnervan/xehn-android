@@ -1293,6 +1293,7 @@ class WarpVpnService : VpnService() {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
             // 「关着 OpenVPN」的连接仍然走节点（最难查的那种残留）。
                 e.setOpenVPNExit("", "", "")
+            click?.picked(android.os.SystemClock.elapsedRealtime())
             if (!connectSafely(e, proto, endpointExtra, psiphon, s)) {
                 teardownAfterFailure("引擎拒绝这次连接（状态未就绪）")
                 return
@@ -1388,7 +1389,7 @@ class WarpVpnService : VpnService() {
                         nodes.none { n -> n.cc.equals(s.openvpnCountry, ignoreCase = true) } ->
                         "当前列表里没有地区 ${s.openvpnCountry} 的节点（共 ${nodes.size} 个，" +
                         "国家：${nodes.map { it.cc }.distinct().sorted().take(8).joinToString(" ")}）"
-                    else -> "该地区的节点都在 30 分钟内测出过握手失败，换一个国家或稍后再试" +
+                    else -> "该地区的节点都在 ${NodeProbeStore.DEAD_SKIP_MS / 60_000} 分钟内测出过握手失败，换一个国家或稍后再试" +
                         "（共 ${nodes.size} 个节点）"
                 }
                 teardownAfterFailure("没有可用的 OpenVPN 节点：$why")
@@ -1462,6 +1463,7 @@ class WarpVpnService : VpnService() {
                 }
             }
             e.setOpenVPNExit(group.joinToString(",") { it.id }, OpenVpnNodePicker.slotLabel(nodes, first), first.cc)
+            click?.picked(android.os.SystemClock.elapsedRealtime())
             if (!connectSafely(e, proto, endpointExtra, psiphon, s)) {
                 EngineBridge.note("[vpn] 引擎拒绝这次连接（状态未就绪），稍后重试")
                 awaitIdle(e)
@@ -2683,7 +2685,25 @@ class WarpVpnService : VpnService() {
      * 喂给 mihomo」的入口，OpenVPN 服务端下发的 ifconfig 由内核自己的 netstack
      * 实现，与这张网卡的地址无关。
      */
+    // 0.2.242（审计 P1）：单打一行 establishTun 耗时，用来区分退出重连后那 ~850ms
+    // 是花在「系统回收旧 tun / 建新 tun」还是后面的 refresh。
     private fun establishTun(
+        s: AppSettings,
+        psiphon: Boolean,
+        proto: String,
+        forMihomo: Boolean = false,
+    ): Int {
+        val started = System.nanoTime()
+        val fd = establishTunRaw(s, psiphon, proto, forMihomo)
+        val ms = (System.nanoTime() - started) / 1_000_000
+        EngineBridge.note(
+            "[vpn] establishTun 耗时 ${ms}ms（fd=$fd，MTU=${tunMtuFor(proto, psiphon, s, forMihomo)}，" +
+                "forMihomo=$forMihomo）"
+        )
+        return fd
+    }
+
+    private fun establishTunRaw(
         s: AppSettings,
         psiphon: Boolean,
         proto: String,

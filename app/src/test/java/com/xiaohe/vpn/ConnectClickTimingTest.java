@@ -38,11 +38,14 @@ public final class ConnectClickTimingTest {
         phases.beginRound();
         phases.prepared(1800);
         phases.dialing(4200);
+        phases.picked(4700);
         phases.connected(15100);
         String detail = phases.finish(15200, true, false);
         require(detail.contains("预注册 800ms"), detail);
         require(detail.contains("建tun等 2400ms"), detail);
-        require(detail.contains("拨号到连上 10900ms"), detail);
+        // 0.2.242：拆成「节点准备」与「引擎连接」两段。
+        require(detail.contains("节点准备 500ms"), detail);
+        require(detail.contains("引擎连接 10400ms"), detail);
         require(detail.contains("累计 14100ms"), detail);
     }
 }
