@@ -32,5 +32,17 @@ public final class ConnectClickTimingTest {
         require(prep.finish(10500, false, false).contains("失败，尝试 0 轮）累计 10000ms"), "预注册失败");
         ConnectClickTiming cancelled = new ConnectClickTiming(200);
         require(cancelled.finish(220, false, true).contains("取消"), "取消不应记成失败");
+
+        // 0.2.240：连接外围分项计时（预注册 / 建tun / 拨号到连上）。
+        ConnectClickTiming phases = new ConnectClickTiming(1000);
+        phases.beginRound();
+        phases.prepared(1800);
+        phases.dialing(4200);
+        phases.connected(15100);
+        String detail = phases.finish(15200, true, false);
+        require(detail.contains("预注册 800ms"), detail);
+        require(detail.contains("建tun等 2400ms"), detail);
+        require(detail.contains("拨号到连上 10900ms"), detail);
+        require(detail.contains("累计 14100ms"), detail);
     }
 }

@@ -53,6 +53,16 @@ public final class FileLogPolicyTest {
         keep("[耗时] 单次点击连接结束（成功，尝试 1 轮）累计 8500ms",
                 FileLogPolicy.Category.CONNECT_END);
 
+        // 5) 连接关键摘要：端点命中、前置交接探测、摘除端点、mixed-port 复核（0.2.240）。
+        keep("[tunnel] 端点命中缓存 8.6.112.31:2408：跳过 netstack 预验，直连 mihomo 单次握手探测",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[tunnel] 前置交接后数据面已通：155 ms（第 1/3 次）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[tunnel] [front] 前置重握手 12 次（阈值 9，会话累计）：这条会话已失效，摘掉端点 8.6.112.31:2408",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[tunnel] mixed-port 复核通过：中继 jp-1.2.3.4 其实在转发（delay 接口误判）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+
         // 正常测速（含跳过/无候选）不落盘。
         drop("后台测速：当前 jp-a 1.0 MB/s，同国候选 jp-b 3.0 MB/s（候选/当前 3.0 倍）；" +
                 "同国候选连续 2 次测速 ≥ 当前 2 倍，切换");

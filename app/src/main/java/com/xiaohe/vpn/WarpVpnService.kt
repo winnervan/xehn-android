@@ -411,6 +411,13 @@ class WarpVpnService : VpnService() {
     private var autoSpeedJob: Job? = null
     private var autoSpeedSwitchJob: Job? = null
     private var autoSpeedGeneration = -1L
+    /** 0.2.240：连接后测速/按速选点的后台协程（可被新连接或断开取消）。 */
+    private var postConnectSpeedJob: Job? = null
+    /** 0.2.240：一次连接周期内按速换点的次数与择优记忆（用户点击时清零）。 */
+    private var speedAssessSwitches = 0
+    private var speedAssessBestBps = 0L
+    private var speedAssessBestNodeId = ""
+    private var speedAssessReverted = false
     /** 正在测速/探测候选时，看门狗先不抢着重连（最多等本轮测速结束）。 */
     @Volatile
     private var autoSpeedProbeActive = false
@@ -576,6 +583,8 @@ class WarpVpnService : VpnService() {
         autoSpeedGeneration = -1L
         autoSpeedSwitchJob?.cancel()
         autoSpeedSwitchJob = null
+        postConnectSpeedJob?.cancel()
+        postConnectSpeedJob = null
         if (cancelJob) {
             connectJob?.cancel()
             connectJob = null
@@ -619,6 +628,13 @@ class WarpVpnService : VpnService() {
                 // 连点两次会进来两条 ACTION_CONNECT：先让上一轮失效，否则两个
                 // prepareAccounts/connect 协程会同时跑，抢同一个 tun / 状态机。
                 invalidateConnect()
+                if (!intent.getBooleanExtra(EXTRA_AUTO_SPEED_SWITCH, false)) {
+                    // 0.2.240：新的用户点击重置连接后按速换点的计数与择优记忆。
+                    speedAssessSwitches = 0
+                    speedAssessBestBps = 0L
+                    speedAssessBestNodeId = ""
+                    speedAssessReverted = false
+                }
                 val settings = SettingsStore.load(this)
                 val proto = intent.getStringExtra(EXTRA_PROTO) ?: settings.proto
                 // 账号必须在建 tun **之前**注册好：系统 VPN 一建立，DNS 查询就被
@@ -633,6 +649,7 @@ class WarpVpnService : VpnService() {
                         teardownAfterFailure("账号预注册失败，本次连接结束，不换节点重复注册")
                         return@launch
                     }
+                    click.prepared(android.os.SystemClock.elapsedRealtime())
                     startConnect(intent, click)
                 }.also { preparation ->
                     preparation.invokeOnCompletion { cause ->
@@ -1132,6 +1149,7 @@ class WarpVpnService : VpnService() {
         //   ANR「Waited 5001ms for FocusEvent(hasFocus=true)」，native 栈是
         //   ViewRootImpl.draw → ThreadedRenderer.draw → DrawFrameTask::drawFrame
         //   （等渲染线程返回）。UI 状态走 StateFlow，换成 IO 不影响任何界面更新。
+        click?.dialing(android.os.SystemClock.elapsedRealtime())
         connectJob = scope.launch(Dispatchers.IO) {
             // 必须在协程里接住所有异常：gomobile 的 Java 代理在状态机拒绝时抛
             // `go.Universe$proxyerror: session: 状态 connecting 不能转到 connecting`，
@@ -1269,14 +1287,8 @@ class WarpVpnService : VpnService() {
         var attempts = 0
         /** 因速度被指定换过去的节点（见下面 faster 的判定）。 */
         var preferId: String? = preferNodeId.takeIf { it.isNotEmpty() }
-        // --- 自动择优（0.2.124）的记账 ---
-        // 只有「选了国家、且没钉死节点」才允许赌未测节点；钉死是用户明确的决定。
-        val autoPick = pinnedId.isEmpty() && s.openvpnCountry.isNotEmpty()
-        var bestBps = 0L
-        var bestNodeId = ""
-        var revertedOnce = false
-        /** 「已够用但仍换了更快节点」只允许一次，避免来回换。 */
-        var fastSwitchDone = autoSpeedSwitch
+        // 0.2.240：连接后的测速/按速选点记账已移到 assessPostConnectSpeed；
+        // 这里不再需要 autoPick/bestBps/revertedOnce/fastSwitchDone 这几个局部状态。
         /** 节点列表为空时自动抓取，一次连接内只补一次。 */
         var autoRefreshedNodes = false
         /** tun 收尾竞态只重试一次，避免真的反复失败时无限循环。 */
@@ -1588,259 +1600,261 @@ class WarpVpnService : VpnService() {
                 return
             }
 
-            // 量一次真实下载速度。测不出来（DNS 或端点不可达）返回 0，
-            // 这时**不换点** —— 没证据说明它慢。
-            //
-            // 刚 establish 时包泵可能还没起稳：真机日志里 4 条流全部
-            // 「failed to connect ... after 5000ms」，而同一条连接过几秒就正常。
-            // 所以 0 分要隔 1.5 秒重测一次再判死，否则会把好节点记成「没数据」。
-            var bps = measureExitBps()
-            // 0（没数据）与「极慢（16 KB/s 这种）」都要复测一次：刚 establish 时
-            // 包泵可能还没起稳，一次读数就判死会误伤。复测仍极慢才按不可用处理。
-            if (bps < OPENVPN_DEAD_BPS) {
-                delay(1500)
-                val again = measureExitBps()
-                if (again > bps) bps = again
-            }
-            if (bps <= 0) {
-                // 结论不能瞎猜（0.2.199）。
-                //
-                // 真机 0.2.198（2026-12-15 12:5x）第 2 轮原文，同一秒内三个组件
-                // 给出了三种说法：
-                //
-                //   [selfcheck] verdict=tunnel_unreachable hint=系统隧道测不出数据：
-                //               先看连通性（测速端点被墙 / 隧道没转发），不是速度问题
-                //   [selfcheck] DNS 自诊跳过：1.1.1.1:443（字面 IP，不吃 DNS）
-                //               此刻都不通 —— 这时任何 DNS 查询都会超时
-                //   [vpn] 出口测速没拿到数据（DNS 或测速端点不可达），本次不换点
-                //
-                // 前两条说得很清楚：字面 IP 都不通，**链路没在转发**，与 DNS 无关。
-                // 而 [vpn] 那句把原因归给 DNS/测速端点，正好是错的 —— 用户照着
-                // 这条日志去查 DNS 会白折腾。自检的结论引擎已经放进快照
-                // （selfcheck / selfcheckDetail），直接引用，别自己编。
-                val st = EngineBridge.state.value
-                val why = when {
-                    st.selfcheck == "tunnel_unreachable" ->
-                        "隧道没在转发，不是速度问题（出口停收包时引擎会自动切到备选中继）"
-                    st.selfcheck.isNotEmpty() -> "自检结论 ${st.selfcheck}"
-                    else -> "DNS 或测速端点不可达（端口不重测，本轮不换点）"
-                }
-                EngineBridge.note("[vpn] 出口测速没拿到数据：$why")
-                return
-            }
-            // **读数只能记到真正在转发的那个节点上**（0.2.197）。
-            //
-            // 真机 0.2.196（2026-12-15 07:0x）原文，一次会话里三轮读数全记错：
-            //
-            //   本次第 1/3 个…… JP家宽18（Japan 133.32.130.81:9609 …）
-            //   中继 jp-133.32.1.84-1565 预热通过（第 2 个候选先到）   ← 备选中继跑赢了
-            //   出口 IP 已补全：133.32.1.84 (JP) · ARTERIA …
-            //   出口实测速度 ≈153 KB/s（JP家宽18）                     ← 记给了没转发的那台
-            //
-            // OpenVPN 出口的三个候选（openvpn-exit / ~1 / ~2）是**并行预热、谁先到用谁**，
-            // 点选的 `node` 只是「打算用的那台」。备选中继赢了时，这条链路的吞吐完全由
-            // 它决定，记到 `node.id` 上就是给一台根本没转发过的机器写了个读数，接着
-            // 按实测速度排序会把错误数字带进下一轮选点。
-            //
-            // 归属顺序（0.2.197）：
-            //   ① 引擎回的 `exitRelayNodeId` —— 权威。它由 markNativeEgressReady 在
-            //      **数据面确认转发之后**写入，不依赖任何网络查询。
-            //   ② 出口 IP 反查 —— 兜底。真机 0.2.196 里最快的那一轮（≈3067 KB/s）
-            //      三个出口信息查询全失败（cdn-cgi/trace: EOF；ip-api: HTTP 502；
-            //      ipinfo.io: EOF），只有这条兜底就抓不到它。
-            //   ③ 都没有 → 不记。
-            val speedSt = EngineBridge.state.value
-            val relayId = speedSt.exitRelayNodeId
-            val relayExitIp = speedSt.exitIp
-            val byRelay = if (relayId.isNotEmpty()) nodes.firstOrNull { it.id == relayId } else null
-            val sameIp = nodes.filter { it.ip.isNotEmpty() && it.ip == relayExitIp && relayExitIp.isNotEmpty() }
-            // 同一个 IP 下可能挂着多个端口（VPN Gate 常见）。先认「点选的那台本身就在这个 IP 上」
-            // —— 那种情况说明首选跑赢了，读数本来就该记给它；否则取该 IP 下的第一台。
-            // 记在同 IP 的其它节点上仍然成立：同 IP = 同一台中继主机，吞吐是这台机器的属性。
-            val actual = byRelay ?: sameIp.firstOrNull { it.id == node.id } ?: sameIp.firstOrNull()
-            // 回传引擎：自检要用「出口节点自己的速度」当基线，而不是 WARP 前置的
-            // （0.2.122 真机教训：前置 10 MB/s、JP 节点 263 KB/s，误判成本机转发慢）。
-            // 这一条与「记给谁」无关：它说的是「这条连接的第二跳有多快」。
-            EngineBridge.setEgressSpeed(this, bps)
-            // 标签带上**稳定身份**（ip:port）：slotLabel 的编号是按当前排序数出来的，
-            // 而排序会随实测速度变化，同一个「JP家宽18」在不同轮次可能是不同节点
-            // （真机 0.2.196：`JP家宽18` 先是 133.32.130.81:9609，后是 133.32.1.84:1565）。
-            // 只有 ip:port 能让人对上号。
-            val speedText = NodeSpeedStore.text(bps)
-            if (actual == null) {
-                // 出口 IP 还没补全 / 对不上任何候选：没有证据说明这个读数属于谁。
-                // **宁可不记，也不记错** —— 记错的数字会活 6 小时并参与排序。
-                val shown = OpenVpnNodePicker.slotLabel(nodes, node) + " · " + node.ip + ":" + node.port
-                EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）：确认不了实际中继，本次不记入节点实测")
-            } else {
-                val shown = OpenVpnNodePicker.slotLabel(nodes, actual) + " · " + actual.ip + ":" + actual.port
-                if (actual.id == node.id) {
-                    NodeSpeedStore.remember(this, node.id, bps)
-                    EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）")
-                } else {
-                    // 备选中继跑赢了预热：吞吐由它决定，读数必须记给它。
-                    NodeSpeedStore.remember(this, actual.id, bps)
-                    EngineBridge.note(
-                        "[vpn] 出口实测速度 $speedText（$shown）：备选中继跑赢了预热，" +
-                            "读数记给它，不记给点选的 ${OpenVpnNodePicker.slotLabel(nodes, node)}"
-                    )
-                }
-            }
+            // 0.2.240（审计 P1）：连接后的出口测速与按速选点挪到独立可取消的
+            // 后台协程 —— 原来在这里同步 measureExitBps()，成功轮仅测速就再占
+            // connectLoop ≈4.7s（真机 19841/22244ms）。计费网络会跳过测速。
+            startPostConnectSpeedAssess(
+                e = e,
+                first = first,
+                node = node,
+                nodes = nodes,
+                ranked = ranked,
+                pinnedId = pinnedId,
+                autoPick = pinnedId.isEmpty() && s.openvpnCountry.isNotEmpty(),
+                fastSwitchDone = autoSpeedSwitch,
+                attempts = attempts,
+                triedBefore = tried.toSet(),
+                generation = generation,
+            )
+            return
+        }
+    }
 
-            if (bps > bestBps) {
-                bestBps = bps
-                bestNodeId = node.id
-            }
-            // 极慢 = 不可用，直接换下一个（0.2.128）。
-            //
-            // 这一段必须在「够用就收工」之前：16 KB/s 的节点上「慢总比连不上强」
-            // 是错的 —— 用户连网页都打不开，而且不会有任何实测更快的候选出现
-            // （工具根本没机会测出别的节点）。所以这里不看 autoPick，
-            // 只看还有没有没试过的候选。
-            if (bps < OPENVPN_DEAD_BPS && pinnedId.isEmpty()) {
-                // 死节点必须换，但仍只换同档或更好的线路（不降级：家宽不掉到机房）。
-                val next = ranked.firstOrNull {
-                    it.id !in tried && it.id != node.id && classRankOf(it) <= classRankOf(node)
-                }
-                if (next != null && attempts < OPENVPN_MAX_TRIES) {
-                    tried.add(node.id)
-                    preferId = next.id
-                    EngineBridge.note(
-                        "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}，" +
-                            "低于 ${OPENVPN_DEAD_BPS / 1024} KB/s 的死节点线），" +
-                            "换下一个候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}…"
-                    )
-                    e.disconnect()
-                    e.setVPNState(false)
-                    EngineBridge.refresh(e)
-                    closeTun(sync = true)
-                    awaitIdle(e)
-                    continue
-                }
-                EngineBridge.note(
-                    "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}），但没有别的候选了，" +
-                        "保留当前连接并提示换国家"
+    /**
+     * 0.2.240（审计 P1）：连接后的出口测速/按速选点放进独立可取消的后台协程。
+     *
+     * 只在本轮连接仍有效时运行；新的连接/断开/换点会取消它。计费网络（移动数据）
+     * 上不做测速、也不按测速换点（省流量）。
+     */
+    private fun startPostConnectSpeedAssess(
+        e: com.xiaohe.engine.Engine_,
+        first: VpnGateNode,
+        node: VpnGateNode,
+        nodes: List<VpnGateNode>,
+        ranked: List<VpnGateNode>,
+        pinnedId: String,
+        autoPick: Boolean,
+        fastSwitchDone: Boolean,
+        attempts: Int,
+        triedBefore: Set<String>,
+        generation: Long,
+    ) {
+        postConnectSpeedJob?.cancel()
+        postConnectSpeedJob = scope.launch {
+            try {
+                assessPostConnectSpeed(
+                    e, first, node, nodes, ranked, pinnedId, autoPick, fastSwitchDone,
+                    attempts, triedBefore, generation,
                 )
-                return
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                EngineBridge.note("[vpn] 出口测速决策异常：${t.javaClass.simpleName}: ${t.message}")
             }
-            // 够用 ≠ 最好（0.2.125）。
-            //
-            // 真机 2026-12-09 08:00：地区 JP、节点自动，连上的 JP家宽01 实测 284 KB/s，
-            // 而列表里同国还有实测 5.4 MB/s 的节点。原来这里只要 ≥ 地板（100 KB/s）
-            // 就直接 return —— 用户就永远停在「够用但慢」的那个上，自动择优等于没做。
-            // 现在：已经够用，但同国存在实测快 1.5 倍以上的候选 → 换过去（只换一次）。
-            if (bps >= OPENVPN_MIN_BPS) {
-                // **不得降级线路**：只有「等级不比自己差」的候选才允许换过去。
-                // 家宽 → 机房不是提速，是把出口变成 IDC 段（更容易被风控拦）。
-                val better = if (autoPick && !fastSwitchDone && attempts < OPENVPN_MAX_TRIES) {
-                    ranked.filter {
-                        it.id !in tried && it.id != node.id &&
-                            it.measuredBps > bps * 3 / 2 &&
-                            classRankOf(it) <= classRankOf(node)
-                    }.maxByOrNull { it.measuredBps }
-                } else {
-                    null
-                }
-                if (better == null) return
-                fastSwitchDone = true
-                preferId = better.id
+        }
+    }
+
+    /** 计费网络（移动数据）上跳过连接后的测速。 */
+    private fun isMeteredNetwork(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return try {
+            cm.isActiveNetworkMetered
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 按速换点走既有重建流程；一次连接周期内最多换 OPENVPN_MAX_TRIES 次。 */
+    private fun requestAssessSwitch(generation: Long, nodeId: String, nodeLabel: String, reason: String) {
+        if (generation != connectGeneration) return
+        if (speedAssessSwitches >= OPENVPN_MAX_TRIES) {
+            EngineBridge.note("[vpn] 按速换点已达 $OPENVPN_MAX_TRIES 次上限，保持当前连接")
+            return
+        }
+        speedAssessSwitches++
+        scheduleAutoSpeedSwitch(generation, nodeId, nodeLabel, reason)
+    }
+
+    /**
+     * 连上之后的测速与是否换点。原来的逻辑在 connectLoop 里同步跑（测速 4.7s
+     * 会一直占着连接协程）；这里搬到后台协程，判据和已定参数保持不变。
+     */
+    private suspend fun assessPostConnectSpeed(
+        e: com.xiaohe.engine.Engine_,
+        first: VpnGateNode,
+        node: VpnGateNode,
+        nodes: List<VpnGateNode>,
+        ranked: List<VpnGateNode>,
+        pinnedId: String,
+        autoPick: Boolean,
+        fastSwitchDone: Boolean,
+        attempts: Int,
+        triedBefore: Set<String>,
+        generation: Long,
+    ) {
+        if (generation != connectGeneration) return
+        if (isMeteredNetwork()) {
+            EngineBridge.note("[vpn] 当前是计费网络，跳过连接后的出口测速与按速换点（省流量）")
+            return
+        }
+        var bps = measureExitBps()
+        if (bps < OPENVPN_DEAD_BPS) {
+            delay(1500)
+            val again = measureExitBps()
+            if (again > bps) bps = again
+        }
+        if (generation != connectGeneration || !EngineBridge.state.value.isConnected) return
+        if (bps <= 0) {
+            val st = EngineBridge.state.value
+            val why = when {
+                st.selfcheck == "tunnel_unreachable" ->
+                    "隧道没在转发，不是速度问题（出口停收包时引擎会自动切到备选中继）"
+                st.selfcheck.isNotEmpty() -> "自检结论 ${st.selfcheck}"
+                else -> "DNS 或测速端点不可达（端口不重测，本轮不换点）"
+            }
+            EngineBridge.note("[vpn] 出口测速没拿到数据：$why")
+            return
+        }
+        val speedSt = EngineBridge.state.value
+        val relayId = speedSt.exitRelayNodeId
+        val relayExitIp = speedSt.exitIp
+        val byRelay = if (relayId.isNotEmpty()) nodes.firstOrNull { it.id == relayId } else null
+        val sameIp = nodes.filter { it.ip.isNotEmpty() && it.ip == relayExitIp && relayExitIp.isNotEmpty() }
+        val actual = byRelay ?: sameIp.firstOrNull { it.id == node.id } ?: sameIp.firstOrNull()
+        EngineBridge.setEgressSpeed(this, bps)
+        val speedText = NodeSpeedStore.text(bps)
+        if (actual == null) {
+            val shown = OpenVpnNodePicker.slotLabel(nodes, node) + " · " + node.ip + ":" + node.port
+            EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）：确认不了实际中继，本次不记入节点实测")
+        } else {
+            val shown = OpenVpnNodePicker.slotLabel(nodes, actual) + " · " + actual.ip + ":" + actual.port
+            if (actual.id == node.id) {
+                NodeSpeedStore.remember(this, node.id, bps)
+                EngineBridge.note("[vpn] 出口实测速度 $speedText（$shown）")
+            } else {
+                NodeSpeedStore.remember(this, actual.id, bps)
                 EngineBridge.note(
-                    "[vpn] 当前 ${NodeSpeedStore.text(bps)} 已够用，但还有实测更快的 " +
-                        "${OpenVpnNodePicker.slotLabel(nodes, better)}（${better.measuredText}），换过去…"
+                    "[vpn] 出口实测速度 $speedText（$shown）：备选中继跑赢了预热，" +
+                        "读数记给它，不记给点选的 ${OpenVpnNodePicker.slotLabel(nodes, node)}"
                 )
-                e.disconnect()
-                e.setVPNState(false)
-                EngineBridge.refresh(e)
-                closeTun(sync = true)
-                awaitIdle(e)
-                continue
             }
-            if (pinnedId.isNotEmpty() && node.id == pinnedId) {
-                EngineBridge.note("[vpn] 当前是手动钉死的节点，速度偏慢也保留（只记录速度）")
-                return
-            }
-            // 慢（低于地板）就不再等「实测明显更快」的证据：只要还有没试过的
-            // 候选就换 —— 没试过的那条可能就是唯一能用的。优先同国、同档
-            // （不降级，家宽不换机房），其次是实测更快的，再其次是未测的，
-            // 最后才是其他同档候选。候选全试完或次数到顶才保留当前连接。
-            fun sameCountry(n: VpnGateNode): Boolean =
-                if (node.cc.isNotBlank()) n.cc.equals(node.cc, ignoreCase = true)
-                else n.country == node.country
-            // 退路：上一个赌的节点更好 → 退回更好的那个（只退一次）。
-            suspend fun revertIfBetter(): Boolean {
-                if (revertedOnce || bestNodeId.isEmpty() || bestNodeId == node.id) return false
-                if (bestBps < bps * 3 / 2) return false
-                revertedOnce = true
-                preferId = bestNodeId
-                EngineBridge.note(
-                    "[vpn] 自动择优：当前 ${NodeSpeedStore.text(bps)} 不如上一个 " +
-                        "${NodeSpeedStore.text(bestBps)}，退回上一个节点（只退一次）"
-                )
-                e.disconnect()
-                e.setVPNState(false)
-                EngineBridge.refresh(e)
-                closeTun(sync = true)
-                awaitIdle(e)
-                return true
-            }
-            val untried = ranked.filter {
+        }
+        val tried = triedBefore + node.id
+        if (bps > speedAssessBestBps) {
+            speedAssessBestBps = bps
+            speedAssessBestNodeId = node.id
+        }
+        if (bps < OPENVPN_DEAD_BPS && pinnedId.isEmpty()) {
+            val next = ranked.firstOrNull {
                 it.id !in tried && it.id != node.id && classRankOf(it) <= classRankOf(node)
             }
-            if (attempts >= OPENVPN_MAX_TRIES || untried.isEmpty()) {
-                if (revertIfBetter()) continue
+            if (next != null && attempts < OPENVPN_MAX_TRIES) {
                 EngineBridge.note(
-                    "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
-                        if (attempts >= OPENVPN_MAX_TRIES)
-                            "本次已试满 $OPENVPN_MAX_TRIES 个节点，保持当前连接（慢总比连不上强）"
-                        else "没有同档或更好的候选了，保持当前连接（慢总比连不上强）"
+                    "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}，" +
+                        "低于 ${OPENVPN_DEAD_BPS / 1024} KB/s 的死节点线），" +
+                        "换下一个候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}…"
+                )
+                requestAssessSwitch(
+                    generation, next.id, OpenVpnNodePicker.slotLabel(nodes, next),
+                    "出口几乎不可用（${NodeSpeedStore.text(bps)}），换下一个候选",
                 )
                 return
             }
-            val faster = untried
-                .filter { it.measuredBps > bps * 3 / 2 }
-                .maxByOrNull { it.measuredBps }
-            val fasterSameCountry = untried
-                .filter { it.measuredBps > bps * 3 / 2 && sameCountry(it) }
-                .maxByOrNull { it.measuredBps }
-            val untested = untried.firstOrNull { it.measuredBps <= 0 && sameCountry(it) }
-            val next = fasterSameCountry ?: faster ?: untested
-                ?: untried.firstOrNull { sameCountry(it) }
-                ?: untried.firstOrNull()
-                ?: run {
-                    if (revertIfBetter()) return
-                    EngineBridge.note(
-                        "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
-                            "没有同档或更好的候选了，保持当前连接（慢总比连不上强）"
-                    )
-                    return
-                }
-            if (next.measuredBps > bps * 3 / 2) {
-                EngineBridge.note(
-                    "[vpn] 出口速度过慢（低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
-                        "换到实测更快的 ${OpenVpnNodePicker.slotLabel(nodes, next)}（${next.measuredText}）…"
-                )
-            } else if (next.measuredBps <= 0) {
-                EngineBridge.note(
-                    "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
-                        "试下一个未测候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}…"
-                )
-            } else {
-                EngineBridge.note(
-                    "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
-                        "换下一个候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}（${next.measuredText}）…"
-                )
-            }
-            tried.add(node.id)
-            preferId = next.id
-            // 换点前必须先断开：引擎会话收掉，系统 VPN 随之消失，
-            // 下一轮再由 TunProvider 用新节点下发的地址重新 establish。
-            e.disconnect()
-            e.setVPNState(false)
-            EngineBridge.refresh(e)
-            // 旧 tun 马上关掉：fd 只归本类所有，晚关一步就可能和新 fd 撞号。
-            closeTun(sync = true)
-            awaitIdle(e)
+            EngineBridge.note(
+                "[vpn] 出口几乎不可用（${NodeSpeedStore.text(bps)}），但没有别的候选了，" +
+                    "保留当前连接并提示换国家"
+            )
+            return
         }
+        if (bps >= OPENVPN_MIN_BPS) {
+            val better = if (autoPick && !fastSwitchDone && attempts < OPENVPN_MAX_TRIES) {
+                ranked.filter {
+                    it.id !in tried && it.id != node.id &&
+                        it.measuredBps > bps * 3 / 2 &&
+                        classRankOf(it) <= classRankOf(node)
+                }.maxByOrNull { it.measuredBps }
+            } else {
+                null
+            }
+            if (better == null) return
+            EngineBridge.note(
+                "[vpn] 当前 ${NodeSpeedStore.text(bps)} 已够用，但还有实测更快的 " +
+                    "${OpenVpnNodePicker.slotLabel(nodes, better)}（${better.measuredText}），换过去…"
+            )
+            requestAssessSwitch(
+                generation, better.id, OpenVpnNodePicker.slotLabel(nodes, better),
+                "当前 ${NodeSpeedStore.text(bps)} 已够用，但还有实测更快的候选",
+            )
+            return
+        }
+        if (pinnedId.isNotEmpty() && node.id == pinnedId) {
+            EngineBridge.note("[vpn] 当前是手动钉死的节点，速度偏慢也保留（只记录速度）")
+            return
+        }
+        fun sameCountry(n: VpnGateNode): Boolean =
+            if (node.cc.isNotBlank()) n.cc.equals(node.cc, ignoreCase = true) else n.country == node.country
+        if (!speedAssessReverted && speedAssessBestNodeId.isNotEmpty() &&
+            speedAssessBestNodeId != node.id && speedAssessBestBps >= bps * 3 / 2
+        ) {
+            speedAssessReverted = true
+            EngineBridge.note(
+                "[vpn] 自动择优：当前 ${NodeSpeedStore.text(bps)} 不如上一个 " +
+                    "${NodeSpeedStore.text(speedAssessBestBps)}，退回上一个节点（只退一次）"
+            )
+            requestAssessSwitch(
+                generation, speedAssessBestNodeId,
+                OpenVpnNodePicker.slotLabel(nodes, nodes.firstOrNull { it.id == speedAssessBestNodeId } ?: node),
+                "退回上一个更快的节点",
+            )
+            return
+        }
+        val untried = ranked.filter {
+            it.id !in tried && it.id != node.id && classRankOf(it) <= classRankOf(node)
+        }
+        if (attempts >= OPENVPN_MAX_TRIES || untried.isEmpty()) {
+            EngineBridge.note(
+                "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                    if (attempts >= OPENVPN_MAX_TRIES)
+                        "本次已试满 $OPENVPN_MAX_TRIES 个节点，保持当前连接（慢总比连不上强）"
+                    else "没有同档或更好的候选了，保持当前连接（慢总比连不上强）"
+            )
+            return
+        }
+        val faster = untried.filter { it.measuredBps > bps * 3 / 2 }.maxByOrNull { it.measuredBps }
+        val fasterSameCountry = untried
+            .filter { it.measuredBps > bps * 3 / 2 && sameCountry(it) }
+            .maxByOrNull { it.measuredBps }
+        val untested = untried.firstOrNull { it.measuredBps <= 0 && sameCountry(it) }
+        val next = fasterSameCountry ?: faster ?: untested
+            ?: untried.firstOrNull { sameCountry(it) }
+            ?: untried.firstOrNull()
+        if (next == null) {
+            EngineBridge.note(
+                "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                    "没有同档或更好的候选了，保持当前连接（慢总比连不上强）"
+            )
+            return
+        }
+        if (next.measuredBps > bps * 3 / 2) {
+            EngineBridge.note(
+                "[vpn] 出口速度过慢（低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                    "换到实测更快的 ${OpenVpnNodePicker.slotLabel(nodes, next)}（${next.measuredText}）…"
+            )
+        } else if (next.measuredBps <= 0) {
+            EngineBridge.note(
+                "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                    "试下一个未测候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}…"
+            )
+        } else {
+            EngineBridge.note(
+                "[vpn] 出口偏慢（${NodeSpeedStore.text(bps)}，低于 ${OPENVPN_MIN_BPS / 1024} KB/s），" +
+                    "换下一个候选 ${OpenVpnNodePicker.slotLabel(nodes, next)}（${next.measuredText}）…"
+            )
+        }
+        requestAssessSwitch(
+            generation, next.id, OpenVpnNodePicker.slotLabel(nodes, next),
+            "出口偏慢（${NodeSpeedStore.text(bps)}），换下一个候选",
+        )
     }
 
     private data class AutoSpeedSample(

@@ -14,12 +14,13 @@ package com.xiaohe.vpn;
  */
 final class FileLogPolicy {
 
-    /** 落盘日志的四类，NONE 表示不写文件。 */
+    /** 落盘日志的分类，NONE 表示不写文件；0.2.240 新增 CONNECT_TRACE（连接关键少量日志行）。 */
     public enum Category {
         AUTO_SWITCH,
         CONNECT_FAILURE,
         ACCOUNT_RESET,
         CONNECT_END,
+        CONNECT_TRACE,
         NONE,
     }
 
@@ -42,6 +43,11 @@ final class FileLogPolicy {
         if (line.contains("[耗时] 分项") || line.contains("连接结束")) {
             return Category.CONNECT_END;
         }
+        // 0.2.240（审计 P1/P2）：极低频但排障必用的几行单句摘要落盘：
+        // 端点命中 / 前置交接探测结果 / 摘除端点 / mixed-port 复核。
+        if (isConnectTrace(line)) {
+            return Category.CONNECT_TRACE;
+        }
         if (isConnectFailure(line)) {
             return Category.CONNECT_FAILURE;
         }
@@ -51,6 +57,15 @@ final class FileLogPolicy {
     /** 这一行是否应该写进日志文件（vpn.log 与外部镜像）。 */
     public static boolean keepInFile(String line) {
         return classify(line) != Category.NONE;
+    }
+
+    /** 连接关键摘要行（每轮最多几行，不构成刷屏）。 */
+    private static boolean isConnectTrace(String line) {
+        return line.contains("端点命中")
+                || line.contains("前置交接后数据面")
+                || line.contains("摘掉端点")
+                || line.contains("摘除端点")
+                || line.contains("mixed-port 复核");
     }
 
     private static boolean isConnectFailure(String line) {

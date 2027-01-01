@@ -4,6 +4,8 @@ package com.xiaohe.vpn;
 final class ConnectClickTiming {
     private final long startedAt;
     private long connectedAt = -1;
+    private long preparedAt = -1;
+    private long dialAt = -1;
     private int rounds;
     private boolean finished;
 
@@ -20,6 +22,16 @@ final class ConnectClickTiming {
         connectedAt = now;
     }
 
+    /** 账号预注册完成（0.2.240：连接外围分项计时）。 */
+    synchronized void prepared(long now) {
+        if (preparedAt < 0) preparedAt = now;
+    }
+
+    /** 建好 tun、开始拨号（引擎 connect）的时刻。 */
+    synchronized void dialing(long now) {
+        if (dialAt < 0) dialAt = now;
+    }
+
     // 测速后可能还会换节点，不能在第一次 connected 就报最终成功。
     // 若最终保留此节点，结束点按它真正连上的时刻算，另列含测速的决策耗时。
     synchronized String finish(long now, boolean success, boolean cancelled) {
@@ -28,7 +40,22 @@ final class ConnectClickTiming {
         boolean ok = success && connectedAt >= 0;
         String result = ok ? "成功" : cancelled ? "取消" : "失败";
         long elapsed = Math.max(0, (ok ? connectedAt : now) - startedAt);
-        return "[耗时] 单次点击连接结束（" + result + "，尝试 " + rounds + " 轮）累计 " + elapsed + "ms"
-                + (ok && now > connectedAt ? "（含末轮测速决策 " + (now - startedAt) + "ms）" : "");
+        StringBuilder sb = new StringBuilder();
+        sb.append("[耗时] 单次点击连接结束（").append(result)
+                .append("，尝试 ").append(rounds).append(" 轮）累计 ").append(elapsed).append("ms");
+        if (ok && now > connectedAt) {
+            sb.append("（含末轮测速决策 ").append(now - startedAt).append("ms）");
+        }
+        // 0.2.240：补连接外围分项计时 —— 预注册、建 tun、拨号到连上。
+        if (preparedAt >= 0) {
+            sb.append("，预注册 ").append(preparedAt - startedAt).append("ms");
+        }
+        if (preparedAt >= 0 && dialAt >= 0) {
+            sb.append("，建tun等 ").append(dialAt - preparedAt).append("ms");
+        }
+        if (dialAt >= 0 && connectedAt >= 0) {
+            sb.append("，拨号到连上 ").append(connectedAt - dialAt).append("ms");
+        }
+        return sb.toString();
     }
 }
