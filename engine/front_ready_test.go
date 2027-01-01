@@ -15,11 +15,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFrontProbeWaitsForReadyFirst 守「就绪等待发生在探测之前」。
@@ -30,7 +32,7 @@ import (
 func TestFrontProbeWaitsForReadyFirst(t *testing.T) {
 	var lines []string
 	waited := 0
-	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() int {
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func(context.Context) int {
 		waited++
 		lines = append(lines, "READY-WAIT")
 		return 0
@@ -66,7 +68,7 @@ func TestFrontProbeReadyWaitIsOptional(t *testing.T) {
 // 0.2.163 的早判、0.2.177 的三态，都靠这几句人话在真机日志里被认出来。
 // 这一版只动了探测前面的顺序，不许顺手把措辞或 errors.Is 的链路改了。
 func TestFrontProbeReadyWaitKeepsVerdictWording(t *testing.T) {
-	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func() int { return 0 }, func(string) {})
+	err := probeWarpBaseDataPlane(context.Background(), 1, nil, func(context.Context) int { return 0 }, func(string) {})
 	if err == nil {
 		t.Fatal("探不到控制器时必须报错")
 	}
@@ -136,5 +138,46 @@ func TestFrontProbeRawFlapsBlocksReady(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(okLines, "\n"), "数据面已通") {
 		t.Fatalf("rawFlaps 未到阈值时应正常报告已通，实际日志: %v", okLines)
+	}
+}
+
+// 0.2.241（审计 P0）：第 1 次交接探测超时后，心跳探测成功就是「前置此刻能过字节」
+// 的确凿证据 —— 必须直接放行，不再烧完剩余两次探测（原来会白等 5s）。
+func TestFrontProbeHeartbeatOKReleasesImmediately(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			fmt.Fprint(w, `{"message":"Timeout"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"delay":167}`)
+	}))
+	defer srv.Close()
+	_, portStr, _ := strings.Cut(srv.Listener.Addr().String(), ":")
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("解析 httptest 端口失败: %v", err)
+	}
+
+	var lines []string
+	fw := newFrontWatch(func(s string) { lines = append(lines, s) })
+	start := time.Now()
+	err = probeWarpBaseDataPlane(context.Background(), port, fw, nil,
+		func(s string) { lines = append(lines, s) })
+	if err != nil {
+		t.Fatalf("心跳探测成功就必须放行，实际报错：%v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("心跳成功后仍等了 %s（应直接放行）", elapsed)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "直接放行") || !strings.Contains(joined, "前置心跳探测成功") {
+		t.Fatalf("日志缺少「心跳成功直接放行」：\n%s", joined)
+	}
+	if calls != 2 {
+		t.Fatalf("放行后不应再探测：共请求 %d 次（应为 2：1 次交接 + 1 次心跳）", calls)
 	}
 }

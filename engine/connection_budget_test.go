@@ -151,7 +151,7 @@ func TestNativeCachedHandoffSharesReadinessAndReservesVerify(t *testing.T) {
 	ctx, cancel := nativeKernelContext(round, true)
 	defer cancel()
 	report := func(string) {}
-	if err := probeWarpBaseDataPlane(ctx, port, nil, func() int {
+	if err := probeWarpBaseDataPlane(ctx, port, nil, func(context.Context) int {
 		return b.waitWarpBaseReady(ctx, port, report)
 	}, report); err != nil {
 		t.Fatal(err)

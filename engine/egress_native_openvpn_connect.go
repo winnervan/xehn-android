@@ -238,6 +238,17 @@ func candidateWarmupBudgetError(parent context.Context, budget time.Duration, re
 		budget, errCandidateWarmupBudget)
 }
 
+// frontHealthyForTCP 报告这一轮前置是否健康（0 次内核自报重握手、不算抖）。
+//
+// 0.2.241（审计 P1）：只有「前置健康 + 候选全灭/预算用尽」才是节点或传输的结论，
+// 才值得下一轮优先 TCP 中继；前置自己坏时优先 TCP 只会把下一轮也赌死。
+func frontHealthyForTCP(fw *frontWatch) bool {
+	if fw == nil {
+		return true
+	}
+	return fw.rawFlapsNow() == 0 && !fw.laggy()
+}
+
 func nativeCandidateBudget(ctx context.Context) time.Duration {
 	budget := nativeWarmupTotalBudget
 	if deadline, ok := ctx.Deadline(); ok && ctx.Value(nativeRoundStartKey{}) != nil {
@@ -1196,6 +1207,10 @@ collect:
 				}
 			}
 		}
+		// 0.2.241（审计 P1）：预算用尽 = 候选全灭；前置健康时下一次优先 TCP 中继。
+		if frontHealthyForTCP(fw) {
+			b.noteAllOpenVPNFailed()
+		}
 		return budgetError()
 	}
 
@@ -1275,6 +1290,9 @@ collect:
 		}
 	}
 	if wctx.Err() != nil {
+		if frontHealthyForTCP(fw) {
+			b.noteAllOpenVPNFailed()
+		}
 		return budgetError()
 	}
 	// 全灭：记住这一轮，下一次优先试 TCP 传输的中继（0.2.189）。

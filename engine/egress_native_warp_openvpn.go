@@ -363,7 +363,7 @@ func frontProbeVerdictOf(flaps int, state frontProbeState) frontProbeVerdict {
 //
 // 为什么不用本引擎的 socket 直接测：本进程在隧道内，直连测的是「这条链路」，而
 // 不是「内核里那条 wireguard 出站」。只有让内核去拨，才能证明对流量的那条路是通的。
-func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, waitReady func() int, report func(string)) error {
+func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, waitReady func(context.Context) int, report func(string)) error {
 	// **先等内核里那条 wireguard 出站真的能过字节**（0.2.178）。
 	//
 	// 真机 0.2.177 的四次尝试，每一次的原文都是同一个形状：
@@ -381,18 +381,44 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 	// `waitWarpBaseReady` 本来就是为这件事写的（0.2.150 起就用于出口预热），
 	// 只是它一直排在交接探测**之后**。这一版把它提到前面：先等就绪，再判数据面。
 	// 就绪探测本身就是 warp-base 的真实 HTTPS /delay，成功时复用同一证据。
+	// 0.2.241（审计 P0）：前两段探测窗合并 —— 原「waitWarpBaseReady 2s」+「第 1 次
+	// 交接探测 2.5s」是串行叠加的（真机第 2 次点击的 7.68s 就是它们加出来的）。
+	// 现在两条共用一个 frontProbeTimeoutMs 的窗口：等待期里成功即放行，失败就用
+	// 同一窗口剩下去做第 1 次探测，不再额外多等 2s。
+	firstDeadline := time.Now().Add(time.Duration(frontProbeTimeoutMs) * time.Millisecond)
 	readyMS := 0
 	if waitReady != nil {
-		readyMS = waitReady()
+		wctx, wcancel := context.WithDeadline(ctx, firstDeadline)
+		readyMS = waitReady(wctx)
+		wcancel()
 	}
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
 		var msg string
 		var err error
-		ms := readyMS
-		if ms <= 0 {
-			msg, ms, err = subout.ProbeProxyDelayContext(ctx,
+		ms := 0
+		doProbe := true
+		switch {
+		case i == 1 && readyMS > 0:
+			ms = readyMS
+			doProbe = false
+		case i == 1:
+			if time.Until(firstDeadline) < 200*time.Millisecond {
+				msg = "就绪等待已用满合并窗口"
+				doProbe = false
+			}
+		}
+		if doProbe {
+			pctx := ctx
+			var pcancel context.CancelFunc
+			if i == 1 {
+				pctx, pcancel = context.WithDeadline(ctx, firstDeadline)
+			}
+			msg, ms, err = subout.ProbeProxyDelayContext(pctx,
 				apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
+			if pcancel != nil {
+				pcancel()
+			}
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			// 0.2.240（审计 P0）：探测窗口（frontDeadline）用尽也必须算「前置交接后
@@ -449,6 +475,12 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 				if cerr := ctx.Err(); cerr != nil {
 					return fmt.Errorf("%w：前置心跳探测窗口用尽（%w）", errWarpBaseNoDataPlane, cerr)
 				}
+			}
+			if state == frontProbeOK {
+				// 0.2.241（审计 P0）：心跳探测成功就是「前置此刻能过字节」的确凿证据，
+				// 直接放行，不再等剩下两次探测（原来会白烧 5s）。
+				report("前置心跳探测成功（warp-base 可过数据）：直接放行，不再等剩余探测")
+				return nil
 			}
 			switch frontProbeVerdictOf(flaps, state) {
 			case frontProbeDeadFlaps:
@@ -647,9 +679,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 		baseEndpoint = baseSess.Endpoint
 		b.rememberEndpoint(req.Proto, baseEndpoint)
-		if skipPreferVerify {
-			report(fmt.Sprintf("端点命中缓存 %s：跳过 netstack 预验，直连 mihomo 单次握手探测", baseEndpoint))
-		} else {
+		if !skipPreferVerify {
+			// 0.2.241（审计 P2）：skipPreferVerify 的「端点命中缓存…跳过 netstack 预验」
+			// 由 warp.Dial 打一次就够，这里不再重复打第二行。
 			report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", baseEndpoint))
 		}
 		// 换端点 = 换会话：重握手计数不许从上一条继承（0.2.180）。
@@ -1092,8 +1124,8 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if warpBase != nil {
 		// 交接数据面探测属于「前置交接」（与 kernel 接管 tun 分开记账）。
 		probeStarted := time.Now()
-		perr := probeWarpBaseDataPlane(frontCtx, apiPort, fw, func() int {
-			return b.waitWarpBaseReady(frontCtx, apiPort, report)
+		perr := probeWarpBaseDataPlane(frontCtx, apiPort, fw, func(c context.Context) int {
+			return b.waitWarpBaseReady(c, apiPort, report)
 		}, report)
 		connectTimingFrom(ctx).add(connectStageFront, time.Since(probeStarted))
 		if perr != nil {

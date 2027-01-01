@@ -246,7 +246,7 @@ func TestWARPEgressHandshakeTimeoutIs2500ms(t *testing.T) {
 func TestFrontProbeTimeoutWrapsNoDataPlane(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := probeWarpBaseDataPlane(ctx, 1, nil, func() int {
+	err := probeWarpBaseDataPlane(ctx, 1, nil, func(context.Context) int {
 		<-ctx.Done()
 		return 0
 	}, func(string) {})
