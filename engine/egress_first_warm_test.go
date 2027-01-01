@@ -131,9 +131,12 @@ func TestNativeEgressTakesFirstWarmRelayWithoutWaitingForOthers(t *testing.T) {
 	}
 }
 
-// 0.2.232：最多 16 个候选同时握手：候选槽位就是并行数（每个候选一个 goroutine）。
+// 0.2.239：渲染槽位仍是 16 个候选，但同时握手的并发上限改为 5 路（滑动窗口）。
 func TestNativeEgressParallelSlotsAreSixteen(t *testing.T) {
 	if got := 1 + nativeEgressAltCount; got != 16 {
-		t.Fatalf("并行预热宽度 = %d，需求是「并行 16 个候选握手」（0.2.232）", got)
+		t.Fatalf("候选槽位 = %d，应为 16（0.2.232）", got)
+	}
+	if nativeWarmupConcurrency != 5 {
+		t.Fatalf("并发上限 = %d，应为 5 路（0.2.239）", nativeWarmupConcurrency)
 	}
 }

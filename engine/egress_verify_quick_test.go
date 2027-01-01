@@ -246,8 +246,17 @@ func TestWARPEgressHandshakeTimeoutIs2500ms(t *testing.T) {
 	if nativeWARPHandshakeTimeout != 2500*time.Millisecond {
 		t.Fatalf("WARP 前置握手超时 = %s，需求是 2.5s（0.2.232）", nativeWARPHandshakeTimeout)
 	}
+	if nativeWARPHandshakeTimeoutCold != 3500*time.Millisecond {
+		t.Fatalf("冷启动 WARP 前置握手超时 = %s，需求是 3.5s（0.2.239）", nativeWARPHandshakeTimeoutCold)
+	}
 	src := readEngineFile(t, "egress_native_warp_openvpn.go")
-	if !strings.Contains(src, "HandshakeTimeout: nativeWARPHandshakeTimeout") {
-		t.Fatal("warp.Dial 没有用 nativeWARPHandshakeTimeout：改了常量但没接上线")
+	for _, want := range []string{
+		"HandshakeTimeout: handshakeTimeout",
+		"handshakeTimeout = nativeWARPHandshakeTimeoutCold",
+		"MinSpeedBps:   0",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("warp.Dial 接线缺少 %q：改了常量但没接上线", want)
+		}
 	}
 }

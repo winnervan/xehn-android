@@ -44,9 +44,9 @@ func testTopUpBackend(t *testing.T) *warpBackend {
 	return b
 }
 
-// WARP+OpenVPN：App 只交了 2 个候选，渲染时必须从节点池补满到 16，
-// 且先同国（JP）、再跨区（US）。
-func TestBuildWARPOpenVPNEgressTopsUpFromPoolTo16(t *testing.T) {
+// WARP+OpenVPN：App 只交了 2 个候选，渲染时从节点池补满；锁定国家（JP）时
+// **禁止跨区补位**（0.2.239）—— 同国池只有 10 个 → 共 12 个候选。
+func TestBuildWARPOpenVPNEgressTopsUpFromPoolWithinCountry(t *testing.T) {
 	b := testTopUpBackend(t)
 	var mu sync.Mutex
 	var lines []string
@@ -59,65 +59,63 @@ func TestBuildWARPOpenVPNEgressTopsUpFromPoolTo16(t *testing.T) {
 	if err != nil {
 		t.Fatalf("补满候选不应报错：%v", err)
 	}
-	want := 1 + nativeEgressAltCount
-	if len(cands.NodeIDs) != want {
-		t.Fatalf("应补满到 %d 个候选，实际 %d 个：%v", want, len(cands.NodeIDs), cands.NodeIDs)
+	if len(cands.NodeIDs) != 12 {
+		t.Fatalf("锁定 JP 时只应补同国到 12 个（2 + 10），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
 	}
 	if cands.NodeIDs[0] != "jp-pick-1" || cands.NodeIDs[1] != "jp-pick-2" {
 		t.Fatalf("App 交来的候选必须保持最前：%v", cands.NodeIDs[:2])
 	}
-	for i := 2; i < 12; i++ {
-		if !strings.HasPrefix(cands.NodeIDs[i], "jp-pool-") {
-			t.Fatalf("第 %d 个应优先补同国 JP 池节点，实际 %s（%v）", i, cands.NodeIDs[i], cands.NodeIDs)
-		}
-	}
-	for i := 12; i < want; i++ {
-		if !strings.HasPrefix(cands.NodeIDs[i], "us-pool-") {
-			t.Fatalf("同国不够后第 %d 个应跨区补 US 池节点，实际 %s", i, cands.NodeIDs[i])
+	for i, id := range cands.NodeIDs {
+		if strings.HasPrefix(id, "us-pool-") {
+			t.Fatalf("锁定国家时不得跨区补位：第 %d 个是 %s", i, id)
 		}
 	}
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "从节点池补入 14 个（同国 10，跨区 4）") {
+	if !strings.Contains(joined, "从节点池补入 10 个（同国 10，跨区 0）") {
 		t.Fatalf("应打印补位数量与同国/跨区分布，实际日志：\n%s", joined)
 	}
 }
 
-// 订阅模式 + OpenVPN 的候选构建走同一套节点池补满。
-func TestBuildNativeOpenVPNEgressTopsUpFromPoolTo16(t *testing.T) {
+// 订阅模式 + OpenVPN 的候选构建走同一套节点池补满；锁定国家同样不得跨区。
+func TestBuildNativeOpenVPNEgressTopsUpFromPoolWithinCountry(t *testing.T) {
 	b := testTopUpBackend(t)
 	cands, err := b.buildNativeOpenVPNEgress([]string{"jp-pick-1", "jp-pick-2"}, 1280, func(string) {})
 	if err != nil {
 		t.Fatalf("补满候选不应报错：%v", err)
 	}
-	want := 1 + nativeEgressAltCount
-	if len(cands.NodeIDs) != want {
-		t.Fatalf("应补满到 %d 个候选，实际 %d 个：%v", want, len(cands.NodeIDs), cands.NodeIDs)
+	if len(cands.NodeIDs) != 12 {
+		t.Fatalf("锁定 JP 时只应补同国到 12 个（2 + 10），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
 	}
 	for i := 2; i < 12; i++ {
 		if !strings.HasPrefix(cands.NodeIDs[i], "jp-pool-") {
-			t.Fatalf("订阅模式第 %d 个应优先补同国池节点，实际 %s", i, cands.NodeIDs[i])
-		}
-	}
-	for i := 12; i < want; i++ {
-		if !strings.HasPrefix(cands.NodeIDs[i], "us-pool-") {
-			t.Fatalf("订阅模式同国不够后第 %d 个应跨区补位，实际 %s", i, cands.NodeIDs[i])
+			t.Fatalf("订阅模式第 %d 个应补同国池节点，实际 %s", i, cands.NodeIDs[i])
 		}
 	}
 }
 
-// 候选握手总预算必须是 8s，整轮连接失败预算 15s（验收：失败轮 ≤15s）。
+// 0.2.239 预算口径：候选握手 13s、缓存命中整轮 15s、冷启动整轮 26s、
+// 冷启动单端点握手 3.5s，候选握手并发 5 路。
 func TestWarmupAndConnectBudgetsPinned(t *testing.T) {
-	if nativeWarmupTotalBudget != 8*time.Second {
-		t.Fatalf("候选握手总预算应为 8s，实际 %s", nativeWarmupTotalBudget)
+	if nativeWarmupTotalBudget != 13*time.Second {
+		t.Fatalf("候选握手总预算应为 13s，实际 %s", nativeWarmupTotalBudget)
 	}
 	if nativeWARPModeConnectBudget != 15*time.Second {
-		t.Fatalf("WARP+OpenVPN 整轮预算应为 15s，实际 %s", nativeWARPModeConnectBudget)
+		t.Fatalf("缓存命中的整轮预算应保持 15s，实际 %s", nativeWARPModeConnectBudget)
+	}
+	if nativeWARPModeColdBudget != 26*time.Second {
+		t.Fatalf("冷启动整轮预算应为 26s，实际 %s", nativeWARPModeColdBudget)
+	}
+	if nativeWARPHandshakeTimeoutCold != 3500*time.Millisecond {
+		t.Fatalf("冷启动单端点握手应为 3.5s，实际 %s", nativeWARPHandshakeTimeoutCold)
+	}
+	if nativeWarmupConcurrency != 5 {
+		t.Fatalf("候选握手并发应为 5 路，实际 %d", nativeWarmupConcurrency)
 	}
 }
 
-// 所有候选都握不上手时，候选握手必须在 ~8s 内返回预算错误，而不是等满
+// 所有候选都握不上手时，候选握手必须在 ~13s 内返回预算错误，而不是等满
 // 单个候选 20s 窗口（也不进入 mixed-port 串行复核继续烧时间）。
-func TestCandidateWarmupTotalBudgetCapsAt8s(t *testing.T) {
+func TestCandidateWarmupTotalBudgetCapsAt13s(t *testing.T) {
 	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 前置就绪探测立即失败，让 waitWarpBaseReady 每 500ms 轮询而不是卡住；
@@ -172,7 +170,7 @@ func TestCandidateWarmupTotalBudgetCapsAt8s(t *testing.T) {
 	mu.Lock()
 	joined := strings.Join(lines, "\n")
 	mu.Unlock()
-	if !strings.Contains(joined, "候选握手总预算 8s 用尽") {
+	if !strings.Contains(joined, "候选握手总预算 13s 用尽") {
 		t.Fatalf("日志应明确说明预算用尽，实际：\n%s", joined)
 	}
 }

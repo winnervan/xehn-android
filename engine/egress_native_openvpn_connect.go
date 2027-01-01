@@ -94,12 +94,24 @@ const (
 	// 的正常预热，又仍然比满窗短一截。
 	nativeOpenVPNWarmupWindowDead = 11 * time.Second
 
-	// nativeWarmupTotalBudget 是候选并行握手的**总预算**（0.2.234）。
+	// nativeWarmupTotalBudget 是候选并行握手的**总预算**（0.2.234 定 8s）。
 	//
-	// 用户要求：候选握手总预算封顶 8 秒，超时直接失败换下一轮，不许再等
-	// 满单个候选 20s 的窗口。所有候选共享这一个 deadline：到点取消其余
-	// 预热、放弃 mixed-port 复核，立即返回失败，由上层换下一轮节点。
-	nativeWarmupTotalBudget = 8 * time.Second
+	// 0.2.239：8s → 13s（连接困难审计建议）。8 秒截断会误杀 8–12s 才握上手的
+	// 节点，也让 openvpnWarmupWorthMarking（>11s）恒为 false、坏节点不被降权。
+	// 所有候选仍共享这一个 deadline：到点取消其余预热，直接失败换下一轮。
+	nativeWarmupTotalBudget = 13 * time.Second
+
+	// nativeWarmupConcurrency 是候选握手同时进行的路数（0.2.239）。
+	//
+	// 0.2.232 起是「所有渲染候选一起上」（16 路）；同时发起 16 条 OpenVPN
+	// 握手会自造拥塞/丢包，也更易触发 AUTH_FAILED（同源并发登录）。现在改成
+	// 5 路滑动窗口：有候选失败就补下一个，最多同时 5 条，总预算 13s。
+	nativeWarmupConcurrency = 5
+
+	// nativeMixedPortRecheckWindow：总预算用尽后，若有「已握手且无反复重握手」
+	// 的出口证据，再给 mixed-port 一个 3 秒复核窗口（0.2.239）——delay 接口
+	// 测不出不等于链路不通。
+	nativeMixedPortRecheckWindow = 3 * time.Second
 
 	// nativeOpenVPNWarmupReqTimeout 是单次预热请求的上限。
 	//
@@ -915,8 +927,9 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	//
 	// 串行唯一的理由是「换中继要切出口组」，但那一步在**选完赢家之后**做一次就够。
 	results := make(chan warmResult, len(cands.NodeIDs))
-	// 0.2.234：候选握手总预算 8 秒。整个并行预热（含 mixed-port 复核）共用
-	// 这一个 deadline；到点立即取消其余候选、直接返回失败，不再等满 20s。
+	// 0.2.239：候选握手总预算 13s、并发 5 路滑动窗口（连接困难审计建议）。
+	// 8 秒会误杀 8–12s 才握上手的节点；16 路齐发会自造拥塞/丢包、更易触发
+	// AUTH_FAILED（同源并发登录）。整个预热（含 mixed-port 复核）共用这一个 deadline。
 	budget := nativeCandidateBudget(ctx)
 	if budget <= 0 {
 		if ctx.Err() != nil {
@@ -927,48 +940,61 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	budgetError := func() error { return candidateWarmupBudgetError(ctx, budget.Round(time.Millisecond), report) }
 	wctx, wcancel := context.WithTimeout(ctx, budget)
 	defer wcancel()
-	spawned := 0
+	type warmTask struct {
+		idx      int
+		exitName string
+		nodeID   string
+		window   time.Duration
+	}
+	tasks := make([]warmTask, 0, len(cands.NodeIDs))
 	for i, nodeID := range cands.NodeIDs {
 		exitName, ok := cands.AltName(i)
 		if !ok {
 			continue
 		}
-		spawned++
 		// 窗口按候选给（0.2.162）：刚失败过的只给短窗。
 		//
 		// 并行预热下「窗口」= 每个候选各自的等待上限，所以这里缩的是**失败轮**
-		// 的总时长：三个候选全都刚死过时，整轮从 ≈31s 压到 ≈12s，而只要有
-		// 一个新的/健康的候选，它照旧享受满窗。
-		// 窗口按候选数给（0.2.183）：只有 1 个候选时等满 20s 没有任何意义，
-		// 不存在「谁先到就用谁」这件事。
+		// 的总时长；而只要有新的/健康的候选，它照旧享受满窗。
 		window := nativeWarmupWindowFor(len(cands.NodeIDs))
 		if b.openVPNRecentlyFailed(nodeID) {
 			window = nativeOpenVPNWarmupWindowDead
 		}
-		// 单个候选窗口再长也不能越过整轮 8 秒总预算（0.2.234）。
+		// 单个候选窗口再长也不能越过整轮总预算（0.2.234）。
 		if window > budget {
 			window = budget
 		}
-		go func(i int, exitName, nodeID string, window time.Duration) {
-			// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
-			err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, exitName, nodeID, window)
-			results <- warmResult{idx: i, name: exitName, node: nodeID, err: err, window: window}
-		}(i, exitName, nodeID, window)
+		tasks = append(tasks, warmTask{idx: i, exitName: exitName, nodeID: nodeID, window: window})
 	}
-
-	if spawned == 0 {
+	if len(tasks) == 0 {
 		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
 	}
+	spawned := len(tasks)
+	// 5 路滑动窗口：有候选失败就补下一个，最多同时 nativeWarmupConcurrency 条。
+	next, inflight := 0, 0
+	launchMore := func() {
+		for inflight < nativeWarmupConcurrency && next < len(tasks) {
+			t := tasks[next]
+			next++
+			inflight++
+			go func(t warmTask) {
+				// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
+				err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, t.exitName, t.nodeID, t.window)
+				results <- warmResult{idx: t.idx, name: t.exitName, node: t.nodeID, err: err, window: t.window}
+			}(t)
+		}
+	}
+	launchMore()
 	// 用户要求「日志打印实际并行数」：这句在预热开始时就说清楚本轮真的
 	// 起了几个 goroutine，不必等到首个候选通过才有得看（全灭轮也能看到）。
-	report(fmt.Sprintf("OpenVPN 出口：候选预热并行数 %d（渲染候选 %d 个，上限 %d）",
-		spawned, len(cands.NodeIDs), 1+nativeEgressAltCount))
+	report(fmt.Sprintf("OpenVPN 出口：候选预热并行数 %d（并发上限 %d，候选 %d 个，上限 %d）",
+		inflight, nativeWarmupConcurrency, len(tasks), 1+nativeEgressAltCount))
 	var lastErr error
 	// authFail：本轮有多少候选明确 AUTH_FAILED（凭据被拒），用于最终错误摘要（0.2.225）。
 	authFail := 0
 	// delayBroken：本轮有没有候选的失败是「检测本身出错」而不是「探到了没转发」（0.2.186）。
 	delayBroken := false
-	remaining := spawned
+	remaining := len(tasks)
 	// passed：预热通过（数据面尚未确认）的候选，最后只用来写失败说明。
 	var passed []warmResult
 	// warmStarted：整轮并行预热的开始时刻，首个通过的候选用它算「候选握手」耗时（0.2.230）。
@@ -1011,6 +1037,8 @@ collect:
 				return budgetError()
 			}
 			remaining--
+			inflight--
+			launchMore()
 			if r.err != nil {
 				lastErr = r.err
 				report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", r.node, r.err))
@@ -1148,9 +1176,22 @@ collect:
 		}
 	}
 
-	// 并行预热阶段已经到点（预算用尽）→ 直接失败换下一轮，不进入
-	// mixed-port 串行复核（那会再烧一个 20s 窗口）。
+	// 0.2.239：总预算到点时不再一律直接放弃 —— 如果本轮有「已握手且没有反复
+	// 重握手」的出口证据（delay 接口可能只是测不出，而不是链路不通），再给
+	// mixed-port 一个 3 秒复核窗口（审计建议）。没有这类证据就保持原行为。
 	if wctx.Err() != nil {
+		if ow != nil && ow.everHandshook() && !ow.repeatHandshake() && !delayBroken &&
+			mixedPort > 0 {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) >= nativeMixedPortRecheckWindow+300*time.Millisecond {
+				rctx, rcancel := context.WithTimeout(ctx, nativeMixedPortRecheckWindow+200*time.Millisecond)
+				ok := b.tryMixedPortRecheck(rctx, apiPort, mixedPort, cands, ow,
+					nativeMixedPortRecheckWindow, report)
+				rcancel()
+				if ok {
+					return nil
+				}
+			}
+		}
 		return budgetError()
 	}
 
@@ -1215,30 +1256,18 @@ collect:
 		//	OpenVPN 出口握手中…（17s，第 3 次）                            ← 却在复核 exit（首选）
 		//
 		// 证据属于 exit~1、复核却打 exit，那 17 秒注定白烧。
-		confirmName, confirmNode := pickConfirmExit(cands,
-			ow.evidencedExitName(), ow.nodeOfExit(ow.evidencedExitName()))
-		if confirmName != "" {
-			// 复核也要留在 8 秒总预算里：剩余时间不够就不启动，交给上层换下一轮。
-			warmWindow := nativeOpenVPNWarmupWindow
-			if dl, ok := wctx.Deadline(); ok {
-				if rem := time.Until(dl); rem < warmWindow {
-					warmWindow = rem
-				}
+		// 复核也要留在 13 秒总预算里：剩余时间不够就不启动，交给上层换下一轮。
+		warmWindow := nativeOpenVPNWarmupWindow
+		if dl, ok := wctx.Deadline(); ok {
+			if rem := time.Until(dl); rem < warmWindow {
+				warmWindow = rem
 			}
-			if warmWindow <= 0 {
-				return budgetError()
-			}
-			if err := b.switchNativeEgressExit(wctx, apiPort, confirmName); err == nil {
-				if b.warmupNativeViaMixedPort(wctx, mixedPort, confirmNode,
-					warmWindow, report) == nil {
-					if derr := b.confirmEgressDataPlane(wctx, mixedPort, confirmNode, report); derr == nil {
-						report(fmt.Sprintf(
-							"mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", confirmNode))
-						b.markNativeEgressReady(confirmNode)
-						return nil
-					}
-				}
-			}
+		}
+		if warmWindow <= 0 {
+			return budgetError()
+		}
+		if b.tryMixedPortRecheck(wctx, apiPort, mixedPort, cands, ow, warmWindow, report) {
+			return nil
 		}
 	}
 	if wctx.Err() != nil {
@@ -1259,6 +1288,39 @@ collect:
 	return withAuthFailedHint(
 		fmt.Errorf("试了 %d 个 OpenVPN 中继都没能开始转发（最后一个错误：%w）",
 			len(cands.NodeIDs), lastErr), authFail)
+}
+
+// tryMixedPortRecheck 用给定预算做一次 mixed-port 串行复核：把出口组切到有证据的
+// 那条出口，经完整用户路径预热并确认数据面；成功则标记就绪并返回 true。
+// ow 可为 nil（订阅模式旧路径）：此时退回首选出口，与 0.2.174 的行为一致。
+func (b *warpBackend) tryMixedPortRecheck(
+	ctx context.Context, apiPort, mixedPort int, cands *nativeEgressCandidates,
+	ow *openvpnWatch, window time.Duration, report func(string),
+) bool {
+	if window <= 0 || cands == nil {
+		return false
+	}
+	evidenced, node := "", ""
+	if ow != nil {
+		evidenced = ow.evidencedExitName()
+		node = ow.nodeOfExit(evidenced)
+	}
+	confirmName, confirmNode := pickConfirmExit(cands, evidenced, node)
+	if confirmName == "" {
+		return false
+	}
+	if err := b.switchNativeEgressExit(ctx, apiPort, confirmName); err != nil {
+		return false
+	}
+	if b.warmupNativeViaMixedPort(ctx, mixedPort, confirmNode, window, report) != nil {
+		return false
+	}
+	if derr := b.confirmEgressDataPlane(ctx, mixedPort, confirmNode, report); derr != nil {
+		return false
+	}
+	report(fmt.Sprintf("mixed-port 复核通过：中继 %s 其实在转发（delay 接口误判）", confirmNode))
+	b.markNativeEgressReady(confirmNode)
+	return true
 }
 
 // withAuthFailedHint 在本轮混有 AUTH_FAILED 时，于最终错误串后追加提示，

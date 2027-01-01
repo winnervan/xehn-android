@@ -86,8 +86,15 @@ func TestNativeRoundHardDeadline(t *testing.T) {
 	ctx, cancel := nativeRoundContext(context.Background())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	if d := deadline.Sub(start); d < 14*time.Second || d > 14750*time.Millisecond {
-		t.Fatalf("未给 15s 整轮保留收尾时间: %v", d)
+	// 0.2.239：无缓存端点时按冷启动 26s 给预算（缓存命中仍是 15s）。
+	if d := deadline.Sub(start); d < 25*time.Second || d > 25_600*time.Millisecond {
+		t.Fatalf("未给 26s 冷启动整轮保留收尾时间: %v", d)
+	}
+	cachedStart := time.Now()
+	cached, stopCached := nativeRoundContextFor(context.Background(), false)
+	defer stopCached()
+	if d, _ := cached.Deadline(); d.Sub(cachedStart) < 14_400*time.Millisecond || d.Sub(cachedStart) > 14_600*time.Millisecond {
+		t.Fatalf("缓存命中的整轮预算应保持 15s（留 500ms 收尾）: %v", d.Sub(cachedStart))
 	}
 	// 模拟账号已用去部分预算；再次进入连接函数不能刷新截止时间。
 	inner, stop := nativeRoundContext(ctx)
@@ -113,7 +120,10 @@ func TestNativeCachedHandoffSharesReadinessAndReservesVerify(t *testing.T) {
 		default:
 			relays.Add(1)
 			if r.URL.Path != "/proxies/openvpn-exit~12/delay" {
-				<-r.Context().Done()
+				// 0.2.239：并发限 5 路（滑动窗口）。非获胜候选快速失败让出名额，
+				// 否则 16 个候选里排在后面的获胜候选轮不到被尝试。
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"proxy not found"}`)
 				return
 			}
 			delay = 5429 * time.Millisecond
@@ -149,7 +159,7 @@ func TestNativeCachedHandoffSharesReadinessAndReservesVerify(t *testing.T) {
 	if err := b.verifyNativeOpenVPNEgress(ctx, port, port, cands, nil, nil, report); err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second || b.activeExit() != "openvpn-exit~12" || fronts.Load() != 1 || relays.Load() != 16 {
+	if elapsed := time.Since(start); elapsed > 10*time.Second || b.activeExit() != "openvpn-exit~12" || fronts.Load() != 1 || relays.Load() < 13 {
 		t.Fatalf("缓存成功轮=%s，出口=%s，前置请求=%d，候选=%d", elapsed, b.activeExit(), fronts.Load(), relays.Load())
 	}
 }
@@ -157,7 +167,7 @@ func TestNativeCachedHandoffSharesReadinessAndReservesVerify(t *testing.T) {
 func TestCandidateBudgetPreservesQuickCheck(t *testing.T) {
 	round, done := nativeRoundContext(context.Background())
 	defer done()
-	if got := nativeCandidateBudget(round); got != 8*time.Second {
+	if got := nativeCandidateBudget(round); got != 13*time.Second {
 		t.Fatalf("正常预算: %v", got)
 	}
 	short, cancel := context.WithTimeout(round, 6*time.Second)

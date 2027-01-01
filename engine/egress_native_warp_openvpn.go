@@ -68,16 +68,15 @@ func (b *warpBackend) buildWARPOpenVPNEgress(
 	}
 	capMTU := nativeOpenVPNMTUFor(frontMTU)
 	want := 1 + nativeEgressAltCount
-	cfgs := make([]warp.OpenVPNConfig, 0, want)
-	nodeIDs := make([]string, 0, want)
-	seen := make(map[string]bool, len(ids))
-	tcpN, udpN := 0, 0
 	var lastErr error
+	// 0.2.239：先解析**所有**可用候选，再按「要不要优先 TCP」排序，最后才截断到
+	// want 个（与原生路径 buildNativeOpenVPNEgress 同一套。0.2.189 的 TCP 回退
+	// 重排只加在原生路径上，WARP 桥路径一直是一边解析一边收工 —— UDP 被限速或
+	// 拦截时，TCP 中继永远进不了候选名额，没法靠 TCP 自救）。
+	parsed := make([]egressCandidate, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		seen[id] = true
-		if len(cfgs) >= want {
-			break
-		}
 		raw := b.VPNGateNodeConfig(id)
 		if raw == "" {
 			report(fmt.Sprintf("节点 %s 的配置不在缓存里，跳过", id))
@@ -94,23 +93,17 @@ func (b *warpBackend) buildWARPOpenVPNEgress(
 			report(lastErr.Error())
 			continue
 		}
-		if normalizeOVPNProto(cfg.Proto) == "tcp" {
-			tcpN++
-		} else {
-			udpN++
-		}
-		cfgs = append(cfgs, cfg)
-		nodeIDs = append(nodeIDs, id)
+		parsed = append(parsed, egressCandidate{id: id, cfg: cfg})
 	}
 	// 0.2.234：App 交来的同国候选可能不足 16 个。渲染不足时从节点池补满，
 	// 同国优先、不够再跨区（跨区数量在日志里写明）；补进来的节点走同一套
 	// 解析 + 原生出口校验，不把无效配置塞进预热。
-	if len(cfgs) < want {
+	if len(parsed) < want {
 		country := b.openvpnCountryLocked()
-		before := len(cfgs)
+		before := len(parsed)
 		sameAdded := 0
 		for _, n := range b.egressTopUpPool(country, seen) {
-			if len(cfgs) >= want {
+			if len(parsed) >= want {
 				break
 			}
 			if seen[n.ID] {
@@ -128,33 +121,46 @@ func (b *warpBackend) buildWARPOpenVPNEgress(
 				report(lastErr.Error())
 				continue
 			}
-			if normalizeOVPNProto(cfg.Proto) == "tcp" {
-				tcpN++
-			} else {
-				udpN++
-			}
-			cfgs = append(cfgs, cfg)
-			nodeIDs = append(nodeIDs, n.ID)
+			parsed = append(parsed, egressCandidate{id: n.ID, cfg: cfg})
 			if country != "" && strings.EqualFold(n.CC, country) {
 				sameAdded++
 			}
 		}
-		if added := len(cfgs) - before; added > 0 {
+		if added := len(parsed) - before; added > 0 {
 			report(fmt.Sprintf(
 				"OpenVPN 出口：渲染候选 %d 个不足 %d，从节点池补入 %d 个（同国 %d，跨区 %d），共 %d 个",
-				before, want, added, sameAdded, added-sameAdded, len(cfgs)))
+				before, want, added, sameAdded, added-sameAdded, len(parsed)))
 		}
-		if len(cfgs) < want {
+		if len(parsed) < want {
 			report(fmt.Sprintf(
 				"OpenVPN 出口：节点池补位后有效候选仍不足 %d 个（当前 %d 个）",
-				want, len(cfgs)))
+				want, len(parsed)))
 		}
+	}
+	// 上一轮全灭 → 本轮优先 TCP 传输（0.2.189 原生路径，0.2.239 补到本路径）。
+	parsed = orderCandidatesByProto(parsed, b.tcpFallbackWanted())
+	cfgs := make([]warp.OpenVPNConfig, 0, want)
+	nodeIDs := make([]string, 0, want)
+	for _, c := range parsed {
+		if len(cfgs) >= want {
+			break
+		}
+		cfgs = append(cfgs, c.cfg)
+		nodeIDs = append(nodeIDs, c.id)
 	}
 	if len(cfgs) == 0 {
 		if lastErr == nil {
 			lastErr = fmt.Errorf("候选节点里没有一份可用的 .ovpn 配置")
 		}
 		return nil, lastErr
+	}
+	tcpN, udpN := 0, 0
+	for _, c := range cfgs {
+		if normalizeOVPNProto(c.Proto) == "tcp" {
+			tcpN++
+		} else {
+			udpN++
+		}
 	}
 	report(fmt.Sprintf("WARP 前置候选：%d 个 tcp + %d 个 udp（桥已支持 UDP ASSOCIATE）",
 		tcpN, udpN))
@@ -228,7 +234,9 @@ const (
 	// 0.2.234 实测首个中继 5.4–5.8s。给它至少约 6s，再留完整的快判窗口。
 	nativeExitReserve   = 6*time.Second + nativeEgressVerifyQuick
 	nativeKernelReserve = 1750 * time.Millisecond
-	nativeCachedBudget  = 9800 * time.Millisecond // 给成功回调和计时留 200ms
+	// 0.2.239：9.8s → 14.3s：缓存命中也保留 15s 整轮预算（审计建议），
+	// 只留 200ms 给成功回调和计时。原值 9.8s 把缓存命中的可用时间又砍掉了一截。
+	nativeCachedBudget = 14300 * time.Millisecond
 
 	// nativeWARPHandshakeTimeout 是 WARP 前置单端点握手预算（0.2.232）。
 	//
@@ -236,15 +244,37 @@ const (
 	// 降到 2.5s 后失败端点少等 1.5s；健康端点实测 0.6–0.9s 就握手成功，仍有余量。
 	// 与 warp.Options 的默认值（warp/session.go 的 2500ms）对齐。
 	nativeWARPHandshakeTimeout = 2500 * time.Millisecond
+
+	// 0.2.239：冷启动 / 缓存失效 / 重试的放宽预算（连接困难审计建议）。
+	//
+	// 15s 总预算扣掉出口握手/校验（nativeExitReserve）与内核（nativeKernelReserve）
+	// 后，WARP 前置拨号只剩 ≈5.75s：2.5s 单端点握手只够试 2 个端点，第二次
+	// 交接重试基本没时间。有缓存端点时保持 15s；没有可先试的缓存端点时放宽到
+	// 26s，单端点握手 3.5s，给端点试错留出空间。
+	nativeWARPModeColdBudget       = 26 * time.Second
+	nativeWARPHandshakeTimeoutCold = 3500 * time.Millisecond
 )
 
 type nativeRoundStartKey struct{}
 
 func nativeRoundContext(parent context.Context) (context.Context, context.CancelFunc) {
+	// 0.2.239：没有更早的整轮 deadline 时按「冷启动」给宽预算；
+	// Connect 入口会先按有没有缓存端点设好（见 nativeRoundContextFor）。
+	return nativeRoundContextFor(parent, true)
+}
+
+// nativeRoundContextFor 设整轮起点与 deadline；已有起点（上层已设过）时只继承，
+// 不再缩短/放宽 —— 避免内外两层预算打架。
+func nativeRoundContextFor(parent context.Context, cold bool) (context.Context, context.CancelFunc) {
 	if parent.Value(nativeRoundStartKey{}) == nil {
 		parent = context.WithValue(parent, nativeRoundStartKey{}, time.Now())
+		budget := nativeWARPModeConnectBudget
+		if cold {
+			budget = nativeWARPModeColdBudget
+		}
+		return context.WithTimeout(parent, budget-nativeCleanupReserve)
 	}
-	return context.WithTimeout(parent, nativeWARPModeConnectBudget-nativeCleanupReserve)
+	return context.WithCancel(parent)
 }
 
 // 缓存命中只认已握手并验通的端点；缓存失效转完整试检仍走普通预算。
@@ -453,8 +483,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			err = withProtectFailureHint(err, protectBase, warp.ProtectStatsSnapshot())
 		}
 	}()
+	// 0.2.239：冷启动（没有可先试的缓存端点）时整轮预算 26s、单端点握手 3.5s。
+	cold := b.preferEndpoint(req.Proto) == ""
 	// 即便单独调用也有上限；Connect 已经设过时只继承更早的 deadline。
-	ctx, cancel := nativeRoundContext(ctx)
+	ctx, cancel := nativeRoundContextFor(ctx, cold)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	frontDeadline := deadline.Add(-nativeExitReserve)
@@ -535,6 +567,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	if handoffTries < frontHandoffTries {
 		report("本轮只有 1 个候选且它刚失败过：不再换前置端点重来（换了也是同一条中继），直接换节点")
 	}
+	handshakeTimeout := nativeWARPHandshakeTimeout
+	if cold {
+		handshakeTimeout = nativeWARPHandshakeTimeoutCold
+	}
 	for try := 1; try <= handoffTries; try++ {
 		if err := dialCtx.Err(); err != nil {
 			return Result{}, fmt.Errorf("前置拨号窗口已用尽（保留出口握手和校验时间）: %w", err)
@@ -561,12 +597,14 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			},
 			IPv6:   req.IPv6,
 			Sample: 2,
-			// 0.2.232：握手超时 4s → 2.5s（用户要求）。失败端点少等 1.5s，
+			// 0.2.232：握手超时 4s → 2.5s（用户要求）。0.2.239：冷启动 3.5s。
 			// 缓存命中那条也按同一预算判（预算由 endpointHandshakeBudget 取）。
-			HandshakeTimeout: nativeWARPHandshakeTimeout,
+			HandshakeTimeout: handshakeTimeout,
 			VerifyTimeout:    8 * time.Second,
-			// 上游速度地板：见 nativeFrontMinSpeedBps 的说明（0.2.206 从 400 KB/s 提到 800 KB/s）。
-			MinSpeedBps:   nativeFrontMinSpeedBps,
+			// 0.2.239：连接期跳过测速门槛（审计建议）。FastHandoff 下 800 KB/s 的
+			// 4 流测速会挤占拨号时间（已通过出口验证的端点还要再量 6s+），
+			// 把预算留给握手与交接；速度留给连接后的后台测速/自动换点。
+			MinSpeedBps:   0,
 			SpeedTries:    nativeFrontSpeedTries,
 			FastHandoff:   true,
 			Budget:        time.Until(dialDeadline),

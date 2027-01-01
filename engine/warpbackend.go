@@ -390,13 +390,40 @@ func (b *warpBackend) egressTopUpPool(wantCountry string, seen map[string]bool) 
 		if n.ID == "" || n.Config == "" || seen[n.ID] {
 			continue
 		}
+		// 0.2.239：刚失败过 / 凭据冷却中的节点不再补进候选（审计建议）——
+		// 补位池原来看不到失败记忆，等于把刚被判坏的节点换个位置又拉回来。
+		if b.openVPNNodeCooling(n.ID) {
+			continue
+		}
 		if cc != "" && strings.EqualFold(strings.TrimSpace(n.CC), cc) {
 			same = append(same, n)
 		} else {
 			other = append(other, n)
 		}
 	}
+	if cc != "" {
+		// 0.2.239：锁定国家时绝不跨区补位（审计建议）。同国不够就少补一些，
+		// 不能悄悄把用户连到别的国家。
+		return same
+	}
 	return append(same, other...)
+}
+
+// openVPNNodeCooling 报告节点是否处于失败记忆或凭据冷却中（不区分哪种失败）。
+// 供补位池在连接期跳过刚失败的节点用（0.2.239）。
+func (b *warpBackend) openVPNNodeCooling(id string) bool {
+	if id == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if at, ok := b.ovpnFailed[id]; ok && time.Since(at) < openvpnFailTTL {
+		return true
+	}
+	if at, ok := b.ovpnAuthFailed[id]; ok && time.Since(at) < openvpnAuthCoolTTL {
+		return true
+	}
+	return false
 }
 
 // RefreshVPNGateNodes 抓一轮节点并落盘。**阻塞**，调用方要放到后台线程。
@@ -5247,11 +5274,17 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	b.mu.Unlock()
 	if native {
 		var cancel context.CancelFunc
-		ctx, cancel = nativeRoundContext(ctx)
+		// 0.2.239：有缓存端点可先试（缓存命中）保持 15s；冷启动/缓存失效放宽到 26s。
+		cold := b.preferEndpoint(req.Proto) == ""
+		ctx, cancel = nativeRoundContextFor(ctx, cold)
 		defer cancel()
+		budget := nativeWARPModeConnectBudget
+		if cold {
+			budget = nativeWARPModeColdBudget
+		}
 		defer func() {
 			if err != nil && ctx.Err() == context.DeadlineExceeded {
-				err = fmt.Errorf("连接超时（预算 %s 内没能连上）：%w", nativeWARPModeConnectBudget, err)
+				err = fmt.Errorf("连接超时（预算 %s 内没能连上）：%w", budget, err)
 			}
 		}()
 	}
