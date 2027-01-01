@@ -387,11 +387,22 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 	// 同一窗口剩下去做第 1 次探测，不再额外多等 2s。
 	firstDeadline := time.Now().Add(time.Duration(frontProbeTimeoutMs) * time.Millisecond)
 	readyMS := 0
+	waited := time.Duration(0)
+	attempts := 0
+	probeStart := time.Now()
 	if waitReady != nil {
 		wctx, wcancel := context.WithDeadline(ctx, firstDeadline)
+		waitStart := time.Now()
 		readyMS = waitReady(wctx)
+		waited = time.Since(waitStart)
 		wcancel()
 	}
+	// 0.2.243（审计 P1）：补打窗口内重试次数与总耗时 —— 「第 1/3 次 162ms 已通」
+	// 但分项「前置探测」4369ms 这种情况，必须能从这行直接对上是哪一段烧掉的。
+	defer func() {
+		report(fmt.Sprintf("前置交接探测：总用时 %dms（就绪等待 %dms，探测 %d 次，窗口 %dms）",
+			time.Since(probeStart).Milliseconds(), waited.Milliseconds(), attempts, frontProbeTimeoutMs))
+	}()
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
 		var msg string
@@ -409,6 +420,7 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			}
 		}
 		if doProbe {
+			attempts++
 			pctx := ctx
 			var pcancel context.CancelFunc
 			if i == 1 {
@@ -418,6 +430,17 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 				apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
 			if pcancel != nil {
 				pcancel()
+			}
+			// 0.2.243：第 1 次探测用的是「合并窗口的剩余时间」，客户端超时只说明
+			// 这次没测出结论，不是控制器不可用 —— 按 Timeout 处理，后面还有
+			// frontCtx 的整窗探测（原来会直接返回「控制器探测前置失败」把整轮判死）。
+			if err != nil && pcancel != nil && ctx.Err() == nil &&
+				errors.Is(err, context.DeadlineExceeded) {
+				err = nil
+				ms = 0
+				if msg == "" {
+					msg = "Timeout（合并窗口用尽）"
+				}
 			}
 		}
 		if cerr := ctx.Err(); cerr != nil {
@@ -678,12 +701,10 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			return Result{}, fmt.Errorf("WARP 前置隧道建立失败: %w", berr)
 		}
 		baseEndpoint = baseSess.Endpoint
-		b.rememberEndpoint(req.Proto, baseEndpoint)
-		if !skipPreferVerify {
-			// 0.2.241（审计 P2）：skipPreferVerify 的「端点命中缓存…跳过 netstack 预验」
-			// 由 warp.Dial 打一次就够，这里不再重复打第二行。
-			report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", baseEndpoint))
-		}
+		// 0.2.243（审计 P0）：**探测通过之前不写 24h 缓存**。跳过 netstack 预验的
+		// 快路径下 warp.Dial 一次握手都没做，这里就 rememberEndpoint 等于把
+		// 「还没验过的端点」记成上次成功用过 —— 失败后又留在缓存里拖下一轮。
+		// 改到内核交接 + 数据面探测都通过后再写（见下面 kerr == nil 分支）。
 		// 换端点 = 换会话：重握手计数不许从上一条继承（0.2.180）。
 		fw.noteEndpoint(baseEndpoint)
 
@@ -745,6 +766,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		fw.logSummary()
 		if kerr == nil {
 			apiPort, mixedPort = kapi, kmixed
+			// 0.2.243：前置探测通过后才把端点写进 24h 缓存（成功轮本身也是证据）。
+			b.rememberEndpoint(req.Proto, baseEndpoint)
+			report(fmt.Sprintf("前置端点探测通过，存入 24h 缓存：%s", baseEndpoint))
 			b.setNativeExitNodeIDs(cands.NodeIDs)
 			// 出口死了就切走（0.2.165）。内核起来之后才有 apiPort，所以装在
 			// 这里而不是创建 ow 的地方；切换只做一次，见 openvpnWatch.switched。
@@ -860,13 +884,17 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			if b.localSessionFailureSeen(kerr.Error()) {
 				return Result{}, fmt.Errorf("%w（本地会话失效：不摘端点，等待重建）", kerr)
 			}
+			// 0.2.243（审计 P0）：探测没过就**无条件**把端点从缓存里剔除 ——
+			// 以前只在 try < handoffTries 时摘，最后一次重试失败会把坏端点留在
+			// 24h 缓存里，下一次连接又先试它。用户取消（ctx 已结束）不算端点坏。
+			if ctx.Err() == nil {
+				b.forgetVerifiedEndpoint(req.Proto, baseEndpoint)
+				b.forgetEndpointIf(req.Proto, baseEndpoint)
+			}
 		}
 		if errors.Is(kerr, errWarpBaseNoDataPlane) && try < handoffTries {
 			report(fmt.Sprintf("前置 %s 本轮不成立（第 %d/%d 次）：换端点重来",
 				baseEndpoint, try, handoffTries))
-			// 把这条坏端点从「已验证」里摘掉，下一轮 Dial 就会排到另一个端点。
-			b.forgetVerifiedEndpoint(req.Proto, baseEndpoint)
-			b.forgetEndpointIf(req.Proto, baseEndpoint)
 			continue
 		}
 		return Result{}, kerr

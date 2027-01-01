@@ -420,7 +420,13 @@ func ProbeProxyDelayContext(ctx context.Context, apiPort int, name, targetURL st
 			return "", 0, context.DeadlineExceeded
 		}
 		if left < int64(timeoutMs) {
-			timeoutMs = int(left)
+			// 0.2.243（审计 P1）：给 ctx 截止留 100ms 余量，让内核的 /delay 先回
+			// 504（节点/前置的结论），而不是被客户端 ctx 取消读成「控制器探测
+			// 前置失败」。太短（<50ms）就干脆别发这次请求。
+			timeoutMs = int(left) - 100
+			if timeoutMs < 50 {
+				return "", 0, context.DeadlineExceeded
+			}
 		}
 	}
 	q := url.Values{}
@@ -588,7 +594,7 @@ func downloadBpsMultiOne(cli *http.Client, u string, streams int) int64 {
 	const warm = 500 * time.Millisecond
 	const window = 3 * time.Second
 	type result struct {
-		n int64
+		n  int64
 		el time.Duration
 	}
 	results := make([]result, streams)
