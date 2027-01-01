@@ -212,12 +212,9 @@ const (
 	nativeEgressConfirmTry    = 4 * time.Second
 	nativeEgressConfirmGap    = 3 * time.Second
 
-	// nativeEgressVerifyQuick 是「出口校验先放行」的预算（0.2.232）。
-	//
-	// 出口校验不再把整次连接的天花板拉到 2s（真机 1.9s）：与隧道建立并行地给
-	// 出口 1s，1s 内给出结论（通 / 明确回退）就按结论走；给不出来先放行连接，
-	// 由 markNativeEgressReady 里的后台 trace 继续补校验 —— 只有确认回退到
-	// WARP/直连（warp=on 或国家不符）才把 subEgressLeak 写进快照让 App 熔断。
+	// nativeEgressVerifyQuick 是原「出口校验先放行」的预算（0.2.232）：
+	// 连接期同步等 trace 最多 1s，等不到就放行、由 markNativeEgressReady 后台补校验。
+	// 0.2.240 起连接期不再同步等（两次成功轮都 100% 卡满 1s），改为一律异步。
 	nativeEgressVerifyQuick = time.Second
 )
 
@@ -244,8 +241,8 @@ func candidateWarmupBudgetError(parent context.Context, budget time.Duration, re
 func nativeCandidateBudget(ctx context.Context) time.Duration {
 	budget := nativeWarmupTotalBudget
 	if deadline, ok := ctx.Deadline(); ok && ctx.Value(nativeRoundStartKey{}) != nil {
-		// /delay 通过后还要切换出口组、完成 1s 快判，不让候选吃完最后的时间。
-		left := time.Until(deadline) - nativeEgressVerifyQuick - 100*time.Millisecond
+		// /delay 通过后还要切换出口组（0.2.240 起出口校验已异步，不再预留 1s）。
+		left := time.Until(deadline) - 100*time.Millisecond
 		if left < budget {
 			budget = left
 		}
@@ -346,7 +343,10 @@ func egressProbeURL(attempt int) string {
 // 通过即用」，不再等其余候选、不再测速排名。
 //
 // 0.2.232：并行宽度 8 → 16（用户要求）。首个通过者立即用、其余预热取消，不改。
-const nativeEgressAltCount = 15
+//
+// 0.2.240：16 → 8（审计建议：真机两次都在 5–6s 内胜出，8 个候选足够；
+// 并发仍是 5 路滑动窗口，省掉其余候选的 goroutine 开销）。
+const nativeEgressAltCount = 7
 
 // nativeEgressCandidates 是一次连接里渲染进配置的出口候选。
 type nativeEgressCandidates struct {
@@ -1129,7 +1129,11 @@ collect:
 			verr := b.switchNativeEgressExit(wctx, apiPort, r.name)
 			quickTimedOut := false
 			if verr == nil {
-				verr, quickTimedOut = b.confirmEgressDataPlaneQuick(ctx, mixedPort, r.node)
+				// 0.2.240（审计 P1）：连接期不再做 1s 同步快判 —— 两次成功轮都
+				// 100% 卡满 1s 后才放行（1005ms / 1002ms），实质是白等。出口校验
+				// 改到连接之后的异步任务（markNativeEgressReady 的 trace 复核，
+				// warp=on / 国家不符写 egressLeak 熔断），连接立省 1.0s。
+				quickTimedOut = true
 			}
 			verifyElapsed := time.Since(verifyStart)
 			connectTimingFrom(ctx).add(connectStageVerify, verifyElapsed)
@@ -1138,7 +1142,7 @@ collect:
 			elapsed := fmt.Sprintf("[耗时] 出口校验 %dms（%s",
 				verifyElapsed.Milliseconds(), r.node)
 			if verr == nil && quickTimedOut {
-				elapsed += "，1s 内无结论先放行"
+				elapsed += "，出口校验异步（连接后后台复核）"
 			}
 			report(elapsed + "）")
 			if ctx.Err() != nil {
@@ -1155,13 +1159,13 @@ collect:
 				continue
 			}
 			if quickTimedOut {
-				// 0.2.232：1s 内的快判已经结束（没拿到能定性的 trace）→ **先放行**。
-				// 后台补校验由下面的 markNativeEgressReady 完成：它起的那次 trace
-				// 若看到 warp=on / 出口国家不符，会把 subEgressLeak 写进快照，
-				// App 的泄漏监控据此熔断（0.2.135/0.2.138）。
+				// 0.2.240：连接期不再等出口 trace → **先放行**。后台补校验由下面的
+				// markNativeEgressReady 完成：它起的那次 trace 若看到 warp=on /
+				// 出口国家不符，会把 subEgressLeak 写进快照，App 的泄漏监控据此
+				// 熔断（0.2.135/0.2.138）。
 				report(fmt.Sprintf(
-					"OpenVPN 出口：%s 的出口校验 %s 内没出结论，先放行连接、后台继续补校验"+
-						"（确认回退到 WARP/直连才熔断）", r.node, nativeEgressVerifyQuick))
+					"OpenVPN 出口：%s 的出口校验改为异步（连接不等待；"+
+						"后台确认回退到 WARP/直连才熔断）", r.node))
 			}
 			// **这里绝不能再 DELETE /connections（0.2.152）**：
 			// 会把刚验证通过的 openvpn 链路自己掐断，它要重新握手（软重置），
@@ -1615,43 +1619,6 @@ func (b *warpBackend) confirmEgressDataPlane(
 //
 // 后台补校验复用 markNativeEgressReady 里的异步 trace：它看到 warp=on 或
 // 国家不符会写 subEgressLeak，App 的泄漏监控据此熔断（0.2.135/0.2.138）。
-func (b *warpBackend) confirmEgressDataPlaneQuick(
-	ctx context.Context, mixedPort int, nodeID string,
-) (error, bool) {
-	if mixedPort <= 0 {
-		return nil, false // 没有 mixed-port 就没法验，交给后面的出口信息任务
-	}
-	type quickResult struct {
-		trace subout.TraceInfo
-		err   error
-	}
-	ch := make(chan quickResult, 1)
-	go func() {
-		tr, err := b.fetchEgressTrace(ctx, mixedPort, nativeEgressVerifyQuick)
-		ch <- quickResult{trace: tr, err: err}
-	}()
-	timer := time.NewTimer(nativeEgressVerifyQuick)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err(), false
-	case r := <-ch:
-		if r.err != nil || r.trace.IP == "" {
-			return nil, true
-		}
-		if r.trace.Warp == "on" {
-			return fmt.Errorf("trace 报 warp=on（流量走了前置 WARP，中继没在转发）"), false
-		}
-		if leek := egressLeakFor(r.trace.IP, r.trace.Country, nodeID); leek != "" {
-			return fmt.Errorf("%s", leek), false
-		}
-		return nil, false
-	case <-timer.C:
-		// 不取消探测 goroutine：它最多再跑完这 1s 的 HTTP 超时，结果丢弃。
-		return nil, true
-	}
-}
-
 // measureRelayedSpeedBackground 在连接成功之后**后台**量一次当前出口的下载吞吐
 // （0.2.230）。
 //

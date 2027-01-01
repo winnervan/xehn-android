@@ -112,6 +112,11 @@ type Options struct {
 	SpeedTries int
 	// FastHandoff：后面还有内核交接和出口握手。短窗口不为可选测速耗尽拨号预算。
 	FastHandoff bool
+	// SkipPreferVerify（0.2.240）：缓存端点（Prefer）不做 netstack 握手与出口
+	// 验证，直接返回只带端点信息的 Session，由调用方（引擎内核 wireguard 出站）
+	// 做**单次**握手探测。仅对 WG/AWG 且调用方保证 Prefer 是缓存端点时使用；
+	// 调用方必须在探测失败时回落完整试检（再调一次不带本标志的 Dial）。
+	SkipPreferVerify bool
 	// KnownBps 是持久缓存里的「端点（ip:port）→ 实测吞吐」。
 	//
 	// fd 模式（系统 VPN）没有进程内 netstack，本隧道量不出速度，只能靠
@@ -504,6 +509,15 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			// 不再量速 —— 用户要求「连接先试它，通了直接用，不通才走完整试检」。
 			// 量速（6s 起、不足还要复测）只会让命中缓存的连接白等。
 			cachedHit := o.Prefer != "" && endpoint == o.Prefer
+			// 0.2.240（审计 P0）：缓存端点跳过 netstack 预验（握手 + 出口验证），
+			// 直接交出端点，让内核 wireguard 出站做单次握手探测 —— 省掉一次
+			// 完整的 WireGuard 握手（真机成功轮前置交接 6.0s / 2.5s）。
+			if o.SkipPreferVerify && cachedHit && (o.Proto == protoWG || o.Proto == protoAWG) {
+				o.report(fmt.Sprintf("端点命中缓存 %s：跳过 netstack 预验，交给内核单次握手探测", endpoint))
+				tn.Close()
+				ok = true
+				return &Session{UnderlayProto: o.Proto, Endpoint: endpoint}, nil
+			}
 			// **单端点试检预算要按剩余时间摊开**（0.2.187）。
 			//
 			// 0.2.186 真机原文（一次 60 秒、零收获）：

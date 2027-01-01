@@ -131,10 +131,10 @@ func TestNativeEgressTakesFirstWarmRelayWithoutWaitingForOthers(t *testing.T) {
 	}
 }
 
-// 0.2.239：渲染槽位仍是 16 个候选，但同时握手的并发上限改为 5 路（滑动窗口）。
-func TestNativeEgressParallelSlotsAreSixteen(t *testing.T) {
-	if got := 1 + nativeEgressAltCount; got != 16 {
-		t.Fatalf("候选槽位 = %d，应为 16（0.2.232）", got)
+// 0.2.240：渲染槽位 16 → 8 个候选（审计建议），同时握手的并发上限仍是 5 路。
+func TestNativeEgressParallelSlotsAreEight(t *testing.T) {
+	if got := 1 + nativeEgressAltCount; got != 8 {
+		t.Fatalf("候选槽位 = %d，应为 8（0.2.240）", got)
 	}
 	if nativeWarmupConcurrency != 5 {
 		t.Fatalf("并发上限 = %d，应为 5 路（0.2.239）", nativeWarmupConcurrency)

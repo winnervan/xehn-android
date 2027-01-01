@@ -67,11 +67,15 @@ func TestAutoSpeedWatchWiring(t *testing.T) {
 		"intent?.getStringExtra(EXTRA_PREFER_NODE)",
 		"EXTRA_AUTO_SPEED_SWITCH",
 		"var preferId: String? = preferNodeId.takeIf { it.isNotEmpty() }",
-		"var fastSwitchDone = autoSpeedSwitch",
+		"fastSwitchDone = autoSpeedSwitch,",
 		"scheduleAutoSpeedSwitch(",
 		"使用现有重建流程切到",
 		"if (autoSpeedProbeActive)",
 		"autoSpeedSwitchJob?.isActive == true",
+		// 0.2.240：连接后的测速决策移到可取消后台协程，并在计费网络上跳过。
+		"startPostConnectSpeedAssess(",
+		"postConnectSpeedJob?.cancel()",
+		"isMeteredNetwork()",
 	} {
 		if !strings.Contains(svc, want) {
 			t.Fatalf("WarpVpnService.kt 缺少 0.2.236 自动换点接线：%s", want)

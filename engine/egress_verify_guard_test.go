@@ -47,10 +47,13 @@ func TestEgressProbeVerifyNoReset(t *testing.T) {
 			"刚预热通过的那条 openvpn 长连接一起断掉（链路软重置 → 复核全灭 → " +
 			"健康中继被判死，0.2.151 真机日志）")
 	}
-	// 反向断言：它必须真的去做数据面复核，不能因为「怕误判」干脆不验。
-	// 0.2.232 起连接期复核是 1s 快判（confirmEgressDataPlaneQuick）：
-	// 超时先放行，后台补校验；快判本身仍是消费同一份 trace 定性。
-	if !strings.Contains(body, "confirmEgressDataPlaneQuick(") {
+	// 反向断言：仍要复核数据面（预热通过 ≠ 真的在转发），但 0.2.240 起
+	// 连接期不再同步等 1s 快判（真机两次成功轮都卡满 1s 才放行），改为连接后
+	// 由 markNativeEgressReady 的后台 trace 复核并写 egressLeak 熔断。
+	if strings.Contains(body, "confirmEgressDataPlaneQuick(") {
+		t.Fatal("连接期又同步等出口快判了：两次成功轮都 100% 卡满 1s")
+	}
+	if !strings.Contains(body, "markNativeEgressReady(") {
 		t.Fatal("verifyNativeOpenVPNEgress 不再复核数据面了：预热通过 ≠ 真的在转发" +
 			"（0.2.136 的教训）")
 	}

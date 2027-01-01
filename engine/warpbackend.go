@@ -5275,13 +5275,12 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 	if native {
 		var cancel context.CancelFunc
 		// 0.2.239：有缓存端点可先试（缓存命中）保持 15s；冷启动/缓存失效放宽到 26s。
-		cold := b.preferEndpoint(req.Proto) == ""
-		ctx, cancel = nativeRoundContextFor(ctx, cold)
+		// 0.2.240：整轮一律给 26s —— 缓存命中首轮仍由 nativeCachedBudget（14.3s）
+		// 与 frontDeadline 掐在 15s 内，但缓存端点失效后的重试轮需要 26s 才有余量
+		// 换端点重来（审计 P0）。成功轮的实际耗时不因此变长。
+		ctx, cancel = nativeRoundContextFor(ctx, true)
 		defer cancel()
-		budget := nativeWARPModeConnectBudget
-		if cold {
-			budget = nativeWARPModeColdBudget
-		}
+		budget := nativeWARPModeColdBudget
 		defer func() {
 			if err != nil && ctx.Err() == context.DeadlineExceeded {
 				err = fmt.Errorf("连接超时（预算 %s 内没能连上）：%w", budget, err)

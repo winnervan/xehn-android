@@ -172,10 +172,11 @@ func TestCandidateBudgetPreservesQuickCheck(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(round, 6*time.Second)
 	defer cancel()
-	if got := nativeCandidateBudget(short); got > 4900*time.Millisecond || got < 4500*time.Millisecond {
+	// 0.2.240：出口校验异步，不再预留 1s 快判窗；只剩 100ms 切换余量。
+	if got := nativeCandidateBudget(short); got > 5950*time.Millisecond || got < 5700*time.Millisecond {
 		t.Fatalf("未预留切换和快判窗口: %v", got)
 	}
-	if nativeExitReserve < 7*time.Second {
-		t.Fatal("前置不能占用出口预热与快判时间")
+	if nativeExitReserve < 6*time.Second {
+		t.Fatal("前置不能占用出口预热与校验时间")
 	}
 }

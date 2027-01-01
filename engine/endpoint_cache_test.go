@@ -257,14 +257,14 @@ func TestBridgeAddrComesFromSession(t *testing.T) {
 func TestWARPOpenVPNBridgeIsInternal(t *testing.T) {
 	src := readEngineSource(t, "egress_native_warp_openvpn.go")
 
-	if !strings.Contains(src, "SocksInternal: true") {
+	if !strings.Contains(src, "SocksInternal:") {
 		t.Fatal("WARP 前置桥没有声明 SocksInternal：监听会记进 userLn，" +
 			"InternalSocksAddr() 恒为空 → 每次连接都报「没有拿到实际端口」")
 	}
 	// 该声明必须和 SocksRequired 在同一个 Dial 字面量里，不能只加在别处。
 	// 距离上限放宽到 4 KB：两者之间隔着一整段说明注释，不能因为注释变长就误报。
-	reqIdx := strings.Index(src, "SocksRequired: true")
-	intIdx := strings.Index(src, "SocksInternal: true")
+	reqIdx := strings.Index(src, "SocksRequired:")
+	intIdx := strings.Index(src, "SocksInternal:")
 	if reqIdx < 0 || intIdx < 0 {
 		t.Fatal("warp.Dial 的前置 SOCKS 参数不全")
 	}

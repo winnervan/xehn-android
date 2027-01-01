@@ -232,7 +232,7 @@ const (
 	// 超时后还需释放出站和 tun、写日志；不能等满 15s 才开始收尾。
 	nativeCleanupReserve = 500 * time.Millisecond
 	// 0.2.234 实测首个中继 5.4–5.8s。给它至少约 6s，再留完整的快判窗口。
-	nativeExitReserve   = 6*time.Second + nativeEgressVerifyQuick
+	nativeExitReserve   = 6 * time.Second // 0.2.240：出口校验异步，不再预留 1s 快判窗
 	nativeKernelReserve = 1750 * time.Millisecond
 	// 0.2.239：9.8s → 14.3s：缓存命中也保留 15s 整轮预算（审计建议），
 	// 只留 200ms 给成功回调和计时。原值 9.8s 把缓存命中的可用时间又砍掉了一截。
@@ -394,8 +394,10 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			msg, ms, err = subout.ProbeProxyDelayContext(ctx,
 				apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontProbeTimeoutMs)
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if cerr := ctx.Err(); cerr != nil {
+			// 0.2.240（审计 P0）：探测窗口（frontDeadline）用尽也必须算「前置交接后
+			// 数据面不通」，否则调用方既不摘端点也不换端点重试，只能整轮失败。
+			return fmt.Errorf("%w：前置探测窗口用尽（%w）", errWarpBaseNoDataPlane, cerr)
 		}
 		if err != nil {
 			// 接口本身用不了（控制器没起来 / 没有这条出站）：不是「前置坏」，
@@ -444,8 +446,8 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			state := frontProbeUnknown
 			if flaps == 0 {
 				state = fw.probeNow(ctx, apiPort)
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if cerr := ctx.Err(); cerr != nil {
+					return fmt.Errorf("%w：前置心跳探测窗口用尽（%w）", errWarpBaseNoDataPlane, cerr)
 				}
 			}
 			switch frontProbeVerdictOf(flaps, state) {
@@ -484,15 +486,13 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		}
 	}()
 	// 0.2.239：冷启动（没有可先试的缓存端点）时整轮预算 26s、单端点握手 3.5s。
-	cold := b.preferEndpoint(req.Proto) == ""
+	// 0.2.240：整轮一律按 26s 给（缓存命中首轮仍由 nativeCachedBudget 与
+	// frontDeadline 掐在 15s 内）；缓存端点失效后的重试轮才能有余量切到 26s。
+	cold0 := b.preferEndpoint(req.Proto) == ""
 	// 即便单独调用也有上限；Connect 已经设过时只继承更早的 deadline。
-	ctx, cancel := nativeRoundContextFor(ctx, cold)
+	ctx, cancel := nativeRoundContextFor(ctx, true)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	frontDeadline := deadline.Add(-nativeExitReserve)
-	dialDeadline := frontDeadline.Add(-nativeKernelReserve)
-	dialCtx, stopDial := context.WithDeadline(ctx, dialDeadline)
-	defer stopDial()
 	// 前置桥用自己的回环端口，不占用户的本地代理配置；用户的那个（可能绑
 	// 0.0.0.0）在 WARP 基隧道里另开，见下面 Dial 的传参。
 	bridgeListen := warpBridgeListen
@@ -567,12 +567,27 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 	if handoffTries < frontHandoffTries {
 		report("本轮只有 1 个候选且它刚失败过：不再换前置端点重来（换了也是同一条中继），直接换节点")
 	}
-	handshakeTimeout := nativeWARPHandshakeTimeout
-	if cold {
-		handshakeTimeout = nativeWARPHandshakeTimeoutCold
-	}
 	for try := 1; try <= handoffTries; try++ {
+		// 0.2.240（审计 P0）：缓存端点首轮沿用缓存预算（14.3s / 2.5s），
+		// 缓存端点被摘掉后的重试轮切冷启动预算（26s / 3.5s）。
+		cold := cold0 || try > 1
+		handshakeTimeout := nativeWARPHandshakeTimeout
+		if cold {
+			handshakeTimeout = nativeWARPHandshakeTimeoutCold
+		}
+		attemptDeadline, _ := ctx.Deadline()
+		if !cold && b.preferEndpoint(req.Proto) != "" {
+			if start, ok := ctx.Value(nativeRoundStartKey{}).(time.Time); ok {
+				if cd := start.Add(nativeCachedBudget); cd.Before(attemptDeadline) {
+					attemptDeadline = cd
+				}
+			}
+		}
+		frontDeadline := attemptDeadline.Add(-nativeExitReserve)
+		dialDeadline := frontDeadline.Add(-nativeKernelReserve)
+		dialCtx, stopDial := context.WithDeadline(ctx, dialDeadline)
 		if err := dialCtx.Err(); err != nil {
+			stopDial()
 			return Result{}, fmt.Errorf("前置拨号窗口已用尽（保留出口握手和校验时间）: %w", err)
 		}
 		// WARP 基础隧道：fd 交给我们（mihomo），所以基础协议走进程内 netstack。
@@ -586,6 +601,15 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 这里在调用内核前停表，保证两段不重叠（0.2.233）。
 		finishFront := connectTimingFrom(ctx).span(connectStageFront)
 		prefer := b.preferEndpoint(req.Proto)
+		// 0.2.240（审计 P0）：首轮有可交给内核 wireguard 出站的缓存端点时，
+		// 跳过 warp.Dial 的 netstack 握手/出口验证，直接走内核单次握手探测；
+		// 失败（errWarpBaseNoDataPlane）会在下一轮换端点走完整试检。
+		skipPreferVerify := false
+		if !cold && prefer != "" {
+			if _, ok := warp.BuildWARPBaseParams(req.Proto, prefer, frontMTU); ok {
+				skipPreferVerify = true
+			}
+		}
 		baseSess, berr := warp.Dial(dialCtx, warp.Options{
 			Proto:      req.Proto,
 			Endpoint:   req.Endpoint,
@@ -604,23 +628,30 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 			// 0.2.239：连接期跳过测速门槛（审计建议）。FastHandoff 下 800 KB/s 的
 			// 4 流测速会挤占拨号时间（已通过出口验证的端点还要再量 6s+），
 			// 把预算留给握手与交接；速度留给连接后的后台测速/自动换点。
-			MinSpeedBps:   0,
-			SpeedTries:    nativeFrontSpeedTries,
-			FastHandoff:   true,
-			Budget:        time.Until(dialDeadline),
-			SocksListen:   bridgeListen,
-			SocksRequired: true,
-			SocksInternal: true,
-			Rules:         b.rules,
-			Report:        func(s string) { report("[warp] " + s) },
+			MinSpeedBps: 0,
+			SpeedTries:  nativeFrontSpeedTries,
+			FastHandoff: true,
+			// 0.2.240：缓存端点跳过 netstack 预验（见 warp.Options.SkipPreferVerify）。
+			SkipPreferVerify: skipPreferVerify,
+			Budget:           time.Until(dialDeadline),
+			SocksListen:      bridgeListen,
+			SocksRequired:    true,
+			SocksInternal:    true,
+			Rules:            b.rules,
+			Report:           func(s string) { report("[warp] " + s) },
 		})
+		stopDial()
 		if berr != nil {
 			finishFront()
 			return Result{}, fmt.Errorf("WARP 前置隧道建立失败: %w", berr)
 		}
 		baseEndpoint = baseSess.Endpoint
 		b.rememberEndpoint(req.Proto, baseEndpoint)
-		report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", baseEndpoint))
+		if skipPreferVerify {
+			report(fmt.Sprintf("端点命中缓存 %s：跳过 netstack 预验，直连 mihomo 单次握手探测", baseEndpoint))
+		} else {
+			report(fmt.Sprintf("WARP 成功端点已存入缓存：%s（24 小时内下次连接先试它）", baseEndpoint))
+		}
 		// 换端点 = 换会话：重握手计数不许从上一条继承（0.2.180）。
 		fw.noteEndpoint(baseEndpoint)
 
@@ -669,7 +700,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 系统 tun 使用 mihomo 固定的 198.18.0.1/30，同步告知 HostStackProbeInTunnel，
 		// 否则它会按 172.16.0.2 比对误判「本进程不在隧道内」。
 		warp.SetOpenVPNLocalAddr("198.18.0.1")
-		cached := prefer != "" && baseEndpoint == prefer
+		cached := !cold && prefer != "" && baseEndpoint == prefer
 		kernelCtx, stopKernelAttempt := nativeKernelContext(ctx, cached)
 		frontCtx, stopFront := context.WithDeadline(kernelCtx, frontDeadline)
 		kapi, kmixed, kerr := b.startNativeWARPOpenVPNKernel(

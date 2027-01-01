@@ -14,6 +14,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -124,9 +125,8 @@ func TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak(t *testing.T) {
 	for _, want := range []string{
 		"[耗时] 候选握手 ",
 		"[耗时] 出口校验 ",
-		"1s 内无结论先放行",
-		"先放行连接",
-		"后台继续补校验",
+		"出口校验异步（连接后后台复核）",
+		"改为异步（连接不等待；后台确认回退到 WARP/直连才熔断）",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("日志缺 %q：\n%s", want, text)
@@ -139,31 +139,18 @@ func TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak(t *testing.T) {
 	}
 }
 
-func TestEgressQuickVerifyLeakFusesCandidateAndTriesNext(t *testing.T) {
+// 0.2.240：出口校验改异步后，连接期不再用 1s 快判否决候选；warp=on 这类
+// 回退信号由 markNativeEgressReady 的后台 trace 补校验写入 egressLeak。
+func TestEgressAsyncVerifyLeakFusesAfterConnect(t *testing.T) {
 	apiPort, _, closeSrv := newVerifyTestAPI(t, map[string]time.Duration{
 		"warp-base":    0,
 		"openvpn-exit": 0,
-		// 备选晚 200ms 到：让首选先拿到快判并因 warp=on 被熔断，断言才确定。
-		"openvpn-exit~1": 200 * time.Millisecond,
 	})
 	defer closeSrv()
 	mixedPort := apiPort + 1
 
-	var (
-		mu    sync.Mutex
-		calls int
-	)
-	traceFn := func(_ int, timeout time.Duration) (subout.TraceInfo, error) {
-		if timeout <= time.Second {
-			mu.Lock()
-			calls++
-			n := calls
-			mu.Unlock()
-			if n == 1 {
-				return subout.TraceInfo{IP: "104.28.1.1", Country: "CN", Warp: "on"}, nil
-			}
-		}
-		return subout.TraceInfo{IP: "2.2.2.2", Country: "JP", Warp: "off"}, nil
+	traceFn := func(_ int, _ time.Duration) (subout.TraceInfo, error) {
+		return subout.TraceInfo{IP: "104.28.1.1", Country: "CN", Warp: "on"}, nil
 	}
 
 	b := &warpBackend{}
@@ -175,32 +162,25 @@ func TestEgressQuickVerifyLeakFusesCandidateAndTriesNext(t *testing.T) {
 		"jp-1.1.1.1-1111",
 		"jp-2.2.2.2-2222",
 	}}
-	var (
-		lineMu sync.Mutex
-		lines  []string
-	)
-	report := func(s string) {
-		lineMu.Lock()
-		lines = append(lines, s)
-		lineMu.Unlock()
-	}
-
-	verr := b.verifyNativeOpenVPNEgress(context.Background(), apiPort, mixedPort, cands, nil, nil, report)
+	verr := b.verifyNativeOpenVPNEgress(context.Background(), apiPort, mixedPort, cands, nil, nil,
+		func(string) {})
 	if verr != nil {
-		t.Fatalf("第二条候选正常，应当连上，实际报错：%v", verr)
+		t.Fatalf("连接期不等待出口 trace，应当先放行连接，实际报错：%v", verr)
 	}
 	b.mu.Lock()
 	got := b.subExitNodeID
 	b.mu.Unlock()
-	if got != "jp-2.2.2.2-2222" {
-		t.Fatalf("回退候选应被熔断、换到下一条 jp-2.2.2.2-2222，实际 %q", got)
+	if got != "jp-1.1.1.1-1111" {
+		t.Fatalf("应先用第一条候选，实际 %q", got)
 	}
-	lineMu.Lock()
-	text := strings.Join(lines, "\n")
-	lineMu.Unlock()
-	if !strings.Contains(text, "出口校验没过") || !strings.Contains(text, "warp=on") {
-		t.Fatalf("第一条候选的 warp=on 应导致熔断并继续候选，日志：\n%s", text)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if b.egressLeak() != "" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	t.Fatalf("后台补校验发现 warp=on 后必须写 egressLeak（App 熔断信号），实际为空")
 }
 
 func TestEgressBackgroundVerifyLeakSetsFuseSignal(t *testing.T) {
@@ -253,10 +233,30 @@ func TestWARPEgressHandshakeTimeoutIs2500ms(t *testing.T) {
 	for _, want := range []string{
 		"HandshakeTimeout: handshakeTimeout",
 		"handshakeTimeout = nativeWARPHandshakeTimeoutCold",
-		"MinSpeedBps:   0",
+		"MinSpeedBps: 0,",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("warp.Dial 接线缺少 %q：改了常量但没接上线", want)
 		}
+	}
+}
+
+// 0.2.240（审计 P0）：前置探测窗口用尽必须包成 errWarpBaseNoDataPlane，
+// 否则调用方既不摘端点也不换端点重试（真机：第 2 次点击 7.5s 烧完直接失败）。
+func TestFrontProbeTimeoutWrapsNoDataPlane(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := probeWarpBaseDataPlane(ctx, 1, nil, func() int {
+		<-ctx.Done()
+		return 0
+	}, func(string) {})
+	if err == nil {
+		t.Fatal("探测窗口用尽后必须报错")
+	}
+	if !errors.Is(err, errWarpBaseNoDataPlane) {
+		t.Fatalf("必须能被 errors.Is 认成 errWarpBaseNoDataPlane（上层靠它摘端点/换端点重试）：%v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("超时原因不能丢（errors.Is 仍需认得出 DeadlineExceeded）：%v", err)
 	}
 }

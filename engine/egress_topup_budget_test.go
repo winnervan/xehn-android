@@ -59,8 +59,9 @@ func TestBuildWARPOpenVPNEgressTopsUpFromPoolWithinCountry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("补满候选不应报错：%v", err)
 	}
-	if len(cands.NodeIDs) != 12 {
-		t.Fatalf("锁定 JP 时只应补同国到 12 个（2 + 10），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
+	// 0.2.240：渲染槽位降到 8（1+7）→ 2 个交来的 + 6 个同国池节点。
+	if len(cands.NodeIDs) != 8 {
+		t.Fatalf("补满后应为 8 个候选（2 + 6），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
 	}
 	if cands.NodeIDs[0] != "jp-pick-1" || cands.NodeIDs[1] != "jp-pick-2" {
 		t.Fatalf("App 交来的候选必须保持最前：%v", cands.NodeIDs[:2])
@@ -71,7 +72,7 @@ func TestBuildWARPOpenVPNEgressTopsUpFromPoolWithinCountry(t *testing.T) {
 		}
 	}
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "从节点池补入 10 个（同国 10，跨区 0）") {
+	if !strings.Contains(joined, "从节点池补入 6 个（同国 6，跨区 0）") {
 		t.Fatalf("应打印补位数量与同国/跨区分布，实际日志：\n%s", joined)
 	}
 }
@@ -83,10 +84,10 @@ func TestBuildNativeOpenVPNEgressTopsUpFromPoolWithinCountry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("补满候选不应报错：%v", err)
 	}
-	if len(cands.NodeIDs) != 12 {
-		t.Fatalf("锁定 JP 时只应补同国到 12 个（2 + 10），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
+	if len(cands.NodeIDs) != 8 {
+		t.Fatalf("补满后应为 8 个候选（2 + 6），实际 %d 个：%v", len(cands.NodeIDs), cands.NodeIDs)
 	}
-	for i := 2; i < 12; i++ {
+	for i := 2; i < 8; i++ {
 		if !strings.HasPrefix(cands.NodeIDs[i], "jp-pool-") {
 			t.Fatalf("订阅模式第 %d 个应补同国池节点，实际 %s", i, cands.NodeIDs[i])
 		}
