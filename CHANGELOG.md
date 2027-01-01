@@ -3,6 +3,31 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.243
+
+### 修复（按 AI Studio 第五轮连接审计 4 条）
+- **端点缓存改为探测通过后才写（P0）**：`rememberEndpoint` 原来在 `warp.Dial`
+  返回后立刻调用（跳过 netstack 预验时一次握手都没做就写进 24h 缓存）；现在只有
+  内核交接 + 数据面探测通过（`kerr == nil`）才写并打「前置端点探测通过，存入 24h 缓存」。
+  交接失败（`errWarpBaseNoDataPlane`）**无条件** `forgetVerifiedEndpoint` +
+  `forgetEndpointIf`，不再只在 `try < handoffTries` 时摘（末次失败会把坏端点留在
+  缓存拖下一轮）；用户取消（`ctx.Err() != nil`）不算端点坏。
+- **`picked()` 只记第一次（P0）**：多轮重试时 `pickedAt` 不再被后一轮覆盖（#4 把
+  R1 整段 12s 失败算成「节点准备 12168ms」）；新增 `nodesRefreshed(ms)` 累加
+  「刷新节点」耗时，点击耗时里单列「其中刷新节点 Xms」。
+- **前置探测补汇总日志 + 对齐超时（P1）**：`probeWarpBaseDataPlane` 收尾打一行
+  「前置交接探测：总用时 Xms（就绪等待 Yms，探测 N 次，窗口 2500ms）」；合并窗口
+  用尽导致的客户端超时按 Timeout 处理（不再直接报「控制器探测前置失败」把整轮判死）；
+  `ProbeProxyDelayContext` 给 ctx 截止留 100ms 余量，让内核 /delay 先回 504。
+- **白名单补行（P1）**：`FileLogPolicy` 放行「establishTun 耗时」「节点列表为空」
+  「前置交接探测」，导出日志能拆开「建tun等 542/877ms」是建 TUN 还是刷新节点。
+
+### 验证
+- 本地 `gofmt`、`go vet`、`go test -count=1 ./...` 全绿。
+- 纯 JVM：`javac`/`java` 通过 `ConnectClickTimingTest`（新增 picked 首记 +
+  nodesRefreshed 断言）、`FileLogPolicyTest`（三类新白名单行）。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.242
 
 ### 修复（按 AI Studio 第四轮连接审计 4 条）
