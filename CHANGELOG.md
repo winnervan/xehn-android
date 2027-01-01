@@ -3,6 +3,30 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.246
+
+### 改动（0.2.245 真机日志：建 tun 2.90–3.11s 已实锤）
+- **P0 把 bypass-cn 分流下沉到 mihomo**：`startNativeWARPOpenVPNKernel` 现在把
+  `RulePolicy` / `RuleText` / `CNCIDRs` / `CNDomains` 交给内核（与订阅模式同一
+  口径，新抽 `nativeObjectRules`）；`VpnPolicyBuilder.applyRoutePolicy` 补上
+  `forMihomo` 早返回 —— 订阅模式与 WARP+OpenVPN 原生出站都只写 `0.0.0.0/0`，
+  不再在系统 VPN 侧对 cn-cidrs.txt 的数千个网段循环 `b.excludeRoute()`。
+
+  0.2.245 三截日志：`#1`（无 cn-cidrs.txt）路由 2ms + 建接口 34ms；`#2–#6`
+  （文件已落盘）路由 89–180ms + 建接口 413–922ms（0.2.244 一度 3.1s）——
+  数千条 excludeRoute 让 netd 提交路由表慢 12–27 倍。下沉后建 tun 回到 ~40ms，
+  且规则升级为域名级（`DOMAIN-SUFFIX`）分流。
+
+  风险点：两份改动必须同提交一起落 —— 内核没拿到规则时早返回会把
+  bypass-cn 静默变成「全部走隧道」。本版一起落，并新增
+  `TestNativeObjectRulesBypassCN` / `TestNativeObjectRulesNoCNFile` 钉住传参。
+- **其余主链路/UI 收尾项**：按日志暂不动（#5 前置拨号 0ms、前置探测 963ms、
+  候选握手 4061ms；MainActivity / ModeScreens / 日志 LazyColumn 待下版）。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.245
 
 ### 改动（0.2.244 真机日志 3 项；成功率已回到 5/5）
