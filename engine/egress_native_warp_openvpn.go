@@ -631,7 +631,7 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		// 前置交接：WARP 拨号（含试检/缓存命中）→ 交给内核（wireguard 出站或
 		// warp-bridge）→ 交接数据面探测。内核接管 tun 的那段时间记在「tun 建立」，
 		// 这里在调用内核前停表，保证两段不重叠（0.2.233）。
-		finishFront := connectTimingFrom(ctx).span(connectStageFront)
+		finishFront := connectTimingFrom(ctx).span(connectStageDial)
 		prefer := b.preferEndpoint(req.Proto)
 		// 0.2.240（审计 P0）：首轮有可交给内核 wireguard 出站的缓存端点时，
 		// 跳过 warp.Dial 的 netstack 握手/出口验证，直接走内核单次握手探测；

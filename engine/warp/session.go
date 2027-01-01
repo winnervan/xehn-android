@@ -229,6 +229,15 @@ func (o *Options) report(msg string) {
 // Dial 建立并验证一条隧道。所有协议都从这里分派，WG/AWG 在 dialWGTunnel 里。
 func Dial(ctx context.Context, o Options) (*Session, error) {
 	o.fill()
+	// 0.2.242（审计 P0）：缓存端点 + SkipPreferVerify 的短路要放在**入口**。
+	// 旧位置在 dialWGTunnel 的候选循环里 —— 那里已经先做了 candidates(o) 与
+	// newTunnelForDial(run)（整套 netstack/WG 初始化），随后立刻 tn.Close() 丢弃：
+	// 真机第 3/4 次连接前置 217/179ms 就通了，前置交接却仍占 6.4s / 5.2s。
+	if o.SkipPreferVerify && o.Prefer != "" &&
+		(o.Proto == protoWG || o.Proto == protoAWG || o.Proto == "") {
+		o.report(fmt.Sprintf("端点命中缓存 %s：跳过 netstack 预验，交给内核单次握手探测", o.Prefer))
+		return &Session{UnderlayProto: o.Proto, Endpoint: o.Prefer}, nil
+	}
 	// WARP-in-WARP（wwarp）先拨外层、再把内层套进去，所以要在 protoRunFor
 	// 之前分派：它不是一条独立传输，而是一种「组合」。
 	if o.Proto == protoWWARP {
@@ -509,15 +518,6 @@ func dialWGTunnel(ctx context.Context, o Options, run protoRun) (*Session, error
 			// 不再量速 —— 用户要求「连接先试它，通了直接用，不通才走完整试检」。
 			// 量速（6s 起、不足还要复测）只会让命中缓存的连接白等。
 			cachedHit := o.Prefer != "" && endpoint == o.Prefer
-			// 0.2.240（审计 P0）：缓存端点跳过 netstack 预验（握手 + 出口验证），
-			// 直接交出端点，让内核 wireguard 出站做单次握手探测 —— 省掉一次
-			// 完整的 WireGuard 握手（真机成功轮前置交接 6.0s / 2.5s）。
-			if o.SkipPreferVerify && cachedHit && (o.Proto == protoWG || o.Proto == protoAWG) {
-				o.report(fmt.Sprintf("端点命中缓存 %s：跳过 netstack 预验，交给内核单次握手探测", endpoint))
-				tn.Close()
-				ok = true
-				return &Session{UnderlayProto: o.Proto, Endpoint: endpoint}, nil
-			}
 			// **单端点试检预算要按剩余时间摊开**（0.2.187）。
 			//
 			// 0.2.186 真机原文（一次 60 秒、零收获）：

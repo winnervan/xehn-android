@@ -5651,7 +5651,7 @@ func (b *warpBackend) connectPlainWARP(
 		Rules:  rules,
 		Report: report,
 	})
-	connectTimingFrom(ctx).add(connectStageFront, time.Since(frontStarted))
+	connectTimingFrom(ctx).add(connectStageDial, time.Since(frontStarted))
 	if err != nil {
 		// 连不上时把这个「上次成功端点」从优选缓存里删掉：它多半已经死了，
 		// 留着只会让下一次连接又从它开始（用户看到的就是「一直卡在同一个断点」）。

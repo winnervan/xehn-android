@@ -19,16 +19,20 @@ import (
 const (
 	connectStageAccount = "账号准备"
 	connectStageTun     = "tun 建立"
-	connectStageFront   = "前置交接"
-	connectStageWarm    = "候选握手"
-	connectStageVerify  = "出口校验"
-	connectStageOther   = "其余"
+	// 0.2.242（审计 P1）：原「前置交接」拆成两段 —— warp.Dial（前置拨号）
+	// 与交接后探测（前置探测），用来区分 ~850ms 花在握手还是探测上。
+	connectStageDial   = "前置拨号"
+	connectStageFront  = "前置探测"
+	connectStageWarm   = "候选握手"
+	connectStageVerify = "出口校验"
+	connectStageOther  = "其余"
 )
 
 // connectStageOrder 是连接结束时打印分项的顺序（与用户约定的清单一致）。
 var connectStageOrder = []string{
 	connectStageAccount,
 	connectStageTun,
+	connectStageDial,
 	connectStageFront,
 	connectStageWarm,
 	connectStageVerify,
