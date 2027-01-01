@@ -3,6 +3,29 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.245
+
+### 改动（0.2.244 真机日志 3 项；成功率已回到 5/5）
+- **P0 建 tun 2.90–3.11s 先量化（只加日志，不改行为）**：`establishTun 耗时`
+  行现在带 `本组 Xms，路由 Ams，关旧 Bms，建接口 Cms`（失败行同样带）。
+  真机 0.2.244 里 #2–#5（含进程重启后）都在 3s 且全部命中第 1/2 组，而 #1 只
+  22ms。成因假说：`startNativeWARPOpenVPNKernel` 没把 RulePolicy/CNCIDRs 交给
+  mihomo → `VpnPolicyBuilder.applyRoutePolicy` 只能走系统 VPN 侧，
+  在 bypass-cn 下对 cn-cidrs.txt 的数千个网段循环 `b.excludeRoute()`。
+  这一版先量出 route/close/establish 三截，下一版据此决定把分流下沉给 mihomo。
+- **P1 出口校验结论带 warp=**：`egressLeakFor` 增加 `warp` 参数，国家不符的结论文案
+  写明 `warp=on`（真回退到前置 WARP）/ `warp=off`（没走 WARP，是中继出口或
+  GeoIP 判定不一致）/ `warp=未取到`。warp **只进文案、不改判定**：三档仍按原
+  规则熔断，只是日志能区分「真泄漏」与「GeoIP 不一致」。0.2.244 真机那例
+  14.241.241.129 (VN) vs 183.101.245.95 (KR) 从此能直接判读。
+- **P1 剩余主耗时（仅记录，未动）**：首连「预注册 1994ms」、缓存命中「候选握手
+  4.6–5.1s」（占引擎耗时约 75%）按用户日志保留原样，待下一步处理。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿；`egress_leak_test.go`
+  新增 `TestEgressLeakCarriesWarpVerdict`（三档文案 + 判定不因 warp 改变）。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.244
 
 ### 回归修复（0.2.244 首版真机日志：成功率 5/5 → 3/5，两次 41–45s）
