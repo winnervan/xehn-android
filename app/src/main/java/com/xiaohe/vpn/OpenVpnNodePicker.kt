@@ -25,6 +25,24 @@ object OpenVpnNodePicker {
     const val CANDIDATE_CAP = 24
 
     /**
+     * 0.2.239：UDP 候选很多时给 TCP 留的配额（连接困难审计建议）。
+     *
+     * udpFirst 之后直接 take(24) 会被 UDP 占满；UDP 被限速或拦截时本轮没有
+     * TCP 候选可退。留 [TCP_QUOTA] 个名额给排好序的 TCP 节点。
+     */
+    private const val TCP_QUOTA = 4
+
+    /** 按 TCP 配额截断到 cap：保留排好序的 UDP 优先，但给 TCP 留出名额。 */
+    private fun withTcpQuota(ordered: List<VpnGateNode>, cap: Int = CANDIDATE_CAP): List<VpnGateNode> {
+        if (ordered.size <= cap) return ordered
+        val tcp = ordered.filter { it.proto.startsWith("tcp", ignoreCase = true) }
+        if (tcp.isEmpty()) return ordered.take(cap)
+        val quota = minOf(tcp.size, TCP_QUOTA)
+        val udp = ordered.filter { !it.proto.startsWith("tcp", ignoreCase = true) }
+        return udp.take(cap - quota) + tcp.take(quota)
+    }
+
+    /**
      * 按设置排出候选节点。
      *
      * @param ctx 用于读 [NodeProbeStore]（需要 SharedPreferences）
@@ -41,7 +59,7 @@ object OpenVpnNodePicker {
         val now = System.currentTimeMillis()
         // 「刚测出握手失败」的节点不进候选：它们的 TCP 端口是开的（所以列表里看着
         // 有延迟），但 OpenVPN 控制通道根本不应答 —— 用户点它等于白等二十秒。
-        // 只跳过 30 分钟内的失败，见 NodeProbeStore.DEAD_SKIP_MS。
+        // 只跳过 10 分钟内的失败，见 NodeProbeStore.DEAD_SKIP_MS。
         //
         // 必须按**当前模式**读（见 NodeProbeStore.keyOf）：WARP 模式下的失败是
         // 「经 WARP 连不上」，不代表订阅模式经前置也连不上，反之亦然。
@@ -117,7 +135,7 @@ object OpenVpnNodePicker {
                 }
                 .let(::sortedOf)
                 .let(::udpFirst)
-                .take(CANDIDATE_CAP - 1)
+                .let { withTcpQuota(it, CANDIDATE_CAP - 1) }
             if (sameCountry.isNotEmpty()) {
                 EngineBridge.note(
                     "[vpn] 固定节点 ${fixed.id}（${fixed.cc}）同国备选 ${sameCountry.size} 个：" +
@@ -147,7 +165,7 @@ object OpenVpnNodePicker {
                 )
                 return emptyList()
             }
-            return udpFirst(sortedOf(inCountry)).take(CANDIDATE_CAP)
+            return withTcpQuota(udpFirst(sortedOf(inCountry)))
         }
 
         // 3) 完全自动：所有国家一起排。
@@ -156,7 +174,7 @@ object OpenVpnNodePicker {
             EngineBridge.note("[vpn] 所有节点都刚测出「握手失败」，建议刷新节点列表或重新测延迟")
             return emptyList()
         }
-        return udpFirst(sortedOf(usableAll)).take(CANDIDATE_CAP)
+        return withTcpQuota(udpFirst(sortedOf(usableAll)))
     }
 
     /**

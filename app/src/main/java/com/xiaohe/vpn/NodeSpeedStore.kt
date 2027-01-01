@@ -28,14 +28,15 @@ import android.content.Context
  * 连接耗时，和节点能不能握手没有关系。真正的判据只有一次 OpenVPN 握手。
  *
  * 存的是 `ms|ok|at`；有效期 6 小时（跟速度记忆一致），但**跳过**死节点的窗口
- * 只有 30 分钟 —— 测一次就 6 小时不许再试太狠了，节点是会活的。
+ * 只有 10 分钟（0.2.239 从 30 分钟缩到 10 分钟）—— 测一次就 6 小时不许再试太狠了，
+ * 节点是会活的；30 分钟的跳过窗会把整国候选都挡掉，直接导致连接失败。
  */
 object NodeProbeStore {
 
     private const val FILE = "node-probes"
     private const val TTL_MS = 6 * 60 * 60 * 1000L
     /** 实测握手失败的节点，在这段时间内直接跳过（不进候选）。 */
-    const val DEAD_SKIP_MS = 30 * 60 * 1000L
+    const val DEAD_SKIP_MS = 10 * 60 * 1000L
 
     /**
      * 存储键里必须带**链路类型**。
@@ -157,7 +158,7 @@ object NodeProbeStore {
     /**
      * 这个节点是否「刚测出握手失败」（只看当前链路）。
      *
-     * 只有 30 分钟内的失败才算数：握手失败可能是节点临时抽风或上游抖动，
+     * 只有 10 分钟内的失败才算数：握手失败可能是节点临时抽风或上游抖动，
      * 记 6 小时等于永久拉黑一批本来会好的节点。
      */
     fun isDead(ctx: Context, subMode: Boolean, id: String): Boolean {
