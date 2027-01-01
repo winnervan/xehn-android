@@ -2783,6 +2783,12 @@ class WarpVpnService : VpnService() {
             // 首连 19ms、复连 596–930ms 的差额落在哪一组、哪一步，日志里没有落点。
             val groupStart = System.nanoTime()
             var sleptMs = 0L
+            // 0.2.245：把「本组 Xms」再拆成三截 —— 真机 0.2.244 复连稳定 2.90–3.11s
+            // 且都命中第 1 组，先要看清是路由策略（数千次 excludeRoute）还是
+            // b.establish() 本身在烧时间，再决定要不要把分流下沉给 mihomo。
+            var routeMs = 0L
+            var closeMs = 0L
+            var estMs = 0L
             if (i == variants.size - 1) {
                 // 最后一组先等 400ms：系统回收旧 tun 是异步的，紧接着 establish
                 // 就是日志里那串「连续 Cannot set address」的成因。
@@ -2802,7 +2808,9 @@ class WarpVpnService : VpnService() {
 
                 // 路由策略：VpnService 只有一种表达方式 —— **加了路由的网段才进 tun**，
                 // 没加的直接走物理网卡。三种规则模式就是三份路由集合。
+                val routeStart = System.nanoTime()
                 vpnStep("路由策略(${s.rulePolicy})") { VpnPolicyBuilder.applyRoutePolicy(this, b, s) }
+                routeMs = (System.nanoTime() - routeStart) / 1_000_000
 
                 // IPv6 只在**用户真的开了 v6** 时才抓进隧道。
                 //
@@ -2827,8 +2835,12 @@ class WarpVpnService : VpnService() {
                 vpnStep("排除自身") { VpnPolicyBuilder.excludeSelf(b, s, packageName) }
 
                 // 新的一步之前先把上一个 tun 关掉：fd 只归本类所有。
+                val closeStart = System.nanoTime()
                 closeTun(sync = true)
+                closeMs = (System.nanoTime() - closeStart) / 1_000_000
+                val estStart = System.nanoTime()
                 val pfd = b.establish()
+                estMs = (System.nanoTime() - estStart) / 1_000_000
                 if (pfd == null) {
                     EngineBridge.note("[vpn] establish 返回 null（VPN 授权可能已被撤销）")
                     continue
@@ -2844,6 +2856,7 @@ class WarpVpnService : VpnService() {
                 )
                 lastTunHit = "命中第 ${i + 1}/${variants.size} 组（${v.label}）" +
                     "本组 ${(System.nanoTime() - groupStart) / 1_000_000}ms" +
+                    "，路由 ${routeMs}ms，关旧 ${closeMs}ms，建接口 ${estMs}ms" +
                     (if (sleptMs > 0) "，其中等待 ${sleptMs}ms" else "")
                 return pfd.fd
             } catch (t: Throwable) {
@@ -2852,6 +2865,7 @@ class WarpVpnService : VpnService() {
                     "[vpn] establish 失败（${i + 1}/${variants.size} ${v.label}）：" +
                         "${t.javaClass.simpleName}: ${t.message}" +
                         "（本组 ${(System.nanoTime() - groupStart) / 1_000_000}ms" +
+                        "，路由 ${routeMs}ms，关旧 ${closeMs}ms，建接口 ${estMs}ms" +
                         (if (sleptMs > 0) "，其中等待 ${sleptMs}ms" else "") + "）" +
                         if (i + 1 < variants.size) "，换下一组再试" else ""
                 )
