@@ -1353,6 +1353,11 @@ class WarpVpnService : VpnService() {
         val mihomoOwnsTun = synchronized(tunLock) { tunPfd != null }
 
         while (true) {
+            // 0.2.244（审计 P1-b）：首连「节点准备 2107ms」而 refreshMs 为 0 ——
+            // 说明没走自动抓取分支。这里分三段量：取节点 / 选点 / 写出口，
+            // 只在超过 200ms 时打一行，免得每轮连接都刷。
+            val prepStartNs = System.nanoTime()
+            var refreshMs = 0L
             var nodes = EngineBridge.vpnGateNodes(this)
             // 列表为空时**自动抓一次**，而不是直接甩一句「没有可用的节点」（0.2.127）。
             //
@@ -1369,17 +1374,21 @@ class WarpVpnService : VpnService() {
                 }
                 // 0.2.243（审计 P0）：单独记下刷新节点耗时 —— 「节点准备 12168ms」
                 // 里既有这一项也可能有上一轮失败，分开才能对上账。
-                click?.nodesRefreshed((System.nanoTime() - refreshStartNs) / 1_000_000)
+                refreshMs = (System.nanoTime() - refreshStartNs) / 1_000_000
+                click?.nodesRefreshed(refreshMs)
                 EngineBridge.note("[vpn] 自动抓取：$msg")
                 nodes = EngineBridge.vpnGateNodes(this)
             }
+            val fetchMs = (System.nanoTime() - prepStartNs) / 1_000_000
             val measured = nodes.count { it.measuredBps > 0 }
             if (measured > 0) {
                 EngineBridge.note(
                     "[vpn] 中继速度记忆：$measured 个有实测记录，排序已按实测速度优先"
                 )
             }
+            val pickStartNs = System.nanoTime()
             val ranked = OpenVpnNodePicker.pick(this, s, nodes)
+            val pickMs = (System.nanoTime() - pickStartNs) / 1_000_000
             if (ranked.isEmpty()) {
                         e.setOpenVPNExit("", "", "")
                 // 报「为什么空」，而不是把四种原因揉成一句话（0.2.127）。
@@ -1466,7 +1475,17 @@ class WarpVpnService : VpnService() {
                     add(n)
                 }
             }
+            val exitStartNs = System.nanoTime()
             e.setOpenVPNExit(group.joinToString(",") { it.id }, OpenVpnNodePicker.slotLabel(nodes, first), first.cc)
+            val exitMs = (System.nanoTime() - exitStartNs) / 1_000_000
+            val prepMs = (System.nanoTime() - prepStartNs) / 1_000_000
+            if (prepMs > 200) {
+                EngineBridge.note(
+                    "[vpn] 节点准备分项（共 ${prepMs}ms）：取节点 ${fetchMs}ms，选点 ${pickMs}ms，" +
+                        "写出口 ${exitMs}ms" +
+                        (if (refreshMs > 0) "，其中刷新节点 ${refreshMs}ms" else "")
+                )
+            }
             click?.picked(android.os.SystemClock.elapsedRealtime())
             if (!connectSafely(e, proto, endpointExtra, psiphon, s)) {
                 EngineBridge.note("[vpn] 引擎拒绝这次连接（状态未就绪），稍后重试")

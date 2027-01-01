@@ -69,6 +69,17 @@ public final class FileLogPolicyTest {
                 FileLogPolicy.Category.CONNECT_TRACE);
         keep("[vpn] 节点列表为空，先自动抓取一次（不用手动刷新）…",
                 FileLogPolicy.Category.CONNECT_TRACE);
+        // 0.2.244：前置心跳（含放行判定）、前置就绪轮询明细、旧 tun 回收等待、节点准备分项。
+        keep("[front] 前置心跳 3：170 ms（内核自报重握手 0 次）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("前置心跳探测成功（warp-base 可过数据）：直接放行，不再等剩余探测",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("前置就绪（warp-base 可过数据，1731ms，轮询 3 次，单次预算 700ms，前 2 次未成：Timeout）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[vpn] 最后一组前等旧 tun 接口回收 400ms（第 2/2 组 MTU 1160，不配 v6）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[vpn] 节点准备分项（共 2107ms）：取节点 18ms，选点 2050ms，写出口 39ms",
+                FileLogPolicy.Category.CONNECT_TRACE);
 
         // 正常测速（含跳过/无候选）不落盘。
         drop("后台测速：当前 jp-a 1.0 MB/s，同国候选 jp-b 3.0 MB/s（候选/当前 3.0 倍）；" +

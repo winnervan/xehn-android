@@ -78,7 +78,9 @@ final class FileLogPolicy {
                 // （成功带轮询次数/单次预算/前几次原因，等满窗口也留下原因）。
                 || line.contains("前置就绪")
                 // 0.2.244（审计 P1-a）：复连建 tun 慢，先看有没有撞那 400ms 固定等待。
-                || line.contains("等旧 tun 接口回收");
+                || line.contains("等旧 tun 接口回收")
+                // 0.2.244（审计 P1-b）：「节点准备 2107ms」要能拆到取节点/选点/写出口。
+                || line.contains("节点准备分项");
     }
 
     private static boolean isConnectFailure(String line) {
