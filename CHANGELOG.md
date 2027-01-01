@@ -3,6 +3,42 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.244
+
+### 回归修复（0.2.244 首版真机日志：成功率 5/5 → 3/5，两次 41–45s）
+- **就绪等待预算回退（P0）**：`waitWarpBaseReadyPerTryMs` 700 → 2000。
+  冷启 warp-base 的 WireGuard 握手要 1.5–1.7s，700ms 会把三次握手全掐掉
+  （真机 14/14 次「就绪等待未成，轮询 3 次，单次预算 700ms」）。1700–1731ms
+  是握手真实时长，不是探测粒度；`localAPITransport` 连接池保留。
+- **主动心跳被裁短误杀端点（P0）**：`frontProbeNowTimeout` 1500 → 2700。
+  1500ms 被 `ProbeProxyDelayContext` 的 100ms 余量裁成 1400ms，内核 504 先到 →
+  `frontProbeDead` → 摘端点（真机 11 次「失败」全卡在 1400–1412ms）。
+  预算比 `frontHeartbeatTimeout` 多留 200ms，探测不再被裁短；并且预算仍被裁短
+  时（整轮 ctx 只剩一点）结果统一判 `frontProbeUnknown`，单独计数
+  「被裁切超时」，不计心跳成败、不判死。
+- **establishTun 复连 626–1175ms 已破案**：5/5 次全部「命中第 1/2 组」，
+  与 400ms 固定等待无关，是 OPPO 系统 `Builder.establish()` 的 IPC 波动；
+  保留现有兜底，不再改等待。
+
+### 日志改进（0.2.244 首版真机日志 4 项）
+- **P0-a 主动心跳入账**：`probeNow` 派生自己的 ctx，返回实际耗时；汇总行加
+  「前置心跳 Zms」；`FileLogPolicy` 放行「前置心跳」（含放行判定那一句）。
+- **P0-b 就绪轮询**：`speed.go` 用包级 loopback `http.Transport`
+  （`MaxIdleConns 64 / 每主机 16 / 空闲 90s`）；「前置就绪」带轮询次数、单次
+  预算与前几次未成原因，等满窗也留一行「前置就绪等待未成」；白名单放行
+  「前置就绪」。
+- **P1-a establishTun**：`establishTunRaw` 逐组 `System.nanoTime()` 计时；
+  最后一组前那 400ms 单独一行「等旧 tun 接口回收」；命中组与「本组 Xms
+  （其中等待 Yms）」写进「establishTun 耗时」行。
+- **P1-b 节点准备**：按取节点 / 选点 / 写出口分段计时，超 200ms 打
+  「节点准备分项（共 Wms）：取节点 Xms，选点 Yms，写出口 Zms」并落盘。
+
+### 验证
+- `go vet ./...`、`go test -count=1 ./...` 全绿；新增 `front_clip_test.go`
+  钉住「被裁短 → Unknown」与「预算充足 → 仍判死」。
+- `FileLogPolicyTest` 补 5 条行为用例；Kotlin / APK 由 CI 编译验证。
+  未打 tag、未发 Release。
+
 ## 0.2.243
 
 ### 修复（按 AI Studio 第五轮连接审计 4 条）
