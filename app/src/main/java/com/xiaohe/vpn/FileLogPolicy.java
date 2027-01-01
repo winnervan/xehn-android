@@ -73,7 +73,10 @@ final class FileLogPolicy {
                 || line.contains("节点列表为空")
                 // 0.2.244（审计 P0-a）：交接探测放行那句「前置心跳探测成功…」和每条
                 // 前置心跳行原来都被这里滤掉，日志里只有耗时数字、没有判据。
-                || line.contains("前置心跳");
+                || line.contains("前置心跳")
+                // 0.2.244（审计 P0-b）：「前置就绪」两行是就绪等待能不能对账的唯一落点
+                // （成功带轮询次数/单次预算/前几次原因，等满窗口也留下原因）。
+                || line.contains("前置就绪");
     }
 
     private static boolean isConnectFailure(String line) {

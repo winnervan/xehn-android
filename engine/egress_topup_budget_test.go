@@ -119,7 +119,7 @@ func TestWarmupAndConnectBudgetsPinned(t *testing.T) {
 func TestCandidateWarmupTotalBudgetCapsAt13s(t *testing.T) {
 	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 前置就绪探测立即失败，让 waitWarpBaseReady 每 500ms 轮询而不是卡住；
+		// 前置就绪探测立即失败，让 waitWarpBaseReady 每 150ms 轮询而不是卡住；
 		// 出口握手（/proxies/openvpn-exit*/delay）挂住，直到 wctx 在 8s 取消。
 		if strings.HasSuffix(r.URL.Path, "/proxies/warp-base/delay") {
 			w.WriteHeader(http.StatusGatewayTimeout)

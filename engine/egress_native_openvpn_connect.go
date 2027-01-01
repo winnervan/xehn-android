@@ -664,6 +664,24 @@ const warpBaseProxyName = "warp-base"
 //
 // 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
 // 就停在死态，所以仍需在并行出口之前确认前置可用。
+// waitWarpBaseReadyPerTryMs 是就绪轮询里**每一次**探测的预算（0.2.244）。
+//
+// 原来是 2000ms —— 和整个等待窗一样大。真机 0.2.244 四次成功连接的「就绪等待」
+// 稳定卡在 1700–1731ms，紧接着交接探测 159–187ms 就打出一个健康 /delay：说明
+// 快好的那一刻**根本没被采样到**。内核 wireguard 出站没起来时那次 /delay 会一直
+// 挂到窗口耗尽才回，于是轮询次数恒为 1、150ms 的轮询间隔一次也用不上。
+const waitWarpBaseReadyPerTryMs = 700
+
+// clipLogMsg 把错误文本截到 120 字符内：日志一行别被整串 goroutine/网络错误撑爆。
+func clipLogMsg(s string) string {
+	const max = 120
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
 func (b *warpBackend) waitWarpBaseReady(parent context.Context, apiPort int, report func(string)) int {
 	if apiPort <= 0 {
 		return 0
@@ -672,23 +690,41 @@ func (b *warpBackend) waitWarpBaseReady(parent context.Context, apiPort int, rep
 	defer cancel()
 	started := time.Now()
 	attempt := 0
+	lastErr := ""
 	for ctx.Err() == nil {
 		// 轮换目标：前置（warp-base）是这条链上最容易被「目标自己跳转」冤枉的一环
 		// —— 它的握手窗口只有 2s/次，跳转带来的第二跳直接把它耗光（0.2.150）。
-		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName, egressProbeURL(attempt), 2000)
+		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName,
+			egressProbeURL(attempt), waitWarpBaseReadyPerTryMs)
 		attempt++
 		if perr == nil && delay > 0 {
-			if spent := int(time.Since(started).Seconds()); spent >= 1 {
-				report(fmt.Sprintf("前置就绪（warp-base 可过数据，%ds）", spent))
+			// 0.2.244：把轮询次数、单次预算、前几次没测出的原因一起带出来 ——
+			// 只有「%ds」时，1731ms 到底是「一次挂满窗」还是「十几次快速失败」
+			// 看不出来，而这两者的下一刀完全不同。
+			if spent := time.Since(started); spent >= time.Second {
+				extra := ""
+				if attempt > 1 {
+					extra = fmt.Sprintf("，轮询 %d 次，单次预算 %dms，前 %d 次未成：%s",
+						attempt, waitWarpBaseReadyPerTryMs, attempt-1, clipLogMsg(lastErr))
+				}
+				report(fmt.Sprintf("前置就绪（warp-base 可过数据，%dms%s）", spent.Milliseconds(), extra))
 			}
 			return delay
 		}
+		if perr != nil {
+			lastErr = perr.Error()
+		} else if lastErr == "" {
+			lastErr = "内核回 0ms（未测出延迟）"
+		}
 		select {
 		case <-ctx.Done():
-			return 0
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+	// 0.2.244：等满窗口也留一行 —— 否则调用方的「就绪等待 1731ms」在日志里没有落点，
+	// 只能靠 subtract 整个交接探测去猜。
+	report(fmt.Sprintf("前置就绪等待未成（%dms，轮询 %d 次，单次预算 %dms，最后一次：%s）",
+		time.Since(started).Milliseconds(), attempt, waitWarpBaseReadyPerTryMs, clipLogMsg(lastErr)))
 	return 0
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,29 @@ import (
 	"sync"
 	"time"
 )
+
+// localAPITransport 是打内核 REST 接口（127.0.0.1）专用的传输层（0.2.244）。
+//
+// 以前每次探测都是 `&http.Client{Timeout: …}`、Transport 为 nil，于是落到
+// http.DefaultTransport：keep-alive 是开的，但 **MaxIdleConnsPerHost 只有 2**。
+// 并行预热/交接探测时同一个端口上同时有好几路 /delay 在跑，空闲连接一超上限
+// 就被关掉重拨 —— loopback 上每次重拨也要重新建连并让 mihomo 走一遍 handler。
+// 这里换成专用、上限更高的空闲池，探测并发越高收益越明显。
+var localAPITransport = &http.Transport{
+	DialContext: (&net.Dialer{
+		Timeout:   2 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	MaxIdleConns:        64,
+	MaxIdleConnsPerHost: 16,
+	IdleConnTimeout:     90 * time.Second,
+	DisableCompression:  true,
+}
+
+// localAPIClient 返回一个打本机 API 的客户端（超时由调用方给）。
+func localAPIClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: localAPITransport}
+}
 
 // 订阅出口的「按速度选最快」+ 结果缓存。
 //
@@ -440,7 +464,7 @@ func ProbeProxyDelayContext(ctx context.Context, apiPort int, name, targetURL st
 
 	// HTTP 超时要比内核的探测预算再宽一点：否则我们先把连接掐了，
 	// 拿回来的永远是「超时」，看不到内核的真实结论。
-	cli := &http.Client{Timeout: time.Duration(timeoutMs)*time.Millisecond + 5*time.Second}
+	cli := localAPIClient(time.Duration(timeoutMs)*time.Millisecond + 5*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", 0, err
