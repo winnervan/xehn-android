@@ -3,6 +3,33 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.241
+
+### 修复（按 AI Studio 第三轮连接审计 4 条）
+- **前置交接串行探测合并（P0）**：`waitWarpBaseReady`(2s) + `probeWarpBaseDataPlane`
+  第 1 次(2.5s) + `fw.probeNow()`(2.5s) 串行叠加（真机前置交接 7.68s）。
+  现在就绪等待与第 1 次探测共用一个 `frontProbeTimeoutMs` 窗口；
+  `frontProbeOK` 直接放行，不再等剩余两次探测；等待函数签名改为
+  `waitReady func(context.Context) int`。
+- **退出重连时建 tun 不再卡主线程（P0）**：`startConnect` 改为 suspend，建 tun
+  （`establishTun`）+ `e.set*()` + `EngineBridge.refresh(e)` 整段放进
+  `Dispatchers.IO`（`startConnectBlocking`）；主线程只保留 `startForegroundSafely()`。
+- **候选全灭不再误标「恢复过渡期」（P1）**：`recoveryFreePending` 只在
+  `localSessionFailure` 或错误文案含「前置」时消费；前置健康 + 整批候选没通过时，
+  App 下一次直接选同国 TCP 候选，引擎亦写入 TCP 优先标记
+  （`frontHealthyForTCP` + `noteAllOpenVPNFailed`，含预算用尽分支）。
+- **预注册不再挡首连（P1/P2）**：本地已有可用凭据（`account.json`；
+  masque / wwarp 另需对应凭据）时，`prepareAccounts` 与建 tun 并行
+  （`pendingPrepareJob`，`connectLoop` 发 connect 前 join），不再串行等 1369ms；
+  删除 `warp/session.go` 与 `egress_native_warp_openvpn.go` 重复的「跳过 netstack 预验」日志。
+
+### 验证
+- 本地 `gofmt`、`go vet`、`go test -count=1 ./...` 全绿；新增
+  `TestFrontProbeHeartbeatOKReleasesImmediately`、`TestFrontHealthyForTCP`；
+  更新 `front_ready_test.go` 等 waitReady 签名。
+- 纯 JVM 测试本地 `javac`/`java` 通过；Kotlin / APK 由 CI 编译验证。
+- 未打 tag、未发 Release。
+
 ## 0.2.240
 
 ### 修复（按 AI Studio 第二轮连接审计 5 条）
