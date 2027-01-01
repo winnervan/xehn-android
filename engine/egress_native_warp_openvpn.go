@@ -972,6 +972,28 @@ func (b *warpBackend) connectNativeWARPOpenVPN(
 	return &nativeWARPOpenVPNReady{NodeID: cands.NodeIDs[0]}, cands, nil
 }
 
+// nativeObjectRules 汇总要交给原生内核的分流规则（0.2.246）。
+//
+// 口径与订阅模式的启动分支一致：bypass-cn 才需要 CN 名单（cn-cidrs.txt +
+// 内置域名表），其它策略只传用户自定义规则。以前这里一个都不传，分流只能由
+// 系统 VPN 侧用数千次 excludeRoute 表达 —— 0.2.245 三截日志量到：
+//
+//	#1（无 cn-cidrs.txt）：路由 2ms、建接口 34ms
+//	#2–#6（文件已落盘）：路由 89–180ms、建接口 413–922ms（0.2.244 一度 3.1s）
+//
+// 现在内核自己执行规则，系统 VPN 那条路只需写 0.0.0.0/0。
+func (b *warpBackend) nativeObjectRules() (rulePolicy, ruleText string, cnCIDRs, cnDomains []string) {
+	b.mu.Lock()
+	policy := b.rulePolicy
+	text := b.ruleText
+	b.mu.Unlock()
+	if strings.EqualFold(strings.TrimSpace(policy), string(warp.PolicyBypassCN)) {
+		cnCIDRs, _ = b.loadCNRoutes()
+		cnDomains = warp.BuiltinCNDomains()
+	}
+	return policy, text, cnCIDRs, cnDomains
+}
+
 // startNativeWARPOpenVPNKernel 启动承载原生出口的内核并完成预热验证。
 //
 // 与订阅模式的区别：这里要额外渲染一个 socks5 类型的 warp-bridge 出站，
@@ -1067,6 +1089,18 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	if tunMTU <= 0 {
 		tunMTU = mtu
 	}
+	// 0.2.246（真机实测）：把分流策略交给内核，和订阅模式同一套口径
+	// （见 warpbackend.go 的订阅启动分支）。
+	//
+	// 为什么不传不行：0.2.245 新拆出的三截日志直接量到了代价 ——
+	//	#1（还没有 cn-cidrs.txt）路由 2ms、建接口 34ms
+	//	#2–#6（cn-cidrs.txt 已落盘）路由 89–180ms、建接口 413–922ms
+	// 数千条 excludeRoute 让系统 netd 提交路由表慢 12–27 倍；0.2.244 一度到 3.1s。
+	// 内核拿不到 RulePolicy/CNCIDRs 时，bypass-cn 只能由系统 VPN 侧用
+	// excludeRoute 表达 —— 那是 VpnService.Builder 唯一能表达「挖掉这些网段」的方式，
+	// 代价随网段数线性上涨（且 0.2.246 起 applyRoutePolicy 对 forMihomo 早返回，
+	// 系统 VPN 只写 0.0.0.0/0，分流全在这里做，还能升级成域名级）。
+	rulePolicy, ruleText, cnCIDRs, cnDomains := b.nativeObjectRules()
 	yamlText, berr := subout.BuildConfig(subout.Options{
 		TUNFD: kernelTunFD,
 		MTU:   tunMTU,
@@ -1093,6 +1127,12 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 		Proxies: nil,
 		Group:   "订阅出口",
 		Egress:  spec,
+		// 0.2.246：系统 VPN 已不再把这些网段排除（forMihomo 早返回），
+		// 分流必须在这里表达：用户规则 → bypass-cn（CN 域名/CIDR 直连）→ MATCH。
+		RulePolicy: rulePolicy,
+		RuleText:   ruleText,
+		CNCIDRs:    cnCIDRs,
+		CNDomains:  cnDomains,
 	})
 	if berr != nil {
 		closeDup()

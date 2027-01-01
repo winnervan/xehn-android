@@ -2809,7 +2809,11 @@ class WarpVpnService : VpnService() {
                 // 路由策略：VpnService 只有一种表达方式 —— **加了路由的网段才进 tun**，
                 // 没加的直接走物理网卡。三种规则模式就是三份路由集合。
                 val routeStart = System.nanoTime()
-                vpnStep("路由策略(${s.rulePolicy})") { VpnPolicyBuilder.applyRoutePolicy(this, b, s) }
+                // 0.2.246：forMihomo 时由内核做分流（规则在 startNativeWARPOpenVPNKernel
+                // 里交给 mihomo），系统 VPN 只导 0.0.0.0/0 —— 省掉数千次 excludeRoute。
+                vpnStep("路由策略(${s.rulePolicy})") {
+                    VpnPolicyBuilder.applyRoutePolicy(this, b, s, forMihomo)
+                }
                 routeMs = (System.nanoTime() - routeStart) / 1_000_000
 
                 // IPv6 只在**用户真的开了 v6** 时才抓进隧道。

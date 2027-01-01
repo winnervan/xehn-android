@@ -57,12 +57,21 @@ object VpnPolicyBuilder {
      * 大陆网段是运行时拉取的（engine/cnroutes.go），拉取发生在**连上之后**，
      * 所以这里可能还没数据 —— 那就按全局处理并写一行日志，不装作生效了。
      */
-    fun applyRoutePolicy(ctx: Context, b: Builder, s: AppSettings) {
-        // 订阅模式下所有出口均由内嵌 mihomo 接管系统 tun 并执行 BypassCN / 自定义规则；
-        // 系统 VPN 必须把流量全部导进 tun，避免域名规则或 CN 分流绕过内核。
-        if (s.isSubscription) {
+    fun applyRoutePolicy(ctx: Context, b: Builder, s: AppSettings, forMihomo: Boolean = false) {
+        // 订阅模式与 forMihomo（WARP+OpenVPN 原生出站）都由内嵌 mihomo 接管系统 tun
+        // 并执行 BypassCN / 自定义规则；系统 VPN 必须把流量全部导进 tun，
+        // 避免域名规则或 CN 分流绕过内核。
+        //
+        // 0.2.246（真机实测）：forMihomo 之前漏判 → bypass-cn 落到系统 VPN 侧，
+        // 对 cn-cidrs.txt 的数千个网段循环 b.excludeRoute()，netd 提交路由表慢
+        // 12–27 倍（0.2.245 三截日志：路由 89–180ms、建接口 413–922ms；
+        // 0.2.244 一度 3.1s）。内核侧由 startNativeWARPOpenVPNKernel 传
+        // RulePolicy/RuleText/CNCIDRs/CNDomains 负责规则本身，这里只留一条默认路由。
+        if (s.isSubscription || forMihomo) {
             b.addRoute("0.0.0.0", 0)
-            EngineBridge.note("[vpn] 分流=${s.rulePolicy}：由订阅内核统一按域名与网段执行")
+            EngineBridge.note(
+                "[vpn] 分流=${s.rulePolicy}：由内置内核统一按域名与网段执行（系统 VPN 只导 0.0.0.0/0）"
+            )
             return
         }
         when (s.rulePolicy) {
