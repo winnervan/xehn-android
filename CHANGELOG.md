@@ -3,6 +3,29 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.242
+
+### 修复（按 AI Studio 第四轮连接审计 4 条）
+- **SkipPreferVerify 入口短路（P0）**：缓存端点命中时 `warp.Dial` 在**入口**直接
+  返回只带端点信息的 Session —— 不再先做 `candidates(o)` / `newTunnelForDial(run)`
+  白建整套 netstack/WG 再关掉（真机第 3/4 次前置 217/179ms 就通，前置交接却仍占
+  6.4s / 5.2s）。
+- **首连 10s 盲区拆分（P0）**：`ConnectClickTiming` 新增 `picked()` 标记，
+  点击耗时日志把「拨号到连上」拆成「节点准备」（列表抓取/选点）与「引擎连接」
+  （connect → connected）；两处 `connectSafely` 前都会打点。
+- **前置交接与建 tun 细分（P1）**：连接分项由六项变七项 —— 原「前置交接」拆成
+  「前置拨号」（warp.Dial / 链准备）与「前置探测」（交接数据面探测）；
+  `establishTun` 单独打一行「establishTun 耗时 Xms（fd/MTU/forMihomo）」。
+- **过时文案（P2）**：候选全空提示里的「30 分钟内测出过握手失败」改为引用
+  `NodeProbeStore.DEAD_SKIP_MS / 60_000`（当前 10 分钟）。
+
+### 验证
+- 本地 `gofmt`、`go vet`、`go test -count=1 ./...` 全绿；新增
+  `TestDialSkipPreferVerifyShortCircuits`、`TestDialSkipPreferVerifyNeedsEndpoint`；
+  connect 分项测试随七项自动通过。
+- 纯 JVM 测试本地 `javac`/`java` 通过（含 ConnectClickTimingTest 新字段）。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.241
 
 ### 修复（按 AI Studio 第三轮连接审计 4 条）
