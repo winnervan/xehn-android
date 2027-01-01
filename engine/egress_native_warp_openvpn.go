@@ -389,6 +389,7 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 	readyMS := 0
 	waited := time.Duration(0)
 	attempts := 0
+	hbMS := 0 // 0.2.244：第 1 次超时后那次主动心跳的实际耗时，并入下面的汇总行
 	probeStart := time.Now()
 	if waitReady != nil {
 		wctx, wcancel := context.WithDeadline(ctx, firstDeadline)
@@ -400,8 +401,14 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 	// 0.2.243（审计 P1）：补打窗口内重试次数与总耗时 —— 「第 1/3 次 162ms 已通」
 	// 但分项「前置探测」4369ms 这种情况，必须能从这行直接对上是哪一段烧掉的。
 	defer func() {
-		report(fmt.Sprintf("前置交接探测：总用时 %dms（就绪等待 %dms，探测 %d 次，窗口 %dms）",
-			time.Since(probeStart).Milliseconds(), waited.Milliseconds(), attempts, frontProbeTimeoutMs))
+		// 0.2.244（审计 P0-a）：主动心跳原来不计时，3075ms 里那段「等待 2001ms +
+		// 探测 1 次」多出来的 1074ms 对不上账；现在把心跳耗时单独写出来。
+		extra := ""
+		if hbMS > 0 {
+			extra = fmt.Sprintf("，前置心跳 %dms", hbMS)
+		}
+		report(fmt.Sprintf("前置交接探测：总用时 %dms（就绪等待 %dms，探测 %d 次，窗口 %dms%s）",
+			time.Since(probeStart).Milliseconds(), waited.Milliseconds(), attempts, frontProbeTimeoutMs, extra))
 	}()
 	lastMsg := ""
 	for i := 1; i <= frontProbeTries; i++ {
@@ -494,7 +501,9 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			flaps := fw.flapsNow()
 			state := frontProbeUnknown
 			if flaps == 0 {
-				state = fw.probeNow(ctx, apiPort)
+				var heard int
+				state, heard = fw.probeNow(ctx, apiPort)
+				hbMS = heard
 				if cerr := ctx.Err(); cerr != nil {
 					return fmt.Errorf("%w：前置心跳探测窗口用尽（%w）", errWarpBaseNoDataPlane, cerr)
 				}

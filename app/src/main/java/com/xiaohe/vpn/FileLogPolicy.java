@@ -70,7 +70,10 @@ final class FileLogPolicy {
                 // 0.2.243：建 tun 耗时与「节点列表为空」（自动抓节点）都要能落盘，
                 // 否则「建tun等 542/877ms」拆不开是建 TUN 还是刷新节点。
                 || line.contains("establishTun 耗时")
-                || line.contains("节点列表为空");
+                || line.contains("节点列表为空")
+                // 0.2.244（审计 P0-a）：交接探测放行那句「前置心跳探测成功…」和每条
+                // 前置心跳行原来都被这里滤掉，日志里只有耗时数字、没有判据。
+                || line.contains("前置心跳");
     }
 
     private static boolean isConnectFailure(String line) {

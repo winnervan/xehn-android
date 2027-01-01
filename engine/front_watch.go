@@ -32,6 +32,15 @@ const (
 	frontHeartbeatBudget  = 120 * time.Second
 	frontHeartbeatTimeout = 2500 // 毫秒，与交接后的首次验证同一个预算
 
+	// frontProbeNowTimeout 是 probeNow（交接探测里那次主动心跳）**自己的**预算（0.2.244）。
+	//
+	// 原来它没有独立预算，直接拿整轮 ctx 去调，探测自带的 2500ms 预算叠在
+	// 已经耗掉一大半的合并窗上：真机 #3 的「等待 2001ms + 探测 1 次」整段 3075ms
+	// 里，那次心跳什么时候开始、走了多久，日志里一个字都没有 —— 因为超时是被
+	// 整轮 ctx 掐的，返回值是 Unknown，连耗时都没人记。
+	// 给它一条独立的 1500ms 预算：判据只看这条 ctx，耗时也能如实带出来。
+	frontProbeNowTimeout = 1500 // 毫秒
+
 	// frontLaggyMs 是「前置在抖」的延迟门槛（0.2.169）。
 	//
 	// 真机 0.2.168 同一轮里出现了两组对照：
@@ -648,25 +657,34 @@ func frontControllerDown(msg string, err error) bool {
 //
 // **返回三态**：控制器取不到时给 frontProbeUnknown，调用方据此继续等，
 // 而不是判死（0.2.177）。
-func (w *frontWatch) probeNow(ctx context.Context, apiPort int) frontProbeState {
+// 返回「此刻能不能转发字节」的判定，以及这次探测**实际用掉**的毫秒数（0.2.244：
+// 调用方把它并入「前置交接探测」汇总行，免得这一段的耗时无处对账）。
+func (w *frontWatch) probeNow(ctx context.Context, apiPort int) (frontProbeState, int) {
 	if w == nil || apiPort <= 0 {
-		return frontProbeUnknown
+		return frontProbeUnknown, 0
 	}
-	msg, ms, err := subout.ProbeProxyDelayContext(ctx,
+	// 0.2.244（审计 P0-a）：派生出自己的 1500ms 预算，判定改看 pctx ——
+	// 整轮 ctx 还剩多少不再决定这次心跳能测多久。
+	pctx, pcancel := context.WithTimeout(ctx, frontProbeNowTimeout*time.Millisecond)
+	defer pcancel()
+	start := time.Now()
+	msg, ms, err := subout.ProbeProxyDelayContext(pctx,
 		apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
-	if ctx.Err() != nil {
-		return frontProbeUnknown
+	hbMS := int(time.Since(start).Milliseconds())
+	// 自己那条预算用尽（整轮 ctx 还活着）= 这次心跳没有结论，不算失败。
+	if pctx.Err() != nil {
+		return frontProbeUnknown, hbMS
 	}
 	if frontControllerDown(msg, err) {
 		w.notePortDown(msg, err)
-		return frontProbeUnknown
+		return frontProbeUnknown, hbMS
 	}
 	ok := err == nil && ms > 0
 	w.note(ms, msg, err)
 	if ok {
-		return frontProbeOK
+		return frontProbeOK, hbMS
 	}
-	return frontProbeDead
+	return frontProbeDead, hbMS
 }
 
 // notePortDown 记一次「控制器不可达」：单独一行、**不计入心跳成败**。
