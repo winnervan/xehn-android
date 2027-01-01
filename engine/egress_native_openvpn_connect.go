@@ -664,13 +664,16 @@ const warpBaseProxyName = "warp-base"
 //
 // 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
 // 就停在死态，所以仍需在并行出口之前确认前置可用。
+//
 // waitWarpBaseReadyPerTryMs 是就绪轮询里**每一次**探测的预算（0.2.244）。
 //
-// 原来是 2000ms —— 和整个等待窗一样大。真机 0.2.244 四次成功连接的「就绪等待」
-// 稳定卡在 1700–1731ms，紧接着交接探测 159–187ms 就打出一个健康 /delay：说明
-// 快好的那一刻**根本没被采样到**。内核 wireguard 出站没起来时那次 /delay 会一直
-// 挂到窗口耗尽才回，于是轮询次数恒为 1、150ms 的轮询间隔一次也用不上。
-const waitWarpBaseReadyPerTryMs = 700
+// **必须是 2000ms**（0.2.244 真机回归修复）。这一版初读 0.2.244 的日志以为
+// 「就绪等待稳定 1700–1731ms」是轮询粒度太粗，把它降到 700ms —— 结果把成功率
+// 从 5/5 打到 3/5：冷启 warp-base 的 WireGuard 握手本身要 1.5–1.7s，700ms 会把
+// 还没握完的三次握手全部掐掉（真机 14/14 次「就绪等待未成，轮询 3 次，单次预算
+// 700ms，最后一次：内核回 0ms」）。1700–1731ms 就是拨号+握手的真实时长，不是
+// 探测粒度。真正的收益在 localAPITransport（连接池复用），不在预算。
+const waitWarpBaseReadyPerTryMs = 2000
 
 // clipLogMsg 把错误文本截到 120 字符内：日志一行别被整串 goroutine/网络错误撑爆。
 func clipLogMsg(s string) string {
