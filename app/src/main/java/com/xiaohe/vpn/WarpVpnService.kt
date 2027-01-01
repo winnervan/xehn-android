@@ -1363,9 +1363,13 @@ class WarpVpnService : VpnService() {
             if (nodes.isEmpty() && !autoRefreshedNodes) {
                 autoRefreshedNodes = true
                 EngineBridge.note("[vpn] 节点列表为空，先自动抓取一次（不用手动刷新）…")
+                val refreshStartNs = System.nanoTime()
                 val msg = withContext(Dispatchers.IO) {
                     EngineBridge.refreshVPNGateNodes(this@WarpVpnService)
                 }
+                // 0.2.243（审计 P0）：单独记下刷新节点耗时 —— 「节点准备 12168ms」
+                // 里既有这一项也可能有上一轮失败，分开才能对上账。
+                click?.nodesRefreshed((System.nanoTime() - refreshStartNs) / 1_000_000)
                 EngineBridge.note("[vpn] 自动抓取：$msg")
                 nodes = EngineBridge.vpnGateNodes(this)
             }

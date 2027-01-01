@@ -47,5 +47,18 @@ public final class ConnectClickTimingTest {
         require(detail.contains("节点准备 500ms"), detail);
         require(detail.contains("引擎连接 10400ms"), detail);
         require(detail.contains("累计 14100ms"), detail);
+
+        // 0.2.243：picked 只记第一次（多轮重试不被 R2 覆盖），并单列刷新节点耗时。
+        ConnectClickTiming retryPick = new ConnectClickTiming(1000);
+        retryPick.beginRound();
+        retryPick.dialing(2000);
+        retryPick.picked(2200);
+        retryPick.nodesRefreshed(1500);
+        retryPick.picked(9000);
+        retryPick.connected(12000);
+        String rp = retryPick.finish(12100, true, false);
+        require(rp.contains("节点准备 200ms"), rp);
+        require(rp.contains("刷新节点 1500ms"), rp);
+        require(rp.contains("引擎连接 9800ms"), rp);
     }
 }

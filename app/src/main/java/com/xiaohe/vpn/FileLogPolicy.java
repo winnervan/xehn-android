@@ -63,9 +63,14 @@ final class FileLogPolicy {
     private static boolean isConnectTrace(String line) {
         return line.contains("端点命中")
                 || line.contains("前置交接后数据面")
+                || line.contains("前置交接探测")
                 || line.contains("摘掉端点")
                 || line.contains("摘除端点")
-                || line.contains("mixed-port 复核");
+                || line.contains("mixed-port 复核")
+                // 0.2.243：建 tun 耗时与「节点列表为空」（自动抓节点）都要能落盘，
+                // 否则「建tun等 542/877ms」拆不开是建 TUN 还是刷新节点。
+                || line.contains("establishTun 耗时")
+                || line.contains("节点列表为空");
     }
 
     private static boolean isConnectFailure(String line) {

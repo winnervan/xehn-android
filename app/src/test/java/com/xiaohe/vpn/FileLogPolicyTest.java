@@ -62,6 +62,13 @@ public final class FileLogPolicyTest {
                 FileLogPolicy.Category.CONNECT_TRACE);
         keep("[tunnel] mixed-port 复核通过：中继 jp-1.2.3.4 其实在转发（delay 接口误判）",
                 FileLogPolicy.Category.CONNECT_TRACE);
+        // 0.2.243：探测汇总 / establishTun 耗时 / 节点列表为空。
+        keep("[tunnel] 前置交接探测：总用时 2498ms（就绪等待 2000ms，探测 1 次，窗口 2500ms）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[vpn] establishTun 耗时 542ms（fd=215，MTU=1160，forMihomo=true）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("[vpn] 节点列表为空，先自动抓取一次（不用手动刷新）…",
+                FileLogPolicy.Category.CONNECT_TRACE);
 
         // 正常测速（含跳过/无候选）不落盘。
         drop("后台测速：当前 jp-a 1.0 MB/s，同国候选 jp-b 3.0 MB/s（候选/当前 3.0 倍）；" +
