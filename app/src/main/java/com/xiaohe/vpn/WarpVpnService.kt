@@ -2702,10 +2702,17 @@ class WarpVpnService : VpnService() {
         val ms = (System.nanoTime() - started) / 1_000_000
         EngineBridge.note(
             "[vpn] establishTun 耗时 ${ms}ms（fd=$fd，MTU=${tunMtuFor(proto, psiphon, s, forMihomo)}，" +
-                "forMihomo=$forMihomo）"
+                "forMihomo=$forMihomo" +
+                // 0.2.244（审计 P1-a）：复连 596–930ms vs 首连 19ms，差别只可能在
+                // 「落到第几组候选」「最后一组前那 400ms 等待」上，必须写在这一行里。
+                (if (lastTunHit.isNotEmpty()) "，$lastTunHit" else "") + "）"
         )
         return fd
     }
+
+    /** 0.2.244：最近一次 establishTunRaw 命中的候选组与耗时（写进上面的耗时行）。 */
+    @Volatile
+    private var lastTunHit: String = ""
 
     private fun establishTunRaw(
         s: AppSettings,
@@ -2751,11 +2758,21 @@ class WarpVpnService : VpnService() {
             add(TunVariant(tunV4, false, "不带 v6，等旧接口回收后重试"))
         }
         var last: Throwable? = null
+        lastTunHit = ""
         for ((i, v) in variants.withIndex()) {
+            // 0.2.244（审计 P1-a）：逐组计时。原来只有整次 establishTun 一个总数，
+            // 首连 19ms、复连 596–930ms 的差额落在哪一组、哪一步，日志里没有落点。
+            val groupStart = System.nanoTime()
+            var sleptMs = 0L
             if (i == variants.size - 1) {
                 // 最后一组先等 400ms：系统回收旧 tun 是异步的，紧接着 establish
                 // 就是日志里那串「连续 Cannot set address」的成因。
+                val sleepStart = System.nanoTime()
                 runCatching { Thread.sleep(400) }
+                sleptMs = (System.nanoTime() - sleepStart) / 1_000_000
+                EngineBridge.note(
+                    "[vpn] 最后一组前等旧 tun 接口回收 ${sleptMs}ms（第 ${i + 1}/${variants.size} 组 ${v.label}）"
+                )
             }
             try {
                 val b = Builder()
@@ -2806,16 +2823,22 @@ class WarpVpnService : VpnService() {
                     "[vpn] 系统 VPN 已启用（tun fd=$fd, MTU=$mtu" +
                         (if (i > 0) "，第 ${i + 1} 组：${v.label}" else "") + "）"
                 )
+                lastTunHit = "命中第 ${i + 1}/${variants.size} 组（${v.label}）" +
+                    "本组 ${(System.nanoTime() - groupStart) / 1_000_000}ms" +
+                    (if (sleptMs > 0) "，其中等待 ${sleptMs}ms" else "")
                 return pfd.fd
             } catch (t: Throwable) {
                 last = t
                 EngineBridge.note(
                     "[vpn] establish 失败（${i + 1}/${variants.size} ${v.label}）：" +
                         "${t.javaClass.simpleName}: ${t.message}" +
+                        "（本组 ${(System.nanoTime() - groupStart) / 1_000_000}ms" +
+                        (if (sleptMs > 0) "，其中等待 ${sleptMs}ms" else "") + "）" +
                         if (i + 1 < variants.size) "，换下一组再试" else ""
                 )
             }
         }
+        lastTunHit = "${variants.size} 组全部未成，最后一次：${last?.javaClass?.simpleName}: ${last?.message}"
         EngineBridge.note("[vpn] establish 异常: ${last?.message}")
         return -1
     }

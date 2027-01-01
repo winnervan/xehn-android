@@ -76,7 +76,9 @@ final class FileLogPolicy {
                 || line.contains("前置心跳")
                 // 0.2.244（审计 P0-b）：「前置就绪」两行是就绪等待能不能对账的唯一落点
                 // （成功带轮询次数/单次预算/前几次原因，等满窗口也留下原因）。
-                || line.contains("前置就绪");
+                || line.contains("前置就绪")
+                // 0.2.244（审计 P1-a）：复连建 tun 慢，先看有没有撞那 400ms 固定等待。
+                || line.contains("等旧 tun 接口回收");
     }
 
     private static boolean isConnectFailure(String line) {
