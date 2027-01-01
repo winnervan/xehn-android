@@ -3,6 +3,39 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.239
+
+### 修复（按 AI Studio 连接困难审计建议）
+- **冷启动预算放宽到 26s**：`nativeWARPModeColdBudget = 26s`、
+  `nativeWARPHandshakeTimeoutCold = 3.5s`（缓存命中仍 15s / 2.5s）。
+  15s 总预算扣掉出口握手与校验后，WARP 前置只剩 ≈5.75s，2.5s 单端点
+  握手只够试 2 个端点。另把缓存命中的内核预算 `nativeCachedBudget`
+  9.8s → **14.3s**，让「缓存命中保留 15s」真正生效。
+- **候选握手 5 路滑动窗口 + 总预算 13s**：16 路齐发改成同时最多 5 条
+  预热、有候选返回就补下一条（`nativeWarmupConcurrency = 5`），总预算
+  `nativeWarmupTotalBudget` 8s → **13s**，不再误杀 8–12s 才握上手的节点。
+- **WARP 桥候选补回 TCP 自救**：`buildWARPOpenVPNEgress` 先解析全部候选，
+  再 `orderCandidatesByProto(..., tcpFallbackWanted())`，最后才截断到 16 个
+  （原来边解析边截断，UDP 被限时 TCP 永远进不了候选）。
+- **握手成功但 delay 失败不再直接放弃**：总预算用尽时，若本轮有「已握手且
+  未反复重握手、delay 接口本身未坏」的证据，再给 mixed-port
+  **3s 复核窗口**（`nativeMixedPortRecheckWindow`），成功即放行。
+- **连接期不再被测速拖慢**：`warp.Dial` 的 `MinSpeedBps` 置 0（连接后再由
+  后台测速/自动换点评估）；`egressTopUpPool` 跳过失败记忆/凭据冷却中的节点、
+  锁定国家时**不跨区补位**；App 侧死节点跳过窗 `DEAD_SKIP_MS` 30m → **10m**；
+  `OpenVpnNodePicker` 截断时给 TCP 保留 4 个名额（`withTcpQuota`）。
+
+### 验证
+- 本地 `go test -count=1 ./...`、`go vet ./...` 通过。
+- 更新：`TestNativeRoundHardDeadline`（26s/15s）、
+  `TestCandidateBudgetPreservesQuickCheck`（13s）、
+  `TestCandidateWarmupTotalBudgetCapsAt13s`、
+  `TestBuildWARPOpenVPNEgressTopsUpFromPoolWithinCountry`、
+  `TestBuildNativeOpenVPNEgressTopsUpFromPoolWithinCountry`（同国上限 12 个）、
+  `TestWarmupAndConnectBudgetsPinned`（新增冷启动常量与并发 5）、
+  `TestWARPEgressHandshakeTimeoutIs2500ms`（冷启动 3.5s + MinSpeedBps 0）。
+- Kotlin / APK 由 CI 编译验证（本地无 Android SDK）；本版未打 tag。
+
 ## 0.2.238
 
 ### 修复（按 2026-12-31 源码审计建议）
