@@ -38,8 +38,16 @@ const (
 	// 已经耗掉一大半的合并窗上：真机 #3 的「等待 2001ms + 探测 1 次」整段 3075ms
 	// 里，那次心跳什么时候开始、走了多久，日志里一个字都没有 —— 因为超时是被
 	// 整轮 ctx 掐的，返回值是 Unknown，连耗时都没人记。
-	// 给它一条独立的 1500ms 预算：判据只看这条 ctx，耗时也能如实带出来。
-	frontProbeNowTimeout = 1500 // 毫秒
+	// 给它一条独立的预算：判据只看这条 ctx，耗时也能如实带出来。
+	//
+	// **0.2.244 回归修复（真机）**：初版给 1500ms，被 ProbeProxyDelayContext 的
+	// 「留 100ms 余量」裁成 1400ms，内核的 /delay 在 1400–1412ms 回 504 → 被当成
+	// frontProbeDead，11 次心跳全判死并摘端点，成功率 5/5 → 3/5。
+	// 而熬过 690–733ms 的 3 次（实测 /delay 174/204/169ms）都连上了，说明前置
+	// 此时只是**慢**（冷启握手 ~1.5–1.7s），不是死。
+	// 预算必须比探测自己的 frontHeartbeatTimeout(2500ms) 多留出余量，才能保证
+	// 那次探测不被裁短 —— 否则「没测出延迟」测的是我们的耐心，不是前置。
+	frontProbeNowTimeout = 2700 // 毫秒
 
 	// frontLaggyMs 是「前置在抖」的延迟门槛（0.2.169）。
 	//
@@ -255,6 +263,12 @@ type frontWatch struct {
 	portOK   int
 	portFail int
 
+	// clipped 记「预算被裁短、压根没测出结论」的次数（0.2.244 真机回归修复）。
+	//
+	// 与 portFail 一样**不计入 ok/fail/streak**：预算不够时我们什么都没测到，
+	// 不能拿它当「前置不通」的证据去摘端点。
+	clipped int
+
 	// apiPort 是**当前**这颗 mihomo 内核的 REST 端口（0.2.177）。
 	//
 	// 真机 0.2.176 的原文（这就是这一版要修的东西）：
@@ -410,6 +424,7 @@ func (w *frontWatch) resetSessionLocked() {
 	w.idleReported = false
 	w.portOK = 0
 	w.portFail = 0
+	w.clipped = 0
 	w.unresolved = false
 	w.floodFired = false
 }
@@ -663,10 +678,23 @@ func (w *frontWatch) probeNow(ctx context.Context, apiPort int) (frontProbeState
 	if w == nil || apiPort <= 0 {
 		return frontProbeUnknown, 0
 	}
-	// 0.2.244（审计 P0-a）：派生出自己的 1500ms 预算，判定改看 pctx ——
+	// 0.2.244（审计 P0-a）：派生出自己的预算，判定改看 pctx ——
 	// 整轮 ctx 还剩多少不再决定这次心跳能测多久。
 	pctx, pcancel := context.WithTimeout(ctx, frontProbeNowTimeout*time.Millisecond)
 	defer pcancel()
+
+	// 0.2.244 真机回归修复：这次探测实际能用多久 = min(自己的预算, 整轮还剩下的)。
+	// 只要比 frontHeartbeatTimeout 短，ProbeProxyDelayContext 就会把内核的 /delay
+	// timeout 裁短（留 100ms 余量）—— 那时「没测出延迟」只能说明**我们给的时间
+	// 不够**，不能判死。必须先把这种情况认出来，否则又是 1400ms 一批误杀。
+	budget := frontProbeNowTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		if left := int(time.Until(dl).Milliseconds()); left < budget {
+			budget = left
+		}
+	}
+	clipped := budget < frontHeartbeatTimeout+100
+
 	start := time.Now()
 	msg, ms, err := subout.ProbeProxyDelayContext(pctx,
 		apiPort, subout.WarpBaseName, subout.TraceURLByIP, frontHeartbeatTimeout)
@@ -680,11 +708,33 @@ func (w *frontWatch) probeNow(ctx context.Context, apiPort int) (frontProbeState
 		return frontProbeUnknown, hbMS
 	}
 	ok := err == nil && ms > 0
+	if !ok && clipped {
+		w.noteClipped(msg, err, budget)
+		return frontProbeUnknown, hbMS
+	}
 	w.note(ms, msg, err)
 	if ok {
 		return frontProbeOK, hbMS
 	}
 	return frontProbeDead, hbMS
+}
+
+// noteClipped 记一次「预算被裁短、没测出结论」：单独一行、**不计入心跳成败**。
+func (w *frontWatch) noteClipped(msg string, err error, budget int) {
+	if msg == "" {
+		if err != nil {
+			msg = err.Error()
+		} else {
+			msg = "内核回 0ms（未测出延迟）"
+		}
+	}
+	w.mu.Lock()
+	w.clipped++
+	n := w.clipped
+	w.mu.Unlock()
+	w.report(fmt.Sprintf(
+		"[front] 前置心跳被裁切超时（第 %d 次，预算只剩 %dms < %dms）：%s —— 不计入心跳成败，不判死（0.2.244）",
+		n, budget, frontHeartbeatTimeout+100, msg))
 }
 
 // notePortDown 记一次「控制器不可达」：单独一行、**不计入心跳成败**。
@@ -754,7 +804,9 @@ func (w *frontWatch) summary() string {
 	defer w.mu.Unlock()
 	// 只有自愈次数、没有任何心跳和存活计数时**也要打**（0.2.180）：
 	// 「重握手 0 次、另有 3 次自愈」是一个结论，不能因为 flaps 为 0 就整行消失。
-	if w.rounds == 0 && w.flaps == 0 && w.healedFlaps == 0 {
+	// 0.2.244：只有「预算被裁短」这一条账时也要打 —— 不然那几次心跳在日志里
+	// 连落点都没有，只剩「心跳 0/0 通」的空行。
+	if w.rounds == 0 && w.flaps == 0 && w.healedFlaps == 0 && w.clipped == 0 {
 		return ""
 	}
 	// 0.2.224：同时打两个口径。flaps 是已销账（自愈会回退），rawFlaps 是会话
@@ -769,6 +821,10 @@ func (w *frontWatch) summary() string {
 	if w.portFail > 0 {
 		// 有端口失效时**必须写出来**：否则「心跳 4/6 通」会被读成「前置有两次不通」。
 		base += fmt.Sprintf("；另有 %d 次没问到（控制器不可达，不计）", w.portFail)
+	}
+	if w.clipped > 0 {
+		// 同上：预算被裁短的那些既不是通也不算不通，不写出来就会凭空少几次。
+		base += fmt.Sprintf("；另有 %d 次预算被裁短没测出结论（不计）", w.clipped)
 	}
 	if w.slowStreak >= 2 {
 		base += fmt.Sprintf("；连续慢/失败 %d 次", w.slowStreak)
