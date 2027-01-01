@@ -3,6 +3,43 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.240
+
+### 修复（按 AI Studio 第二轮连接审计 5 条）
+- **缓存端点超时不再吞掉重试（P0）**：`probeWarpBaseDataPlane` 的窗口用尽
+  （frontDeadline）现在包成 `errWarpBaseNoDataPlane`（同时保留
+  `context.DeadlineExceeded` 的 `%w` 链），上层才会摘掉坏端点并换端点重来；
+  整轮预算统一给 26s，缓存命中的首轮仍由 `nativeCachedBudget`（14.3s）与
+  per-try `frontDeadline` 掐在 15s 内，缓存失败后的重试轮自动切 26s / 3.5s。
+- **前置双 WireGuard 握手去掉（P0）**：新增 `warp.Options.SkipPreferVerify`：
+  首轮有可交内核 wireguard 出站的缓存端点时，`warp.Dial` 不再做 netstack
+  握手+出口验证，直接交端点给内核做**单次** mihomo 握手探测；探测失败
+  （errWarpBaseNoDataPlane）下一轮走完整试检（netstack 握手验证）。
+- **1s 出口快判改异步（P1）**：删掉 `confirmEgressDataPlaneQuick` 同步等待，
+  连上即放行；出口 trace 复核由 `markNativeEgressReady` 的后台任务完成，
+  warp=on / 国家不符写 `egressLeak` 熔断。`nativeExitReserve` 7s→6s，
+  `nativeCandidateBudget` 不再预留 1s。
+- **连接外围计时 + 测速后台化（P1）**：`ConnectClickTiming` 新增预注册 /
+  建tun等 / 拨号到连上 三项分项；连接后的 `measureExitBps()` 与按速选点逻辑
+  移出 connectLoop，改由可取消的后台协程 `postConnectSpeedJob` 跑
+  （`assessPostConnectSpeed`，换点仍走 `scheduleAutoSpeedSwitch` 重建流程，
+  一次连接周期最多 3 次）；连接后测速在**计费网络**（isMeteredNetwork）跳过。
+- **关键日志白名单 + 出站瘦身（P1/P2）**：`FileLogPolicy` 新增
+  `CONNECT_TRACE` 分类，落盘「端点命中 / 前置交接后数据面 / 摘掉端点 /
+  mixed-port 复核」四类单句摘要；`nativeEgressAltCount` 15→7（8 个候选，
+  并发仍 5 路），降低成功轮 goroutine 开销。
+
+### 验证
+- 本地 `gofmt`、`go vet`、`go test -count=1 ./...` 全绿；新增
+  `TestFrontProbeTimeoutWrapsNoDataPlane`；更新
+  `TestCandidateBudgetPreservesQuickCheck`、`TestNativeEgressParallelSlotsAreEight`、
+  两个补位池测试（8 个候选）、`TestEgressProbeVerifyNoReset`、
+  `TestEgressQuickVerifyTimeoutReleasesThenFusesOnlyOnLeak`、
+  异步熔断测试、`TestAutoSpeedWatchWiring`、`TestWARPEgressHandshakeTimeoutIs2500ms`。
+- 纯 JVM 测试本地用 `javac`/`java` 跑过 `ConnectClickTimingTest`、
+  `FileLogPolicyTest`；Kotlin / APK 由 CI 编译验证。
+- 未打 tag、未发 Release。
+
 ## 0.2.239
 
 ### 修复（按 AI Studio 连接困难审计建议）
