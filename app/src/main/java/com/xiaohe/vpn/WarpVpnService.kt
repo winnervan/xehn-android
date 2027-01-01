@@ -413,6 +413,8 @@ class WarpVpnService : VpnService() {
     private var autoSpeedGeneration = -1L
     /** 0.2.240：连接后测速/按速选点的后台协程（可被新连接或断开取消）。 */
     private var postConnectSpeedJob: Job? = null
+    /** 0.2.241：本地凭据已有时与建 tun 并行的预注册任务（connect 前会 join）。 */
+    private var pendingPrepareJob: Job? = null
     /** 0.2.240：一次连接周期内按速换点的次数与择优记忆（用户点击时清零）。 */
     private var speedAssessSwitches = 0
     private var speedAssessBestBps = 0L
@@ -585,6 +587,8 @@ class WarpVpnService : VpnService() {
         autoSpeedSwitchJob = null
         postConnectSpeedJob?.cancel()
         postConnectSpeedJob = null
+        pendingPrepareJob?.cancel()
+        pendingPrepareJob = null
         if (cancelJob) {
             connectJob?.cancel()
             connectJob = null
@@ -641,7 +645,25 @@ class WarpVpnService : VpnService() {
                 // 路由进还没通的隧道，注册域名会解析失败（真机日志里 MASQUE 就卡
                 // 在这一步：lookup api.cloudflareclient.com: no such host）。
                 prepareJob = scope.launch {
-                    val ready = settings.isSubscription || withContext(Dispatchers.IO) {
+                    if (settings.isSubscription) {
+                        click.prepared(android.os.SystemClock.elapsedRealtime())
+                        startConnect(intent, click)
+                        return@launch
+                    }
+                    if (hasLocalAccountCredentials(proto)) {
+                        // 0.2.241（审计 P1）：已有有效本地凭据时，预注册（本地读取 +
+                        // 加载前置专用账号）与建 tun 并行，不再先串行等它完成
+                        // （真机首连冷启 预注册 1369ms）。预注册完成前 connectLoop 不会
+                        // 发 e.connect（见 connectLoop 开头的 join）。
+                        pendingPrepareJob = scope.launch(Dispatchers.IO) {
+                            val ok = EngineBridge.prepareAccounts(this@WarpVpnService, proto)
+                            if (!ok) EngineBridge.note("[vpn] 后台预注册失败（连接时由引擎再试）")
+                        }
+                        click.prepared(android.os.SystemClock.elapsedRealtime())
+                        startConnect(intent, click)
+                        return@launch
+                    }
+                    val ready = withContext(Dispatchers.IO) {
                         EngineBridge.prepareAccounts(this@WarpVpnService, proto)
                     }
                     if (!ready) {
@@ -687,7 +709,7 @@ class WarpVpnService : VpnService() {
     private fun switchProto(intent: Intent) {
         val e = EngineBridge.peek()
         if (e == null) {
-            startConnect(intent)
+            scope.launch { startConnect(intent) }
             return
         }
         val target = intent.getStringExtra(EXTRA_PROTO) ?: SettingsStore.load(this).proto
@@ -710,7 +732,15 @@ class WarpVpnService : VpnService() {
     }
 
     // 仅真实点击携带 click；热切换及看门狗重建不能冒充下一次点击。
-    private fun startConnect(intent: Intent?, click: ConnectClickTiming? = null) {
+    //
+    // 0.2.241（审计 P0）：建 tun（establishTun）+ e.set*() + refresh 原来在主线程
+    // 同步跑（真机 退出重连 建tun等 1986ms）。整段移到 IO；调用方只保留
+    // startForegroundSafely()（在 onStartCommand / switchProto 里）。
+    private suspend fun startConnect(intent: Intent?, click: ConnectClickTiming? = null) {
+        withContext(Dispatchers.IO) { startConnectBlocking(intent, click) }
+    }
+
+    private fun startConnectBlocking(intent: Intent?, click: ConnectClickTiming? = null) {
         val e = EngineBridge.engineOrCreate(this)
         val s = SettingsStore.load(this)
         // 本轮代数：所有异步收尾（取消、异常、订阅出口）都要带上它，
@@ -1256,6 +1286,9 @@ class WarpVpnService : VpnService() {
         preferNodeId: String = "",
         autoSpeedSwitch: Boolean = false,
     ) {
+        // 0.2.241：本地凭据已有时预注册与建 tun 并行；发 connect 前等它完成。
+        pendingPrepareJob?.join()
+        pendingPrepareJob = null
         if (!openvpn) {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
             // 「关着 OpenVPN」的连接仍然走节点（最难查的那种残留）。
@@ -1483,13 +1516,31 @@ class WarpVpnService : VpnService() {
                     EngineBridge.note("[vpn] WARP 账号已重置，允许一次新的连接尝试")
                 }
                 // 0.2.228：断网恢复过渡期的首次恢复尝试失败不占 3 节点名额。
-                // 刚等完物理网络恢复、首轮预热跑完，这次失败属于过渡态而非节点结论。
-                // 只免一次，避免恢复期薄弱时无限免额。
-                if (recoveryFreePending) {
+                //
+                // 0.2.241（审计 P1）：只在确有本地会话失效或前置异常时才消费这份免额。
+                // 真机第 3 次点击前置 164ms 完全健康、候选 12208ms 全灭，却被标成
+                // 「恢复过渡期」白免一次名额 —— 那是节点的结论，不是过渡态。
+                val frontAbnormal = snap.localSessionFailure || msg.contains("前置")
+                if (recoveryFreePending && frontAbnormal) {
                     recoveryFreePending = false
                     if (!freeRetry) attempts = (attempts - 1).coerceAtLeast(0)
                     freeRetry = true
                     EngineBridge.note("[vpn] 本地失效恢复过渡期：首次恢复尝试失败不占节点名额")
+                }
+                // 0.2.241（审计 P1）：前置健康、整批候选全灭 → 下一次直接试 TCP 候选，
+                // 别让下一轮又从头赌一批 UDP（引擎同时已写入 TCP 优先标记）。
+                if (!freeRetry && preferId == null && !frontAbnormal && isAllCandidatesDead(msg)) {
+                    val tcpNext = ranked.firstOrNull {
+                        it.id !in tried && it.id != first.id &&
+                            it.proto.startsWith("tcp", ignoreCase = true)
+                    }
+                    if (tcpNext != null) {
+                        preferId = tcpNext.id
+                        EngineBridge.note(
+                            "[vpn] 候选整批没通过且前置健康：下次直接试 TCP 候选 " +
+                                OpenVpnNodePicker.slotLabel(nodes, tcpNext)
+                        )
+                    }
                 }
                 // 0.2.226：本地会话/socket 失效（旧 socket 已关闭 / 网络不可达）
                 // 不是节点的结论：先彻底收掉旧 tun/内核再重建，且不消耗节点名额。
@@ -1653,6 +1704,21 @@ class WarpVpnService : VpnService() {
             }
         }
     }
+
+    /** 本地是否已有可用的 WARP 凭据（与 EngineBridge.prepareAccountsOnFirstLaunch 同口径）。 */
+    private fun hasLocalAccountCredentials(proto: String): Boolean {
+        val dir = java.io.File(filesDir, "engine")
+        if (!java.io.File(dir, "account.json").isFile) return false
+        if (proto.startsWith("masque") && !java.io.File(dir, "masque.json").isFile) return false
+        if (proto == "wwarp" && !java.io.File(dir, "outer.json").isFile) return false
+        return true
+    }
+
+    /** 引擎报「整批候选没通过」的文案判据（前置健康时用它切 TCP 候选）。 */
+    private fun isAllCandidatesDead(msg: String): Boolean =
+        msg.contains("候选握手总预算") ||
+            msg.contains("都没能开始转发") ||
+            msg.contains("没能在预算内通过握手")
 
     /** 计费网络（移动数据）上跳过连接后的测速。 */
     private fun isMeteredNetwork(): Boolean {
