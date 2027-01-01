@@ -1497,7 +1497,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 	// 传进 goroutine 避免闭包外层的 nodeID 在重连时被改指。
 	go func(mixed int, nodeID string) {
 		// 写入用同一个闭包：两段式（0.2.150）里第一段先把结果落盘，第二段只是补细节。
-		apply := func(ip, country, leak string) {
+		apply := func(ip, country, leak, warp string) {
 			if ip == "" {
 				return
 			}
@@ -1514,7 +1514,7 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 				// 125.139.176.169（节点）→ 125.139.176.170（出口）判成了回退，
 				// 熔断把一条完全正常的家宽链路掐了三次。现在只认「国家不同」，
 				// 同一 /24 与同国不同段都放行。
-				if leek := egressLeakFor(ip, country, nodeID); leek != "" {
+				if leek := egressLeakFor(ip, country, nodeID, warp); leek != "" {
 					b.subEgressLeak = leek
 				} else {
 					b.subEgressLeak = leak
@@ -1531,12 +1531,12 @@ func (b *warpBackend) markNativeEgressReady(nodeID string) {
 				// 这条信号比「IP 和节点不一致」更早、更直接（0.2.150）。
 				leak = "出口 trace 报 warp=on（流量走了前置 WARP，中继没在转发）"
 			}
-			apply(trace.IP, trace.Country, leak)
+			apply(trace.IP, trace.Country, leak, trace.Warp)
 		}
 		// 第二段：尽力补运营商 / 线路类型（家宽还是机房只能由 ip-api 的域名查）。
 		// 这一段要 DNS，可能失败 —— 失败就保留第一段的结果，不清空。
 		if rich, err := subout.FetchEgressInfo(mixed, 10*time.Second); err == nil && rich.IP != "" {
-			apply(rich.IP, rich.Country, "")
+			apply(rich.IP, rich.Country, "", "")
 		}
 	}(ports.mixed, nodeID)
 }
@@ -1619,7 +1619,7 @@ func (b *warpBackend) confirmEgressDataPlane(
 			}
 			// 回退判据统一在 egress_leak.go（0.2.164）：这里只负责把「同一 /24 的
 			// 家宽相邻地址」放过去，别再把正常节点喊成回退。
-			if leek := egressLeakFor(trace.IP, trace.Country, nodeID); leek != "" {
+			if leek := egressLeakFor(trace.IP, trace.Country, nodeID, trace.Warp); leek != "" {
 				report(fmt.Sprintf("OpenVPN 出口：数据已通但 %s", leek))
 			} else if want != "" && trace.IP != want {
 				report(fmt.Sprintf(
@@ -1655,7 +1655,7 @@ func (b *warpBackend) confirmEgressDataPlane(
 		}
 		return err
 	}
-	if leek := egressLeakFor(info.IP, info.Country, nodeID); leek != "" {
+	if leek := egressLeakFor(info.IP, info.Country, nodeID, ""); leek != "" {
 		// 数据能通，但出口不是这个节点所在国家 —— 属于回退，交给上层熔断处理，
 		// 这里只报告（换中继也不解决前置回退）。
 		report(fmt.Sprintf("OpenVPN 出口：数据已通但 %s", leek))

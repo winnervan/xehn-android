@@ -26,7 +26,7 @@ func TestEgressLeakSlash24IsNotLeak(t *testing.T) {
 		{"kr-175.214.80.206-40862", "175.214.80.207", "KR"},
 	}
 	for _, c := range cases {
-		if got := egressLeakFor(c.exitIP, c.exitCountry, c.nodeID); got != "" {
+		if got := egressLeakFor(c.exitIP, c.exitCountry, c.nodeID, ""); got != "" {
 			t.Errorf("节点 %s 出口 %s (%s) 被误判成回退：%q —— 这会让熔断掐断一条正常链路",
 				c.nodeID, c.exitIP, c.exitCountry, got)
 		}
@@ -38,11 +38,11 @@ func TestEgressLeakSlash24IsNotLeak(t *testing.T) {
 // 家宽节点的出网地址经常根本不在同一段（运营商 NAT / 多出口 / 拨号池）。
 // 只要国家对得上，就不能当回退 —— 否则熔断会继续误杀，只是换成另一种 IP 形态。
 func TestEgressLeakSameCountryOtherSubnet(t *testing.T) {
-	if got := egressLeakFor("121.130.55.7", "kr", "kr-125.139.176.169-995"); got != "" {
+	if got := egressLeakFor("121.130.55.7", "kr", "kr-125.139.176.169-995", ""); got != "" {
 		t.Fatalf("同属 KR 的不同网段被误判成回退：%q", got)
 	}
 	// 大小写不该影响判断：节点 id 小写、trace 的 loc 大写是最常见的组合。
-	if got := egressLeakFor("121.130.55.7", "KR", "kr-125.139.176.169-995"); got != "" {
+	if got := egressLeakFor("121.130.55.7", "KR", "kr-125.139.176.169-995", ""); got != "" {
 		t.Fatalf("大小写不同就判回退：%q", got)
 	}
 }
@@ -56,7 +56,7 @@ func TestEgressLeakSameCountryOtherSubnet(t *testing.T) {
 // 用户要的是「家宽出口躲风控」。顶着日本家宽的名字、实际从中国电信出去，
 // 比慢严重得多 —— 所以放宽 ② 的同时，这一档一个都不能松。
 func TestEgressLeakStillCatchesRealRollback(t *testing.T) {
-	got := egressLeakFor("116.18.91.65", "CN", "jp-118.240.250.95-1343")
+	got := egressLeakFor("116.18.91.65", "CN", "jp-118.240.250.95-1343", "")
 	if got == "" {
 		t.Fatal("真回退（JP 节点却从 CN 出去）没被抓住：这条链路会被静默放行")
 	}
@@ -86,7 +86,7 @@ func TestEgressLeakNoEvidenceMeansNoVerdict(t *testing.T) {
 		{"节点 id 没有国家前缀", "1.2.3.4", "CN", "125.139.176.169-995"},
 	}
 	for _, c := range cases {
-		if got := egressLeakFor(c.exitIP, c.exitCountry, c.nodeID); got != "" {
+		if got := egressLeakFor(c.exitIP, c.exitCountry, c.nodeID, ""); got != "" {
 			t.Errorf("%s：信息不全却给出了回退结论 %q —— 无证据就放行", c.name, got)
 		}
 	}
@@ -128,6 +128,30 @@ func TestNodeCountryFromID(t *testing.T) {
 	for _, in := range []string{"", "-1.2.3.4-443", "abc-1.2.3.4-443", "k-1.2.3.4-443", "125.139.176.169-995"} {
 		if got := nodeCountryFromID(in); got != "" {
 			t.Errorf("%q → %q，取不出国家时应为空", in, got)
+		}
+	}
+}
+
+// TestEgressLeakCarriesWarpVerdict 钉住 0.2.245 真机那一例：国家不符的结论里
+// 必须带 warp=，让「真回退到前置 WARP」和「中继出口与 GeoIP 库不一致」分得开；
+// 同时判定本身不因 warp 改变（三档都仍判回退，测试不变弱）。
+func TestEgressLeakCarriesWarpVerdict(t *testing.T) {
+	const exitIP, exitCountry, nodeID = "14.241.241.129", "VN", "kr-183.101.245.95-443"
+	on := egressLeakFor(exitIP, exitCountry, nodeID, "on")
+	if !strings.Contains(on, "warp=on") || strings.Contains(on, "warp=off") {
+		t.Fatalf("warp=on 的结论没写对：%q", on)
+	}
+	off := egressLeakFor(exitIP, exitCountry, nodeID, "off")
+	if !strings.Contains(off, "warp=off") {
+		t.Fatalf("warp=off 的结论没写对：%q", off)
+	}
+	unknown := egressLeakFor(exitIP, exitCountry, nodeID, "")
+	if !strings.Contains(unknown, "warp=未取到") {
+		t.Fatalf("没拿到 warp= 时应写明未知：%q", unknown)
+	}
+	for _, warp := range []string{"on", "off", "", "ON", " off "} {
+		if egressLeakFor(exitIP, exitCountry, nodeID, warp) == "" {
+			t.Fatalf("warp=%q 时国家不符仍应判回退（warp 只进文案，不改判定）", warp)
 		}
 	}
 }

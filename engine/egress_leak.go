@@ -43,7 +43,13 @@ import (
 //
 // 返回空串 = 正常（或没有证据）；非空 = 回退原因（上层据此熔断）。
 // 纯函数，便于用例把每一档都钉住 —— 这段判据直接决定用户能不能上网。
-func egressLeakFor(exitIP, exitCountry, nodeID string) string {
+//
+// warp 是 Cloudflare trace 的 warp= 取值（"on" / "off" / "" 未知；0.2.245 起）。
+// **只写进结论文案、不参与判定**：真机 0.2.244 有一次 14.241.241.129 (VN) 对
+// 183.101.245.95 (KR) 被按「疑似回退到 WARP/直连」熔断，但日志里没有 warp=，
+// 分不清是「真回退到前置 WARP」还是「中继出口与 GeoIP 库的国家不一致」。
+// 两者下一刀完全不同（前者查中继没在转发，后者查 GeoIP 判定），所以必须带上。
+func egressLeakFor(exitIP, exitCountry, nodeID, warp string) string {
 	want := nodeIPFromID(nodeID)
 	if want == "" || exitIP == "" {
 		// 没有可比的对象：跳过校验，而不是拿一个错的预期去比对。
@@ -68,11 +74,27 @@ func egressLeakFor(exitIP, exitCountry, nodeID string) string {
 	}
 	if !strings.EqualFold(exitCountry, cc) {
 		return fmt.Sprintf(
-			"出口 IP %s (%s) 与节点 %s (%s) 不是同一个国家（疑似回退到 WARP/直连）",
-			exitIP, exitCountry, want, cc)
+			"出口 IP %s (%s) 与节点 %s (%s) 不是同一个国家（%s）",
+			exitIP, exitCountry, want, cc, warpVerdictText(warp))
 	}
 	// 同国不同段：运营商 NAT、多出口，属正常。
 	return ""
+}
+
+// warpVerdictText 把 trace 的 warp= 翻译成「这段国家不符该怎么读」（0.2.245）。
+//
+//	warp=on   → 流量确实从 Cloudflare WARP 出去：真回退，中继没在转发
+//	warp=off  → 流量没走 WARP：不是 WARP/直连回退，是国家判定（中继出口 / GeoIP）不一致
+//	其它/空   → 没拿到证据，不下这个结论
+func warpVerdictText(warp string) string {
+	switch strings.ToLower(strings.TrimSpace(warp)) {
+	case "on":
+		return "warp=on：流量确实走了前置 WARP（真回退，中继没在转发）"
+	case "off":
+		return "warp=off：流量没走前置 WARP（不是 WARP/直连回退；国家不符来自中继出口或 GeoIP 判定）"
+	default:
+		return "warp=未取到：分不清是真回退还是中继 GeoIP 不一致"
+	}
 }
 
 // sameIPv4Slash24 判断两个地址是否落在同一个 /24。
