@@ -3,6 +3,18 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.251
+
+### 修复
+- **候选握手预算摘要的「已并行 N 路」用实际发射数**：`candidateWarmupSummary.spawned`
+  直接取了 `len(tasks)`，而上限 5 路的滑动窗口在 0 失败时只发射 5 路 ——
+  8 个候选会误报「已并行 8 路」。改为在 `launchMore()` 里随 `next++` 更新
+  （实际发射数）。`TestCandidateWarmupTotalBudgetCapsAt13s` 扩到 8 个候选并断言
+  「本轮候选 8 个」「已并行 5 路」。
+
+### 发版
+- 本版为定版：连接链路与 UI 收尾已完成，不再改超时/逻辑；打 tag `v0.2.251` 发 Release。
+
 ## 0.2.250
 
 ### 前置超时折中（2.5s + 2.0s）
