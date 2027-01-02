@@ -222,6 +222,14 @@ const (
 	frontProbeTries     = 3
 	frontProbeTimeoutMs = 2500
 
+	// frontFirstProbeMinWindow 是「合并窗口还剩多少才值得发第 1 次交接探测」的门槛（0.2.247）。
+	//
+	// 真机 0.2.246 #2/#3：就绪等待 2s 失败后合并窗只剩 ~499ms，仍旧发了第 1 次探测
+	// （ProbeProxyDelayContext 的 timeoutMs=2500 被裁成 ~399ms），注定 Timeout，
+	// 白丢 400ms 才轮到主动心跳（161/173ms）放行。窗口不足 1200ms 时直接跳过这次
+	// 探测进心跳 —— 心跳本来就是「前置此刻能不能过字节」的直接判据。
+	frontFirstProbeMinWindow = 1200 * time.Millisecond
+
 	// nativeWARPModeConnectBudget 是「WARP 前置 + OpenVPN 出口」这一整轮连接的总预算
 	// （0.2.230 起，0.2.234 收紧）。
 	//
@@ -421,8 +429,10 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			ms = readyMS
 			doProbe = false
 		case i == 1:
-			if time.Until(firstDeadline) < 200*time.Millisecond {
-				msg = "就绪等待已用满合并窗口"
+			if time.Until(firstDeadline) < frontFirstProbeMinWindow {
+				msg = fmt.Sprintf(
+					"就绪等待后剩余窗口不足 %dms，跳过这次注定超时的探测",
+					frontFirstProbeMinWindow/time.Millisecond)
 				doProbe = false
 			}
 		}
