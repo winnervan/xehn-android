@@ -3,6 +3,27 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.248
+
+### 改动（0.2.247 真机日志 2 处）
+- **P0 泄漏监控补 stopLeakWatch + 校验 generation，warp=off 区分真泄漏与 GeoIP 漂移**：
+  `invalidateConnect()` / `shutdown()` 补 `stopLeakWatch()`（该函数原先全仓库 0 处
+  调用，旧 collector 残留 → 真机连打 3 次完全相同的断熔）；`startLeakWatch()` 带上
+  `generation` 与节点 id，代数变了就不下结论。新增纯 JVM 分类器
+  `EgressLeakVerdict`：`warp=off` 且出口 IP ≠ **本机直连 IP**（VpnService.protect
+  绕隧道的 trace）→ 判**中继 GeoIP 漂移**，记死该节点并换下一个（不断熔）；
+  其余（warp=on / 出口=直连 / 没量到直连）仍按真泄漏断熔。
+  新增 `EgressLeakVerdictTest` 与 CI 步骤。
+- **P1 候选握手预算用尽行带候选与失败摘要**：`candidateWarmupBudgetError` 现在打印
+  「本轮候选 N 个，已并行 N 路，预热通过 X 个，失败 N 个：失败候选摘要（最多列 6 个）」，
+  用于确认 R1/R2 候选是否重叠；`FileLogPolicy` 放行「候选预热并行数」与
+  「候选握手总预算」。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿；
+  `EgressLeakVerdictTest` / `FileLogPolicyTest` 通过。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.247
 
 ### 背景
