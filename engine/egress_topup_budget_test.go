@@ -146,9 +146,17 @@ func TestCandidateWarmupTotalBudgetCapsAt13s(t *testing.T) {
 	apiPort, _ := strconv.Atoi(portStr)
 
 	b := &warpBackend{}
+	// 8 个候选、并发上限 5：预算到点时 0 失败 → 只发射了 5 路。
+	// 0.2.251：摘要里的「已并行 N 路」必须是实际发射数（5），不能写候选总数（8）。
 	cands := &nativeEgressCandidates{NodeIDs: []string{
 		"jp-1.1.1.1-1111",
 		"jp-2.2.2.2-2222",
+		"jp-3.3.3.3-3333",
+		"jp-4.4.4.4-4444",
+		"jp-5.5.5.5-5555",
+		"jp-6.6.6.6-6666",
+		"jp-7.7.7.7-7777",
+		"jp-8.8.8.8-8888",
 	}}
 	var mu sync.Mutex
 	var lines []string
@@ -173,5 +181,11 @@ func TestCandidateWarmupTotalBudgetCapsAt13s(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(joined, "候选握手总预算 13s 用尽") {
 		t.Fatalf("日志应明确说明预算用尽，实际：\n%s", joined)
+	}
+	if !strings.Contains(joined, "本轮候选 8 个") {
+		t.Fatalf("摘要应写本轮候选 8 个，实际：\n%s", joined)
+	}
+	if !strings.Contains(joined, "已并行 5 路") {
+		t.Fatalf("摘要的「已并行」应为实际发射数 5（不是候选总数 8），实际：\n%s", joined)
 	}
 }

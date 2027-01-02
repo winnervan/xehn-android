@@ -1060,7 +1060,6 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 	}
 	spawned := len(tasks)
 	sum.candidates = len(tasks)
-	sum.spawned = spawned
 	// 5 路滑动窗口：有候选失败就补下一个，最多同时 nativeWarmupConcurrency 条。
 	next, inflight := 0, 0
 	launchMore := func() {
@@ -1068,6 +1067,10 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 			t := tasks[next]
 			next++
 			inflight++
+			// 0.2.251：预算摘要里的「已并行 N 路」记**实际发射数**（滑动窗口上限
+			// 5 路时，8 个候选在 0 失败时只起了 5 路）。以前这里直接取 len(tasks)，
+			// 导致 0 失败时误报「已并行 8 路」。
+			sum.spawned = next
 			go func(t warmTask) {
 				// 每个候选只报自己的失败，不刷屏：成功/总败由主循环统一说。
 				err := b.warmupNativeOpenVPNQuiet(wctx, apiPort, t.exitName, t.nodeID, t.window)
