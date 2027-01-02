@@ -691,20 +691,25 @@ func (b *warpBackend) warmupNativeOpenVPNWindow(
 // warpBaseName 必须一致；那边未导出，这里单独写一份并加测试守住）。
 const warpBaseProxyName = "warp-base"
 
-// waitWarpBaseReady 至多等 2s，返回已验证的 /delay，0 交给有界的交接探测复核。
+// waitWarpBaseReady 至多等 3s，返回已验证的 /delay，0 交给有界的交接探测复核。
 //
 // 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
 // 就停在死态，所以仍需在并行出口之前确认前置可用。
 //
 // waitWarpBaseReadyPerTryMs 是就绪轮询里**每一次**探测的预算（0.2.244）。
 //
-// **必须是 2000ms**（0.2.244 真机回归修复）。这一版初读 0.2.244 的日志以为
-// 「就绪等待稳定 1700–1731ms」是轮询粒度太粗，把它降到 700ms —— 结果把成功率
-// 从 5/5 打到 3/5：冷启 warp-base 的 WireGuard 握手本身要 1.5–1.7s，700ms 会把
-// 还没握完的三次握手全部掐掉（真机 14/14 次「就绪等待未成，轮询 3 次，单次预算
-// 700ms，最后一次：内核回 0ms」）。1700–1731ms 就是拨号+握手的真实时长，不是
-// 探测粒度。真正的收益在 localAPITransport（连接池复用），不在预算。
-const waitWarpBaseReadyPerTryMs = 2000
+// 0.2.249（真机 #4/#5/#6 8.6.112.148:2408）：整个窗口与单次预算一起放宽到
+// 3000ms。真机这三轮都是「2000ms 被取消 → 立刻用前置心跳放行」，而心跳里
+// 等待握手的耗时是 839ms / 1649ms / 1340ms（RTT 只 197–246ms）——
+// 也就是说握手**正在完成**，却被 2s 窗口掐断、再从头问一次。给到 3s 让它
+// 在一次连续探测里落定，省掉重发的 0.8–1.65s。
+//
+// 0.2.244 的教训（不要再往回缩）：曾把它降到 700ms，冷启 1.5–1.7s 的握手被连掐
+// 三次，成功率 5/5 → 3/5。1700–1731ms 是真实握手时长，不是探测粒度。
+const waitWarpBaseReadyPerTryMs = 3000
+
+// warpBaseReadyWindow 是 waitWarpBaseReady 自己的等待窗（0.2.249：2s → 3s）。
+const warpBaseReadyWindow = 3 * time.Second
 
 // clipLogMsg 把错误文本截到 120 字符内：日志一行别被整串 goroutine/网络错误撑爆。
 func clipLogMsg(s string) string {
@@ -720,14 +725,14 @@ func (b *warpBackend) waitWarpBaseReady(parent context.Context, apiPort int, rep
 	if apiPort <= 0 {
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	ctx, cancel := context.WithTimeout(parent, warpBaseReadyWindow)
 	defer cancel()
 	started := time.Now()
 	attempt := 0
 	lastErr := ""
 	for ctx.Err() == nil {
 		// 轮换目标：前置（warp-base）是这条链上最容易被「目标自己跳转」冤枉的一环
-		// —— 它的握手窗口只有 2s/次，跳转带来的第二跳直接把它耗光（0.2.150）。
+		// —— 握手本身就要 1.5–1.7s，跳转带来的第二跳直接把它耗光（0.2.150）。
 		_, delay, perr := subout.ProbeProxyDelayContext(ctx, apiPort, warpBaseProxyName,
 			egressProbeURL(attempt), waitWarpBaseReadyPerTryMs)
 		attempt++

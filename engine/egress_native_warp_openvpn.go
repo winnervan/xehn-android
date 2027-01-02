@@ -218,9 +218,12 @@ const warpBridgeListen = "127.0.0.1:0"
 // 所以交接之后**先用内核自己去敲一下前置**（/proxies/warp-base/delay 到字面 IP），
 // 不通就换端点重来，而不是拿三个中继的 32 秒去试错。
 const (
-	frontHandoffTries   = 2
-	frontProbeTries     = 3
-	frontProbeTimeoutMs = 2500
+	frontHandoffTries = 2
+	frontProbeTries   = 3
+	// 0.2.249：合并窗 2.5s → 3s（与 waitWarpBaseReady 一起放宽）。真机 #4/#5/#6
+	// 的健康握手在 2s 被取消、随后心跳里 839/1649/1340ms 才落定 → 窗口太短会把
+	// 正在完成的握手掐断重发。
+	frontProbeTimeoutMs = 3000
 
 	// frontFirstProbeMinWindow 是「合并窗口还剩多少才值得发第 1 次交接探测」的门槛（0.2.247）。
 	//
@@ -526,10 +529,22 @@ func probeWarpBaseDataPlane(ctx context.Context, apiPort int, fw *frontWatch, wa
 			}
 			switch frontProbeVerdictOf(flaps, state) {
 			case frontProbeDeadFlaps:
+				// 0.2.249：attempts==0 时压根没发过探测（就绪等待用满窗口、直接进心跳），
+				// 不能再写成「第 1 次探测超时」——看日志的人会去找一次不存在的探测。
+				if attempts == 0 {
+					return fmt.Errorf(
+						"%w：就绪等待超时且内核已自报前置重握手 %d 次（会话已断，不再等剩余 %d 次）：%s",
+						errWarpBaseNoDataPlane, flaps, frontProbeTries-i, lastMsg)
+				}
 				return fmt.Errorf(
 					"%w：第 1 次探测超时，内核已自报前置重握手 %d 次（会话已断，不再等剩余 %d 次）：%s",
 					errWarpBaseNoDataPlane, flaps, frontProbeTries-i, lastMsg)
 			case frontProbeDeadHeartbeat:
+				if attempts == 0 {
+					return fmt.Errorf(
+						"%w：就绪等待超时且前置心跳也不通（整条链路在抖，不再等剩余 %d 次）：%s",
+						errWarpBaseNoDataPlane, frontProbeTries-i, lastMsg)
+				}
 				return fmt.Errorf(
 					"%w：第 1 次探测超时且前置心跳也不通（整条链路在抖，不再等剩余 %d 次）：%s",
 					errWarpBaseNoDataPlane, frontProbeTries-i, lastMsg)
@@ -1206,7 +1221,7 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 	//
 	// 不验的代价是真机实测出来的：前置「握手成功但不转发」时，三个中继会各自
 	// 用满 32 秒预热窗口然后一起判死（用户等了 41~44 秒、白等一轮），而前置自己
-	// 30 秒后才重握手恢复。这里 2.5 秒 × 3 次就能把这条坏会话挑出来，交给上层
+	// 30 秒后才重握手恢复。这里 3 秒 × 3 次（0.2.249 起）就能把这条坏会话挑出来，交给上层
 	// 换端点重来。
 	if warpBase != nil {
 		// 交接数据面探测属于「前置交接」（与 kernel 接管 tun 分开记账）。

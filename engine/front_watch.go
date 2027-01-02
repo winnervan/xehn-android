@@ -28,9 +28,11 @@ import (
 // 三个中继 Timeout 的那一刻，前置**已经死了**（心跳也失败、且内核在重握手），
 // 还是**前置活着、坏的是出口**（心跳通、内核没重握手）。两种情况的下一刀完全不同。
 const (
-	frontHeartbeatEvery   = 10 * time.Second
-	frontHeartbeatBudget  = 120 * time.Second
-	frontHeartbeatTimeout = 2500 // 毫秒，与交接后的首次验证同一个预算
+	frontHeartbeatEvery  = 10 * time.Second
+	frontHeartbeatBudget = 120 * time.Second
+	// 毫秒，单次前置心跳探测的预算。0.2.249 起交接合并窗与就绪窗都放宽到 3000ms，
+	// 心跳仍保持 2500ms（它要过的是一次普通 /delay，不需要等冷启握手）。
+	frontHeartbeatTimeout = 2500
 
 	// frontProbeNowTimeout 是 probeNow（交接探测里那次主动心跳）**自己的**预算（0.2.244）。
 	//
