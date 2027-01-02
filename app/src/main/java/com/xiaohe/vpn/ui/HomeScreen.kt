@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -152,10 +153,13 @@ fun HomeScreen(
     }
 
     var frozenLogs by remember { mutableStateOf<List<String>?>(null) }
+    var frozenLogIds by remember { mutableStateOf<List<Long>?>(null) }
     LaunchedEffect(settings.logAutoScroll, state.isConnected) {
         frozenLogs = if (settings.logAutoScroll) null else EngineBridge.state.value.logs
+        frozenLogIds = if (settings.logAutoScroll) null else EngineBridge.state.value.logIds
     }
     val shownLogs = frozenLogs ?: state.logs
+    val shownLogIds = frozenLogIds ?: state.logIds
 
     var showSelectorSheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
@@ -231,6 +235,7 @@ fun HomeScreen(
     if (showLogsSheet) {
         LogBottomSheet(
             logs = shownLogs,
+            logIds = shownLogIds,
             lang = lang,
             onDismiss = { showLogsSheet = false },
         )
@@ -1203,6 +1208,7 @@ private fun NodePickerSheet(
 @Composable
 private fun LogBottomSheet(
     logs: List<String>,
+    logIds: List<Long>,
     lang: String,
     onDismiss: () -> Unit,
 ) {
@@ -1274,6 +1280,12 @@ private fun LogBottomSheet(
         },
     ) {
         val visibleLogs = remember(logs) { logs.takeLast(HOME_LOG_TAIL).reversed() }
+        // 0.2.250：LazyColumn 用每行的单调 id 当 key（原来按位置，新行插到最前面
+        // 时整列都变 key）。id 与 logs 一一对应；长度对不上（快照竞态）就退回位置。
+        val visibleIds = remember(visibleLogs, logIds) {
+            val ids = logIds.takeLast(HOME_LOG_TAIL).reversed()
+            if (ids.size == visibleLogs.size) ids else visibleLogs.indices.map { -1L - it }
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1292,7 +1304,7 @@ private fun LogBottomSheet(
                     )
                 }
             } else {
-                items(visibleLogs) { line ->
+                itemsIndexed(visibleLogs, key = { idx, _ -> visibleIds[idx] }) { _, line ->
                     Text(
                         line,
                         style = MaterialTheme.typography.bodySmall.copy(

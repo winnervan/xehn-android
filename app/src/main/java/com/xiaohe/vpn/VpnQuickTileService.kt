@@ -1,13 +1,18 @@
 package com.xiaohe.vpn
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 快速设置磁贴（Android 7.0+ / API 26+）：通知栏下拉 → 长按磁贴 → 添加「Xehn VPN」。
@@ -30,7 +35,15 @@ import android.service.quicksettings.TileService
  */
 class VpnQuickTileService : TileService() {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    /**
+     * 0.2.250：磁贴状态刷新改用协程轮询。
+     *
+     * 原来只 postDelayed 800ms 与 3s 两拍 —— 真机连接常见 5–8s，慢于 3s 的连接
+     * 磁贴会一直显示「未连接 / 连接中」。现在按真实状态轮询到稳定为止，
+     * onStopListening / onDestroy 取消。
+     */
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pollJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
@@ -39,7 +52,13 @@ class VpnQuickTileService : TileService() {
 
     override fun onStopListening() {
         super.onStopListening()
-        mainHandler.removeCallbacksAndMessages(null)
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    override fun onDestroy() {
+        tileScope.cancel()
+        super.onDestroy()
     }
 
     /**
@@ -84,10 +103,32 @@ class VpnQuickTileService : TileService() {
                     ?.let { EngineBridge.note(it) }
             }
         }
-        // 延迟 800ms 更新磁贴状态（连接/断开是异步的，立刻读还是旧状态）
-        mainHandler.postDelayed({ updateTile() }, 800)
-        // 再延迟 3s 刷一次（连接建立后状态才真正变 connected）
-        mainHandler.postDelayed({ updateTile() }, 3_000)
+        // 连接/断开是异步的：按真实状态轮询到稳定（最多 15s），不再固定两拍。
+        pollTileUntilSettled(wantConnected = action == WarpVpnService.ACTION_CONNECT)
+    }
+
+    /**
+     * 轮询磁贴状态直到本轮动作落定（0.2.250）。
+     *
+     * 连接动作等 connected；断开动作等既非 connected 也非 busy。15s 兜底，
+     * 面板收起（onStopListening）或服务销毁时取消。
+     */
+    private fun pollTileUntilSettled(wantConnected: Boolean) {
+        pollJob?.cancel()
+        pollJob = tileScope.launch {
+            val deadline = System.currentTimeMillis() + 15_000
+            while (isActive && System.currentTimeMillis() < deadline) {
+                updateTile()
+                val st = EngineBridge.state.value
+                if (wantConnected) {
+                    if (st.isConnected) break
+                } else if (!st.isConnected && !st.isBusy) {
+                    break
+                }
+                delay(400)
+            }
+            updateTile()
+        }
     }
 
     private fun updateTile() {

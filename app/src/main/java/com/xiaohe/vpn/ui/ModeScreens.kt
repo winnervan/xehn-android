@@ -116,8 +116,17 @@ fun ModeScreen(
         onChange(settings.copy(subSources = SubSources.encode(list)))
     }
 
-    fun reloadNodes() {
-        nodeJson = EngineBridge.subNodeList(ctx)
+    /**
+     * 重新读一遍内核里的节点列表（0.2.250）。
+     *
+     * 这是 JNI 调用（Go 侧读盘 + 解析 JSON），原来在调用方线程（主线程）同步跑。
+     * 改成 suspend + Dispatchers.IO：调用方本来都在 scope.launch / LaunchedEffect 里，
+     * 只有删除订阅那个 onClick 需要自己包一层 scope.launch。
+     */
+    suspend fun reloadNodes() {
+        nodeJson = withContext(Dispatchers.IO) {
+            runCatching { EngineBridge.subNodeList(ctx) }.getOrDefault(nodeJson)
+        }
     }
 
     suspend fun pollNodesWhileTesting() {
@@ -430,7 +439,7 @@ fun ModeScreen(
                                     // 的订阅的节点会继续留在列表里，还能被选中，
                                     // 直到下一次 prepareSubNodes 才发现配置没了。
                                     EngineBridge.clearSubNodes(ctx)
-                                    reloadNodes()
+                                    scope.launch { reloadNodes() }
                                     EngineBridge.note("[ui] 已删除订阅「${src.name}」")
                                 },
                             )

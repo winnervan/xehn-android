@@ -46,6 +46,7 @@ import com.xiaohe.vpn.ui.XiaoheTheme
 import com.xiaohe.vpn.ui.formatPackageList
 import com.xiaohe.vpn.ui.parsePackageList
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -73,7 +74,10 @@ class MainActivity : ComponentActivity() {
             EngineBridge.note("[ui] 系统 VPN 授权已获得")
             if (pendingConnect) {
                 pendingConnect = false
-                startVpnService(WarpVpnService.ACTION_CONNECT, latestSettings())
+                // 0.2.250：不再用点击那一刻的 settingsSnapshot —— 授权弹窗期间
+                // 用户可能改过设置，快照会过期。设置每次改动都落盘（SettingsStore.save），
+                // 这里读最新的一份即可。
+                startVpnService(WarpVpnService.ACTION_CONNECT, SettingsStore.load(this))
             }
         } else {
             if (pendingConnect) logRejectedClick()
@@ -90,11 +94,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 连接动作需要用「用户此刻看到的设置」，而不是重新读一遍磁盘。 */
-    private var settingsSnapshot: AppSettings? = null
+    /**
+     * 进程内与 Activity 同生命周期的后台协程域（0.2.250）。
+     *
+     * 首启预注册原来是裸 `Thread { … }.start()`：没有取消路径、与 Compose 生命周期
+     * 无关。换成协程后 onDestroy 里统一 cancel。
+     */
+    private val prepScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
 
-    private fun latestSettings(): AppSettings =
-        settingsSnapshot ?: SettingsStore.load(this)
+    override fun onDestroy() {
+        prepScope.cancel()
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,12 +124,13 @@ class MainActivity : ComponentActivity() {
         CrashGuard.markStart(this, "UI")
 
         // 首次启动就把本机 WARP 账号注册好（注册之后才缓存）。
-        // 放后台线程，不挡首帧；只在本地没有账号时才真的联网。
-        Thread {
+        // 放后台协程，不挡首帧；只在本地没有账号时才真的联网。
+        // 0.2.250：裸 Thread → prepScope（可在 onDestroy 取消，不再泄漏线程）。
+        prepScope.launch {
             runCatching {
-                EngineBridge.prepareAccountsOnFirstLaunch(this, SettingsStore.load(this).proto)
+                EngineBridge.prepareAccountsOnFirstLaunch(this@MainActivity, SettingsStore.load(this@MainActivity).proto)
             }
-        }.start()
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -130,8 +144,6 @@ class MainActivity : ComponentActivity() {
             val state by EngineBridge.state.collectAsStateWithLifecycle()
             val drawer = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
-
-            settingsSnapshot = settings
 
             // 返回键 / 侧滑返回：**逐层退回**，只有真的在首页时才让系统退出 App。
             //
@@ -341,7 +353,6 @@ class MainActivity : ComponentActivity() {
             if (prepare != null) {
                 // 第一次使用（或授权被撤销）：先要授权，拿到结果再回来连。
                 pendingConnect = true
-                settingsSnapshot = s
                 requestVpnPermission.launch(prepare)
                 return
             }

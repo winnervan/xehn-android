@@ -74,6 +74,14 @@ object EngineBridge {
      * O(1) 的 addLast/removeFirst，发布时只 `toList()` 快照一次。
      */
     private val logRing = ArrayDeque<String>(LOG_KEEP + 64)
+    /**
+     * 0.2.250：与 [logRing] 一一对应的稳定行号（只增不减）。
+     *
+     * 日志面板的 LazyColumn 以前用位置当 key：新行插到最前面时所有行的 key 都变，
+     * 每来一批日志整列都当新条目。给每行一个单调 id，key 才稳定。
+     */
+    private val logIdRing = ArrayDeque<Long>(LOG_KEEP + 64)
+    private var nextLogId = 0L
     private val logRingLock = Any()
     private var logFlushScheduled = false
     private val logScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -153,6 +161,8 @@ object EngineBridge {
         // 订阅模式「已测节点缓存」的定时自动更新：App 进程内每 30 分钟检查一次，
         // 缓存过期且空闲时后台重新拉订阅 + 真实测速并写回缓存。
         ensureSubCacheUpdater(appCtx)
+        // 日志与行号必须同一把锁内一起取（长度要对齐，UI 按 id 做 key）。
+        val ring = synchronized(logRingLock) { logRing.toList() to logIdRing.toList() }
         _state.update {
             it.copy(
                 version = e.versionString(),
@@ -161,7 +171,8 @@ object EngineBridge {
                 // 历史日志已在 seedLogs 里灌进环形缓冲：崩溃/被杀之后重开，能看的就是
                 // 这份。只有用户点「清空日志」才会删文件（见 clearLogs），代码里没有
                 // 任何自动清理路径 —— 这是明确要求。
-                logs = synchronized(logRingLock) { logRing.toList() },
+                logs = ring.first,
+                logIds = ring.second,
             )
         }
         return e
@@ -957,11 +968,15 @@ object EngineBridge {
      */
     private fun seedLogs(ctx: Context) {
         val recent = runCatching { VpnLog.readLast(ctx, LOG_KEEP) }.getOrDefault(emptyList())
-        val snapshot = synchronized(logRingLock) {
-            if (logRing.isEmpty()) logRing.addAll(recent)
-            logRing.toList()
+        val pair = synchronized(logRingLock) {
+            if (logRing.isEmpty()) {
+                logRing.addAll(recent)
+                // 灌回来的历史行也要有稳定 id（与 logRing 对齐）。
+                repeat(recent.size) { logIdRing.addLast(nextLogId++) }
+            }
+            logRing.toList() to logIdRing.toList()
         }
-        _state.update { it.copy(logs = snapshot) }
+        _state.update { it.copy(logs = pair.first, logIds = pair.second) }
     }
 
     /**
@@ -981,7 +996,11 @@ object EngineBridge {
     private fun publishLog(line: String) {
         val needSchedule = synchronized(logRingLock) {
             logRing.addLast(line)
-            while (logRing.size > LOG_KEEP) logRing.removeFirst()
+            logIdRing.addLast(nextLogId++)
+            while (logRing.size > LOG_KEEP) {
+                logRing.removeFirst()
+                logIdRing.removeFirst()
+            }
             if (logFlushScheduled) {
                 false
             } else {
@@ -994,11 +1013,11 @@ object EngineBridge {
         logScope.launch {
             delay(LOG_FLUSH_MS)
             // 只快照一次（旧实现是「整表复制 + takeLast 再复制」，两倍开销）。
-            val snapshot = synchronized(logRingLock) {
+            val pair = synchronized(logRingLock) {
                 logFlushScheduled = false
-                logRing.toList()
+                logRing.toList() to logIdRing.toList()
             }
-            _state.update { it.copy(logs = snapshot) }
+            _state.update { it.copy(logs = pair.first, logIds = pair.second) }
             val now = System.currentTimeMillis()
             if (now - lastLogRefreshAt >= LOG_REFRESH_THROTTLE_MS) {
                 lastLogRefreshAt = now
@@ -1017,8 +1036,11 @@ object EngineBridge {
         appCtx?.let { VpnLog.clear(it) }
         // 环形缓冲也要清：不然清空之后 120ms 内那几行又会「复活」，
         // 用户看到的就是「点了清空还留着一截」。
-        synchronized(logRingLock) { logRing.clear() }
-        _state.update { it.copy(logs = emptyList()) }
+        synchronized(logRingLock) {
+            logRing.clear()
+            logIdRing.clear()
+        }
+        _state.update { it.copy(logs = emptyList(), logIds = emptyList()) }
         appCtx?.let { VpnLog.append(it, "[ui] 日志已手动清空") }
     }
 
@@ -1393,6 +1415,8 @@ data class VpnState(
     /** 这次连接失败属于本地会话/socket 故障，需要复位重建（0.2.226）。 */
     val localSessionFailure: Boolean = false,
     val logs: List<String> = emptyList(),
+    /** 0.2.250：与 [logs] 一一对应的稳定行号（LazyColumn key 用，不用于显示）。 */
+    val logIds: List<Long> = emptyList(),
 ) {
     val isConnected: Boolean get() = state == "connected"
     val isBusy: Boolean get() = state == "connecting" || state == "stopping"
