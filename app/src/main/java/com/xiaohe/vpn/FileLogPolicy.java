@@ -82,7 +82,11 @@ final class FileLogPolicy {
                 // 0.2.244（审计 P1-b）：「节点准备 2107ms」要能拆到取节点/选点/写出口。
                 || line.contains("节点准备分项")
                 // 0.2.247：节点准备里那段「等预热完成」（pendingPrepareJob.join）。
-                || line.contains("等待预热完成");
+                || line.contains("等待预热完成")
+                // 0.2.248（真机 P1）：候选预热并行数与预算用尽摘要 —— 首轮耗满 13s
+                // 的日志要能看出这一轮起了几路、试了哪些候选、怎么失败的。
+                || line.contains("候选预热并行数")
+                || line.contains("候选握手总预算");
     }
 
     private static boolean isConnectFailure(String line) {

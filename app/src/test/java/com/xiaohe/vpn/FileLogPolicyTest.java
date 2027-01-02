@@ -83,6 +83,13 @@ public final class FileLogPolicyTest {
         // 0.2.247：节点准备里的「等待预热完成」（pendingPrepareJob.join）。
         keep("[vpn] 节点准备：等待预热完成 2247ms（pendingPrepareJob.join，计入节点准备）",
                 FileLogPolicy.Category.CONNECT_TRACE);
+        // 0.2.248：候选预热并行数 / 候选握手总预算用尽摘要。
+        keep("OpenVPN 出口：候选预热并行数 5（并发上限 5，候选 24 个，上限 24）",
+                FileLogPolicy.Category.CONNECT_TRACE);
+        keep("OpenVPN 出口：候选握手总预算 13s 用尽（没有候选在窗口内通过）：" +
+                "本轮候选 24 个，已并行 24 路，预热通过 0 个，失败 24 个：kr-1.2.3.4-443: Timeout —— " +
+                "本轮直接失败、换下一轮（不再等满单个候选窗口）",
+                FileLogPolicy.Category.CONNECT_TRACE);
 
         // 正常测速（含跳过/无候选）不落盘。
         drop("后台测速：当前 jp-a 1.0 MB/s，同国候选 jp-b 3.0 MB/s（候选/当前 3.0 倍）；" +

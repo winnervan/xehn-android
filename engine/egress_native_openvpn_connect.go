@@ -222,17 +222,48 @@ const (
 // 调用方按普通失败处理（换下一轮），**不能**当成前置问题去重试同一个前置。
 var errCandidateWarmupBudget = errors.New("候选握手总预算用尽")
 
+// candidateWarmupSummary 是「候选握手总预算到点」那一刻的候选局面（0.2.248）。
+//
+// 0.2.247 真机：3/6 次首轮把 13s 预算耗满（候选握手分项 12.25–13.0s），次轮
+// 却 4.5–6.1s 就过，前置心跳 164–250ms 都健康。要回答的第一个问题是
+// 「R1 试了哪些候选、各是什么失败、R2 是不是同一批」—— 只有一句「预算用尽」
+// 看不出来，所以把候选数、并行路数与失败节点摘要带进那行日志。
+type candidateWarmupSummary struct {
+	candidates int      // 本轮候选总数（tasks）
+	spawned    int      // 本轮起了几路并发（= 实际发射的候选数）
+	passed     int      // 预热通过的候选数
+	failed     []string // 失败候选摘要，形如 "kr-1.2.3.4-443: Timeout"
+}
+
+// describe 把失败候选压成一行（最多列 6 个，其余只报数量）。
+func (s candidateWarmupSummary) describe() string {
+	if len(s.failed) == 0 {
+		return "还没有候选返回失败"
+	}
+	const maxList = 6
+	shown := s.failed
+	if len(shown) > maxList {
+		shown = shown[:maxList]
+	}
+	out := strings.Join(shown, "；")
+	if len(s.failed) > maxList {
+		out += fmt.Sprintf("；等共 %d 个", len(s.failed))
+	}
+	return out
+}
+
 // candidateWarmupBudgetError 把预算到点转成对外错误：父 ctx 自己取消就
 // 原样返回取消原因，否则打印一行预算用尽日志并返回哨兵错误。
-func candidateWarmupBudgetError(parent context.Context, budget time.Duration, report func(string)) error {
+func candidateWarmupBudgetError(parent context.Context, budget time.Duration, sum candidateWarmupSummary, report func(string)) error {
 	if parent != nil && parent.Err() != nil {
 		return parent.Err()
 	}
 	if report != nil {
 		report(fmt.Sprintf(
-			"OpenVPN 出口：候选握手总预算 %s 用尽（没有候选在窗口内通过），"+
+			"OpenVPN 出口：候选握手总预算 %s 用尽（没有候选在窗口内通过）："+
+				"本轮候选 %d 个，已并行 %d 路，预热通过 %d 个，失败 %d 个：%s —— "+
 				"本轮直接失败、换下一轮（不再等满单个候选窗口）",
-			budget))
+			budget, sum.candidates, sum.spawned, sum.passed, len(sum.failed), sum.describe()))
 	}
 	return fmt.Errorf("候选握手总预算 %s 用尽（OpenVPN 中继未能在预算内通过握手）：%w",
 		budget, errCandidateWarmupBudget)
@@ -987,7 +1018,11 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		}
 		return fmt.Errorf("OpenVPN 中继：剩余时间不足以完成出口校验: %w", context.DeadlineExceeded)
 	}
-	budgetError := func() error { return candidateWarmupBudgetError(ctx, budget.Round(time.Millisecond), report) }
+	// 0.2.248：预算到点时把这轮的候选局面一起报出来（见 candidateWarmupSummary）。
+	sum := &candidateWarmupSummary{}
+	budgetError := func() error {
+		return candidateWarmupBudgetError(ctx, budget.Round(time.Millisecond), *sum, report)
+	}
 	wctx, wcancel := context.WithTimeout(ctx, budget)
 	defer wcancel()
 	type warmTask struct {
@@ -1020,6 +1055,8 @@ func (b *warpBackend) verifyNativeOpenVPNEgress(
 		return fmt.Errorf("OpenVPN 出口：没有可用的候选出口名")
 	}
 	spawned := len(tasks)
+	sum.candidates = len(tasks)
+	sum.spawned = spawned
 	// 5 路滑动窗口：有候选失败就补下一个，最多同时 nativeWarmupConcurrency 条。
 	next, inflight := 0, 0
 	launchMore := func() {
@@ -1091,6 +1128,7 @@ collect:
 			launchMore()
 			if r.err != nil {
 				lastErr = r.err
+				sum.failed = append(sum.failed, fmt.Sprintf("%s: %s", r.node, shortErrStr(r.err)))
 				report(fmt.Sprintf("OpenVPN 出口：中继 %s 未能起来（%v）", r.node, r.err))
 				if b.localSessionFailureSeen(r.err.Error()) {
 					report("OpenVPN 出口：观测到本地会话失效（旧 socket/网络不可达），提前放弃本轮预热")
@@ -1170,6 +1208,7 @@ collect:
 					warmElapsed.Milliseconds(), r.node, spawned))
 			}
 			passed = append(passed, r)
+			sum.passed = len(passed)
 			// 0.2.230：**第一条预热通过的立刻用**，不等其余候选、不做测速排名。
 			//
 			// 测速排名（rankWarmedRelays，0.2.203）让每个成功轮多花几条候选 × 最多
