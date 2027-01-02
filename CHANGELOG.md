@@ -3,6 +3,24 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.249
+
+### 改动（0.2.248 真机日志 2 处细节）
+- **P1 就绪等待与合并窗 2s / 2.5s → 3s**：真机 #4/#5/#6（8.6.112.148:2408）都在
+  2000ms 被取消，随后心跳里 839 / 1649 / 1340ms 才等到握手完成（RTT 仅
+  197–246ms）—— 握手正在完成却被掐断重发。`warpBaseReadyWindow`（新常量）与
+  `waitWarpBaseReadyPerTryMs` 都放到 3000ms，`frontProbeTimeoutMs` 2500 → 3000，
+  让稍慢的健康握手在一次连续探测里落定。
+- **P2 跳过探测时的报错文案**：`probeWarpBaseDataPlane` 在 `attempts == 0`
+  （就绪等待用满窗口、直接进心跳）时不再写「第 1 次探测超时…跳过这次探测」，
+  改为「就绪等待超时…」；两档判据（内核重握手 / 心跳不通）都覆盖。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿；
+  `egress_front_skip_test.go` 补 `TestHandoffSkipMessageWhenNoProbeAttempted` 与
+  `TestWarpBaseReadyWindowFitsColdHandshake`（窗口 ≥3s、单次预算 ≥ 窗口）。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.248
 
 ### 改动（0.2.247 真机日志 2 处）
