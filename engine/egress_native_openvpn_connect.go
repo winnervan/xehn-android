@@ -691,25 +691,24 @@ func (b *warpBackend) warmupNativeOpenVPNWindow(
 // warpBaseName 必须一致；那边未导出，这里单独写一份并加测试守住）。
 const warpBaseProxyName = "warp-base"
 
-// waitWarpBaseReady 至多等 3s，返回已验证的 /delay，0 交给有界的交接探测复核。
+// waitWarpBaseReady 至多等 2.5s，返回已验证的 /delay，0 交给有界的交接探测复核。
 //
 // 为什么不能省：openvpn 出站起的 goroutine 只会在**第一次**尝试时拨号，失败后
 // 就停在死态，所以仍需在并行出口之前确认前置可用。
 //
 // waitWarpBaseReadyPerTryMs 是就绪轮询里**每一次**探测的预算（0.2.244）。
 //
-// 0.2.249（真机 #4/#5/#6 8.6.112.148:2408）：整个窗口与单次预算一起放宽到
-// 3000ms。真机这三轮都是「2000ms 被取消 → 立刻用前置心跳放行」，而心跳里
-// 等待握手的耗时是 839ms / 1649ms / 1340ms（RTT 只 197–246ms）——
-// 也就是说握手**正在完成**，却被 2s 窗口掐断、再从头问一次。给到 3s 让它
-// 在一次连续探测里落定，省掉重发的 0.8–1.65s。
+// 0.2.250：这里取 2500ms（0.2.244 的 2000 → 0.2.249 的 3000 → 现在的 2500）。
+// 2.4s 内完成的一次连续通过要保住，同时把「死轮」成本压回 ~4.5s：
+// 0.2.249 的 3s 窗口 + 心跳 2.7s 会把失败轮拖到 ~5.7s，而真机健康握手 1.4–1.7s、
+// 最慢的完成样本 ~2.4s，2.5s 已覆盖；剩下的交给 2000ms 的心跳探测。
 //
 // 0.2.244 的教训（不要再往回缩）：曾把它降到 700ms，冷启 1.5–1.7s 的握手被连掐
 // 三次，成功率 5/5 → 3/5。1700–1731ms 是真实握手时长，不是探测粒度。
-const waitWarpBaseReadyPerTryMs = 3000
+const waitWarpBaseReadyPerTryMs = 2500
 
-// warpBaseReadyWindow 是 waitWarpBaseReady 自己的等待窗（0.2.249：2s → 3s）。
-const warpBaseReadyWindow = 3 * time.Second
+// warpBaseReadyWindow 是 waitWarpBaseReady 自己的等待窗（0.2.250：2.5s）。
+const warpBaseReadyWindow = 2500 * time.Millisecond
 
 // clipLogMsg 把错误文本截到 120 字符内：日志一行别被整串 goroutine/网络错误撑爆。
 func clipLogMsg(s string) string {

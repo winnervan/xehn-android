@@ -115,20 +115,34 @@ func TestHandoffSkipMessageWhenNoProbeAttempted(t *testing.T) {
 	}
 }
 
-// TestWarpBaseReadyWindowFitsColdHandshake 钉住 0.2.249 P1 的取值：单次预算与
-// 就绪窗都要 ≥3s，且单次预算不能小于窗口（否则窗口内会被掐断重发）。
-func TestWarpBaseReadyWindowFitsColdHandshake(t *testing.T) {
-	if warpBaseReadyWindow < 3*time.Second {
-		t.Fatalf("就绪等待窗 %v 太短（0.2.249 要求 ≥3s）", warpBaseReadyWindow)
+// TestWarpBaseReadyWindowIs2500ms 钉住 0.2.250 的折中取值：就绪窗与合并窗 2500ms、
+// 单次就绪探测 2500ms、心跳 2000ms、probeNow 2200ms。
+//
+// 0.2.249 的 3s 窗口让死轮成本回到 ~5.7s（就绪 3s + 心跳 2.7s）；2.5s + 2.0s 既保住
+// 2.4s 内一次连续通过，又把死轮失败压回 ~4.5s。同时钉住「单次预算 ≥ 窗口」
+// （否则窗口内会被掐断重发）与「probeNow 预算 ≥ 心跳预算+100ms」（否则心跳被裁短误杀）。
+func TestWarpBaseReadyWindowIs2500ms(t *testing.T) {
+	if warpBaseReadyWindow != 2500*time.Millisecond {
+		t.Fatalf("就绪等待窗应为 2500ms，实际 %v", warpBaseReadyWindow)
 	}
-	if waitWarpBaseReadyPerTryMs < 3000 {
-		t.Fatalf("单次就绪探测预算 %dms 太短（0.2.249 要求 ≥3000ms）", waitWarpBaseReadyPerTryMs)
+	if waitWarpBaseReadyPerTryMs != 2500 {
+		t.Fatalf("单次就绪探测预算应为 2500ms，实际 %d", waitWarpBaseReadyPerTryMs)
+	}
+	if frontProbeTimeoutMs != 2500 {
+		t.Fatalf("合并窗应为 2500ms，实际 %d", frontProbeTimeoutMs)
+	}
+	if frontHeartbeatTimeout != 2000 {
+		t.Fatalf("心跳预算应为 2000ms，实际 %d", frontHeartbeatTimeout)
+	}
+	if frontProbeNowTimeout != 2200 {
+		t.Fatalf("probeNow 预算应为 2200ms，实际 %d", frontProbeNowTimeout)
 	}
 	if time.Duration(waitWarpBaseReadyPerTryMs)*time.Millisecond < warpBaseReadyWindow {
 		t.Fatalf("单次预算 %dms 小于窗口 %v：窗口内会被掐断重发",
 			waitWarpBaseReadyPerTryMs, warpBaseReadyWindow)
 	}
-	if frontProbeTimeoutMs < 3000 {
-		t.Fatalf("合并窗 %dms 太短（0.2.249 要求 ≥3000ms）", frontProbeTimeoutMs)
+	if frontProbeNowTimeout < frontHeartbeatTimeout+100 {
+		t.Fatalf("probeNow 预算 %dms 不足以覆盖心跳 %dms + 100ms 余量",
+			frontProbeNowTimeout, frontHeartbeatTimeout)
 	}
 }

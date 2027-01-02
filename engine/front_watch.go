@@ -30,9 +30,10 @@ import (
 const (
 	frontHeartbeatEvery  = 10 * time.Second
 	frontHeartbeatBudget = 120 * time.Second
-	// 毫秒，单次前置心跳探测的预算。0.2.249 起交接合并窗与就绪窗都放宽到 3000ms，
-	// 心跳仍保持 2500ms（它要过的是一次普通 /delay，不需要等冷启握手）。
-	frontHeartbeatTimeout = 2500
+	// 毫秒，单次前置心跳探测的预算。0.2.250：2500 → 2000（与就绪/合并窗 2500ms
+	// 一起做折中，把「死轮」成本从 ~5.7s 压回 ~4.5s）。它要过的是一次普通 /delay，
+	// 健康样本 160–250ms，2000ms 仍有余量。
+	frontHeartbeatTimeout = 2000
 
 	// frontProbeNowTimeout 是 probeNow（交接探测里那次主动心跳）**自己的**预算（0.2.244）。
 	//
@@ -47,9 +48,10 @@ const (
 	// frontProbeDead，11 次心跳全判死并摘端点，成功率 5/5 → 3/5。
 	// 而熬过 690–733ms 的 3 次（实测 /delay 174/204/169ms）都连上了，说明前置
 	// 此时只是**慢**（冷启握手 ~1.5–1.7s），不是死。
-	// 预算必须比探测自己的 frontHeartbeatTimeout(2500ms) 多留出余量，才能保证
-	// 那次探测不被裁短 —— 否则「没测出延迟」测的是我们的耐心，不是前置。
-	frontProbeNowTimeout = 2700 // 毫秒
+	// 预算必须比探测自己的 frontHeartbeatTimeout 多留出余量（0.2.250：2000+200 →
+	// 2200ms），才能保证那次探测不被裁短 —— 否则「没测出延迟」测的是我们的耐心，
+	// 不是前置。
+	frontProbeNowTimeout = 2200 // 毫秒
 
 	// frontLaggyMs 是「前置在抖」的延迟门槛（0.2.169）。
 	//

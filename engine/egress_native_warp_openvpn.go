@@ -220,10 +220,9 @@ const warpBridgeListen = "127.0.0.1:0"
 const (
 	frontHandoffTries = 2
 	frontProbeTries   = 3
-	// 0.2.249：合并窗 2.5s → 3s（与 waitWarpBaseReady 一起放宽）。真机 #4/#5/#6
-	// 的健康握手在 2s 被取消、随后心跳里 839/1649/1340ms 才落定 → 窗口太短会把
-	// 正在完成的握手掐断重发。
-	frontProbeTimeoutMs = 3000
+	// 0.2.250 折中：合并窗回到 2500ms（0.2.249 的 3000 会把死轮拖太久）。
+	// 2.4s 内完成的一次连续通过保住，死轮成本靠 2000ms 心跳压回 ~4.5s。
+	frontProbeTimeoutMs = 2500
 
 	// frontFirstProbeMinWindow 是「合并窗口还剩多少才值得发第 1 次交接探测」的门槛（0.2.247）。
 	//
