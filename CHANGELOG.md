@@ -3,6 +3,31 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.247
+
+### 背景
+0.2.246 的 bypass-cn 下沉 mihomo 一次见效：`establishTun` 0.5–3.1s → **10–26ms**
+（路由 0–1ms、关旧 0ms、建接口 7–20ms），5/5 全成功，#5 刷新纪录
+4.63s 引擎 / 4.74s 端到端。
+
+### 改动（0.2.246 真机日志 2 处细节）
+- **P1 合并窗口不足 1200ms 时跳过第 1 次交接探测**：真机 #2/#3 在就绪等待 2s
+  失败后合并窗只剩 ~499ms，仍发出注定超时的 ~399ms 探测，白丢 400ms 才由主动
+  心跳（161/173ms）放行。阈值 200ms → 1200ms（新常量
+  `frontFirstProbeMinWindow`），跳过时日志写「就绪等待后剩余窗口不足 1200ms，
+  跳过这次注定超时的探测」。新增 `egress_front_skip_test.go` 两条行为用例。
+- **P2 节点准备补 join 计时**：`connectLoop` 开头的 `pendingPrepareJob?.join()`
+  落在 dialing → picked 之间，是 #1「节点准备 2247ms」里对不上账的那一截；
+  joinMs > 200 打一行「[vpn] 节点准备：等待预热完成 Xms」并落盘（白名单
+  「等待预热完成」）。对账：节点准备 ≈ joinMs + 节点准备分项。
+- **UI 收尾（MainActivity 裸 Thread / 过期 settings、ModeScreens.reloadNodes()
+  同步 JNI、日志 LazyColumn key、磁贴轮询）**：本轮未动，留待后续单独提交。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿；
+  `FileLogPolicyTest` 通过（含新增 1 条）。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.246
 
 ### 改动（0.2.245 真机日志：建 tun 2.90–3.11s 已实锤）
