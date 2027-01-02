@@ -401,6 +401,9 @@ class WarpVpnService : VpnService() {
      */
     private var leakWatchJob: Job? = null
 
+    /** 0.2.248：出口泄漏定性为「中继 GeoIP 漂移」后的跳过节点 / 重建任务。 */
+    private var leakSwitchJob: Job? = null
+
     /**
      * 0.2.236 已连接后的周期性自动换点。
      *
@@ -578,6 +581,13 @@ class WarpVpnService : VpnService() {
     private fun invalidateConnect(cancelJob: Boolean = true) {
         connectGeneration++
         allowTunEstablish = false
+        // 0.2.248：泄漏监控与「跳过漂移节点重建」都属于上一轮会话，必须一起停。
+        // 真机 0.2.247 在**没有重建 tun** 的情况下连打三次一模一样的断熔（同一节点
+        // 同一出口 IP）—— 就是旧 collector 还活着、在新会话里继续按旧 egressLeak
+        // 下结论。原先 stopLeakWatch() 全仓库 0 处调用。
+        stopLeakWatch()
+        leakSwitchJob?.cancel()
+        leakSwitchJob = null
         prepareJob?.cancel()
         prepareJob = null
         autoSpeedJob?.cancel()
@@ -1671,7 +1681,7 @@ class WarpVpnService : VpnService() {
             }
 
             // 启动泄漏监控：连上之后持续盯着快照里的 egressLeak（0.2.138）。
-            startLeakWatch()
+            startLeakWatch(generation, first.id)
             ensureAutoSpeedWatch(generation)
 
             // **出口校验失败 → 断熔**（0.2.135，同步那一次仍然保留）。
@@ -1683,8 +1693,10 @@ class WarpVpnService : VpnService() {
             // 毫不知情地去登录/下单。所以这里不做「提示后继续」，直接断开。
             val leak = EngineBridge.state.value.egressLeak
             if (leak.isNotEmpty() && egressFused.compareAndSet(false, true)) {
-                EngineBridge.note("[vpn] 出口校验失败，已断熔：$leak")
-                teardownAfterFailure("出口回退（$leak）：为避免暴露真实出口，已断开连接")
+                // 0.2.248：与持续监控走同一定性入口（warp=off + 出口 ≠ 直连 IP =
+                // 中继 GeoIP 漂移 → 跳过该节点换下一个；其余仍断熔）。放到 cleanupScope
+                // 是因为定性要量一次直连 IP，不能卡在连接协程里。
+                cleanupScope.launch { handleEgressLeak(generation, first.id, leak, exitIp) }
                 return
             }
 
@@ -2187,26 +2199,155 @@ class WarpVpnService : VpnService() {
         }
     }
 
-    /** 连上后持续监听出口泄漏：egressLeak 一出现就断开（0.2.138）。 */
-    private fun startLeakWatch() {
+    /**
+     * 连上后持续监听出口泄漏（0.2.138 / 0.2.248）。
+     *
+     * 0.2.248：加两件事 ——
+     *  ① 带上本轮 [generation] 与节点 id：代数变了就绝不下结论（旧 collector 残留在
+     *     新一轮会话里会连打一模一样的断熔，真机 0.2.247 就是三次）；
+     *  ② 判定先交给 [handleEgressLeak] 定性，不再一律断熔。
+     */
+    private fun startLeakWatch(generation: Long, nodeId: String) {
         // 新会话开始盯泄漏：上一次的熔断闩锁必须复位，否则这一轮真回退也断不掉。
         egressFused.set(false)
         leakWatchJob?.cancel()
         leakWatchJob = cleanupScope.launch {
             try {
                 EngineBridge.state.collect { st ->
+                    // 0.2.248：只认本轮会话。代数变了（断开 / 重连 / 被系统换代）之后
+                    // 即使没被 cancel，也不能再拿上一轮的 egressLeak 下结论。
+                    if (generation != connectGeneration) return@collect
                     if (st.state == "connected" && st.egressLeak.isNotEmpty() &&
                         egressFused.compareAndSet(false, true)
                     ) {
-                        EngineBridge.note(
-                            "[vpn] 出口校验失败，已断熔（持续监控）：${st.egressLeak}"
-                        )
-                        teardownAfterFailure(
-                            "出口回退（${st.egressLeak}）：为避免暴露真实出口，已断开连接"
-                        )
+                        handleEgressLeak(generation, nodeId, st.egressLeak, st.exitIp)
                     }
                 }
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * 出口校验失败的处置（0.2.248）：先定性，再决定「断熔」还是「跳过节点换下一个」。
+     *
+     * 只有「warp=off 且量到了直连 IP 且出口 IP 与它不同」才算**中继 GeoIP 漂移**
+     * —— 流量确实走了中继，只是节点标注的国家与出口 GeoIP 不一致（VPN Gate 的
+     * 国家标注不是实时校准的）。这种情况不该把整条连接断死（0.2.247 真机连打三次
+     * 一模一样的断熔，warp=off 已证明不是 WARP 回退），记死这个节点换下一个。
+     * 其余（warp=on / 出口 IP == 直连 IP / 没量到直连 IP）一律按真泄漏断熔。
+     */
+    private suspend fun handleEgressLeak(
+        generation: Long,
+        nodeId: String,
+        leak: String,
+        exitIp: String,
+    ) {
+        // 0.2.248：定性前先确认还是本轮会话 —— 测直连 IP 要时间，这期间用户可能已经
+        // 断开 / 重连，那道断熔不能落到新连接上。
+        if (generation != connectGeneration) return
+        val warpOff = leak.contains("warp=off")
+        val direct = if (warpOff) withContext(Dispatchers.IO) { probeDirectEgressIp() } else ""
+        if (generation != connectGeneration) return
+        if (EgressLeakVerdict.classify(warpOff, exitIp, direct) == EgressLeakVerdict.GEOIP_DRIFT) {
+            EngineBridge.note(
+                "[vpn] 出口泄漏定性：warp=off，出口 IP $exitIp ≠ 直连 IP $direct → " +
+                    "中继 GeoIP 漂移，跳过节点 $nodeId 换下一个（不断熔）"
+            )
+            skipNodeAndReconnect(generation, nodeId)
+            return
+        }
+        if (warpOff) {
+            EngineBridge.note(
+                "[vpn] 出口泄漏定性：warp=off，出口 IP ${exitIp.ifEmpty { "?" }}，" +
+                    "直连 IP ${direct.ifEmpty { "没测到" }}" +
+                    (if (direct.isNotEmpty() && exitIp == direct) "（出口 == 直连 → 真直连泄漏）"
+                    else "（无证据不放过，按真泄漏处理）")
+            )
+        }
+        EngineBridge.note("[vpn] 出口校验失败，已断熔：$leak")
+        teardownAfterFailure("出口回退（$leak）：为避免暴露真实出口，已断开连接")
+    }
+
+    /**
+     * 量一次「本机直连出口 IP」（绕过本 VPN，0.2.248）。
+     *
+     * 用来区分真直连泄漏与中继 GeoIP 漂移。必须用 VpnService.protect 把 socket
+     * 排除出隧道，而且在 **connect 之前**调 —— 否则量到的是隧道出口 IP（自己验证
+     * 自己）。目标固定 1.1.1.1 的 trace（字面 IP，不依赖 DNS）。返回 "" = 没量到。
+     */
+    private fun probeDirectEgressIp(timeoutMs: Int = 1500): String = runCatching {
+        val host = "1.1.1.1"
+        val raw = java.net.Socket()
+        try {
+            if (!protect(raw)) return@runCatching ""
+            raw.connect(java.net.InetSocketAddress(host, 443), timeoutMs)
+            raw.soTimeout = timeoutMs
+            val factory = javax.net.ssl.SSLContext.getDefault().socketFactory
+            val ssl = factory.createSocket(raw, host, 443, true) as javax.net.ssl.SSLSocket
+            ssl.use { s ->
+                s.soTimeout = timeoutMs
+                val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\n" +
+                    "User-Agent: xehn-direct-probe\r\nConnection: close\r\n\r\n"
+                s.outputStream.write(req.toByteArray(Charsets.US_ASCII))
+                s.outputStream.flush()
+                val body = s.inputStream.bufferedReader().use { it.readText() }
+                Regex("""(?m)^ip=([0-9a-fA-F:.]+)""").find(body)?.groupValues?.get(1).orEmpty()
+            }
+        } finally {
+            runCatching { raw.close() }
+        }
+    }.getOrDefault("")
+
+    /**
+     * 0.2.248：中继 GeoIP 漂移 → 记死这个节点并换下一个（不断熔）。
+     *
+     * 复用「自动换节点」那条重建流程（断开 → 关 tun → 等 600ms → startConnect），
+     * 区别是不指定首选节点，并把这个节点写进失败记忆（NodeProbeStore，10 分钟内
+     * picker 直接跳过它）。订阅模式没有「换 VPN Gate 节点」这条路，仍按原逻辑断开。
+     */
+    private fun skipNodeAndReconnect(generation: Long, nodeId: String) {
+        if (leakSwitchJob?.isActive == true) return
+        leakSwitchJob = cleanupScope.launch {
+            if (generation != connectGeneration) return@launch
+            val s = withContext(Dispatchers.IO) { SettingsStore.load(this@WarpVpnService) }
+            if (s.isSubscription) {
+                EngineBridge.note("[vpn] 订阅模式没有可换的 VPN Gate 节点，仍按出口回退断开")
+                teardownAfterFailure("出口回退（中继 GeoIP 漂移）：为避免暴露真实出口，已断开连接")
+                return@launch
+            }
+            withContext(Dispatchers.IO) {
+                NodeProbeStore.rememberAll(
+                    this@WarpVpnService, s.isSubscription,
+                    listOf(
+                        nodeId to NodeProbeStore.Probe(
+                            0, false, 0, System.currentTimeMillis(), "geoip-drift",
+                        )
+                    ),
+                )
+            }
+            withContext(Dispatchers.IO) {
+                EngineBridge.peek()?.let { e ->
+                    runCatching {
+                        e.disconnect()
+                        e.setVPNState(false)
+                        EngineBridge.refresh(e)
+                    }
+                }
+                closeTun()
+            }
+            delay(600)
+            if (generation != connectGeneration) return@launch
+            val cur = withContext(Dispatchers.IO) { SettingsStore.load(this@WarpVpnService) }
+            val intent = Intent(this@WarpVpnService, WarpVpnService::class.java).apply {
+                action = ACTION_CONNECT
+                putExtra(EXTRA_PROTO, cur.proto)
+                putExtra(EXTRA_PSIPHON, cur.psiphon)
+                putExtra(EXTRA_OPENVPN, cur.openvpn)
+                putExtra(EXTRA_AUTO_SPEED_SWITCH, true)
+            }
+            runCatching { startConnect(intent) }.onFailure { t ->
+                EngineBridge.note("[vpn] 漂移节点跳过后的重建失败：${t.javaClass.simpleName}: ${t.message}")
             }
         }
     }
@@ -3133,6 +3274,9 @@ class WarpVpnService : VpnService() {
         // 发起一次 connect（表现就是「点了断开又自己连上」）；同时让 Go 侧
         // 的建 tun 回调失效，避免断开之后 tun 又被建出来、VPN 图标不消失。
         invalidateConnect()
+        // 0.2.248：invalidateConnect 里已经先 stopLeakWatch() 了；这里再显式写一句，
+        // 让「服务停止」这条路不依赖那个调用顺序（漏掉就又会有残留 collector）。
+        stopLeakWatch()
         watchdog?.cancel()
         watchdog = null
         EngineBridge.peek()?.let { engine ->
