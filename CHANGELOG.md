@@ -3,6 +3,35 @@
 按版本倒序。根因分析与日志样例见 [`docs/pitfalls.md`](docs/pitfalls.md)，
 「慢在哪一层」的判据见 [`docs/kb-index.md`](docs/kb-index.md)。
 
+## 0.2.250
+
+### 前置超时折中（2.5s + 2.0s）
+- `waitWarpBaseReady` 窗口与单次预算、合并窗 `frontProbeTimeoutMs` 都取 **2500ms**
+  （0.2.249 是 3000）；`frontHeartbeatTimeout` 2500 → **2000**；
+  `frontProbeNowTimeout` 2700 → **2200**（= 2000 + 200ms 余量，不被裁短）。
+  2.4s 内一次连续通过保住，死轮失败成本从 ~5.7s 压回 ~4.5s（省回 ~2s）。
+- `TestWarpBaseReadyWindowIs2500ms` 钉住五个常量与两条约束（单次预算 ≥ 窗口、
+  probeNow 预算 ≥ 心跳 + 100ms）。跳过探测/文案不变（0.2.249 已改）。
+
+### UI / 架构收尾（高性价比，行为不变）
+- **MainActivity 裸 Thread → 协程**：`prepScope = CoroutineScope(SupervisorJob()+
+  Dispatchers.IO)`，`onDestroy` 取消；首启预注册不再起裸线程。
+- **过期 settings**：删掉 `settingsSnapshot` / `latestSettings()`；授权弹窗回来后
+  用 `SettingsStore.load(this)` 读最新值（设置每次改动都已落盘），并移除
+  composition 里写字段的副作用。
+- **ModeScreens.reloadNodes() 同步 JNI → suspend + `Dispatchers.IO`**：
+  删除订阅的 `onClick` 包一层 `scope.launch`（其余调用点本来就在挂起上下文）。
+- **日志 LazyColumn 稳定 key**：`VpnState.logIds` + `EngineBridge.logIdRing`
+  （与 `logRing` 同步增删的单调行号），日志面板 `itemsIndexed(..., key = id)`；
+  长度不齐时退回位置 key。
+- **磁贴轮询**：`VpnQuickTileService` 删掉固定 800ms/3s 两拍 + `Handler`，改成
+  状态驱动轮询（连接等 connected、断开等既不 connected 也不 busy，15s 兜底，
+  `onStopListening`/`onDestroy` 取消）。
+
+### 验证
+- 本地 `gofmt`、`go vet ./...`、`go test -count=1 ./...` 全绿。
+- Kotlin / APK 由 CI 编译验证；未打 tag、未发 Release。
+
 ## 0.2.249
 
 ### 改动（0.2.248 真机日志 2 处细节）
