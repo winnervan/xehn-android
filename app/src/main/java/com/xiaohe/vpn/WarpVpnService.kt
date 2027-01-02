@@ -1287,8 +1287,20 @@ class WarpVpnService : VpnService() {
         autoSpeedSwitch: Boolean = false,
     ) {
         // 0.2.241：本地凭据已有时预注册与建 tun 并行；发 connect 前等它完成。
+        //
+        // 0.2.247：这一等待落在「节点准备」（click.dialing → click.picked）区间里。
+        // 真机 0.2.246 #1「节点准备 2247ms」而「预注册 3001ms」早已单独记过 ——
+        // 对不上账的那一截就是这里；超过 200ms 单独打一行，便于核对：
+        // 节点准备 ≈ joinMs + 节点准备分项（取节点/选点/写出口）。
+        val joinStartNs = System.nanoTime()
         pendingPrepareJob?.join()
+        val joinMs = (System.nanoTime() - joinStartNs) / 1_000_000
         pendingPrepareJob = null
+        if (joinMs > 200) {
+            EngineBridge.note(
+                "[vpn] 节点准备：等待预热完成 ${joinMs}ms（pendingPrepareJob.join，计入节点准备）"
+            )
+        }
         if (!openvpn) {
             // 关的时候必须显式清空，否则上一次选中的节点会留在引擎里，下一次
             // 「关着 OpenVPN」的连接仍然走节点（最难查的那种残留）。
